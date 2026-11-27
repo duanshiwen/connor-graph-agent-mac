@@ -630,6 +630,11 @@ public actor AppAccountDataSyncCoordinator {
                         else { state.legacyNoteSessions[change.recordId] = change.recordId }
                     } else if change.deleted { clear.change.recordId = state.legacyNoteSessions[change.recordId] ?? change.recordId }
                 }
+                if change.collection == "settings", change.recordId == "ai_connections", !change.deleted, state.records[key] == nil, let llm {
+                    let wire: SyncAIConnections = try decode(clear.change.payload)
+                    let merged = try wire.mergingInitialLocal(llm.accountSyncProjection())
+                    if merged != wire { clear.change.payload = try jsonValue(merged); state.dirtyKeys.insert(key) }
+                }
                 let allowRestore = change.restored && state.records[key]?.deleted == true
                 if snapshot || change.sourceDeviceId != deviceID {
                     if let kind = try await AppAccountSyncSignal.$suppressLocalChange.withValue(true, operation: { try await apply(clear.change, allowSessionRestore: allowRestore) }) {
