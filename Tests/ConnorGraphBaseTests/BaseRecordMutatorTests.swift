@@ -5,6 +5,21 @@ import Foundation
 /// M1-K5：写入口 record.mutate（原子批、dryRun、幂等、约束校验、乐观并发）。
 final class BaseRecordMutatorTests: XCTestCase {
 
+    func testPreviewWithCommittedKeyValidatesCurrentInput() throws {
+        _ = try mutator.mutate(appID: "acct", table: "expenses", ops: [[
+            "op": "insert", "id": "committed", "record": ["amount": 30, "category": "food"]
+        ]], idempotencyKey: "ledger-import")
+        let preview = try mutator.mutate(appID: "acct", table: "expenses", ops: [[
+            "op": "insert", "id": "preview", "record": ["amount": 40, "category": "food"]
+        ]], dryRun: true, idempotencyKey: "ledger-import")
+        XCTAssertEqual(preview["dryRun"] as? Bool, true)
+        XCTAssertEqual(preview["wouldAffect"] as? Int, 1)
+        XCTAssertNil(try store.fetch(id: "preview", table: "expenses"))
+        XCTAssertThrowsError(try mutator.mutate(appID: "acct", table: "expenses", ops: [[
+            "op": "insert", "record": ["category": "food"]
+        ]], dryRun: true, idempotencyKey: "ledger-import"))
+    }
+
     private var tmpDir: URL!
     private var store: BaseSubLibraryStore!
     private var mutator: BaseRecordMutator!

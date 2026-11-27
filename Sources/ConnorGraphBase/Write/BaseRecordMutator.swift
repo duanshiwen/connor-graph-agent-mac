@@ -47,7 +47,7 @@ public struct BaseRecordMutator {
         }
 
         // 幂等：命中直接返回首次响应（标记已去重）。
-        if let key = idempotencyKey, !key.isEmpty {
+        if let key = idempotencyKey, !key.isEmpty, !dryRun {
             if let cached = try store.idempotencyResponse(for: key) {
                 var hit = cached
                 hit["deduplicated"] = true
