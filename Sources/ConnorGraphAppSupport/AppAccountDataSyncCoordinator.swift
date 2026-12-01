@@ -1641,7 +1641,12 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             normalized = try jsonValue(SyncMemoryL2Node(wire.makeNode()))
         case "memory_l3":
             let wire: SyncMemoryL3Belief = try decode(payload)
-            normalized = try jsonValue(SyncMemoryL3Belief(wire.makeBelief()))
+            var belief = wire.makeBelief()
+            // The store intentionally retains an existing belief's creation time.
+            // Only that immutable field is local; new edits still compare against
+            // the remote statement/domain/updatedAt baseline.
+            if let existing = try memory?.listAllBeliefs(ids: [wire.id]).first { belief.createdAt = existing.createdAt }
+            normalized = try jsonValue(SyncMemoryL3Belief(belief))
         case "memory_l4_entities":
             let wire: SyncMemoryL4Entity = try decode(payload)
             normalized = try jsonValue(SyncMemoryL4Entity(wire.makeEntity()))

@@ -251,6 +251,26 @@ struct AccountSyncRecoveryTests {
         #expect(await fixture.transport.pushedMemoryChanges.isEmpty)
     }
 
+    @Test @MainActor func delayedBeliefProjectionDoesNotEchoItsPreservedCreationTime() async throws {
+        let cipher = try AccountSyncPayloadCipher(keyData: Data(repeating: 7, count: 32))
+        let changes = try (0..<180).map { index -> ConnorSyncChange in
+            let id = String(format: "belief-%03d", index)
+            let belief = MemoryOSBelief(id: id, statement: "remote", domain: "science", createdAt: Date(timeIntervalSince1970: 2), updatedAt: Date(timeIntervalSince1970: 3))
+            let value = try JSONDecoder().decode(ConnorJSONValue.self, from: JSONEncoder().encode(SyncMemoryL3Belief(belief)))
+            var change = try ConnorSyncChange(collection: "memory_l3", recordId: id, payload: cipher.encrypt(value, collection: "memory_l3", recordID: id))
+            change.version = 1; change.sourceDeviceId = "peer"
+            return change
+        }
+        let fixture = try await Fixture(remote: changes)
+        defer { fixture.cleanUp() }
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        try memory.upsert(belief: MemoryOSBelief(id: "belief-090", statement: "local", domain: "science", createdAt: Date(timeIntervalSince1970: 1)))
+        for _ in 0..<5 { _ = try await fixture.coordinator(memory: memory).reconcile() }
+        #expect(try memory.listAllBeliefs(ids: ["belief-090"]).first?.createdAt == Date(timeIntervalSince1970: 1))
+        #expect(await fixture.transport.pushedMemoryChanges.isEmpty)
+    }
+
     @Test @MainActor func badHistoryRecordDoesNotBlockSettingsOrHealthyHistory() async throws {
         let fixture = try await Fixture(remote: [])
         defer { fixture.cleanUp() }
