@@ -339,6 +339,59 @@ struct AccountSyncRecoveryTests {
         #expect(await fixture.transport.snapshotRequests == 1)
     }
 
+    @Test @MainActor func overlappingMemoryHistoryDrainsWithoutRewritingAcknowledgedVersions() async throws {
+        let cipher = try AccountSyncPayloadCipher(keyData: Data(repeating: 7, count: 32))
+        let remote = try (0..<260).map { index in
+            let object = MemoryOSProvenanceObject(id: "history-\(index)", sourceType: .manual,
+                title: "history", content: "content", occurredAt: Date(timeIntervalSince1970: 1_800))
+            let payload = try JSONDecoder().decode(ConnorJSONValue.self, from: JSONEncoder().encode(SyncL0Provenance(provenance: object)))
+            var change = try ConnorSyncChange(collection: "memory_l0", recordId: object.id,
+                payload: cipher.encrypt(payload, collection: "memory_l0", recordID: object.id))
+            change.version = 1; change.sourceDeviceId = "peer"; change.cursor = 77
+            return change
+        }
+        let fixture = try await Fixture(remote: remote)
+        defer { fixture.cleanUp() }
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        await fixture.transport.setHistoricalPages(3)
+        #expect(try await fixture.coordinator(memory: memory).reconcile().hasMoreHistory)
+        let first = try memory.accountSyncSnapshot(storeID: nil, after: nil)
+        // The same server versions arrive through both history and incremental
+        // pull, across newly created coordinators just like the running app.
+        await fixture.transport.queueIncremental(remote)
+        #expect(try await fixture.coordinator(memory: memory).reconcile().hasMoreHistory)
+        let last = try await fixture.coordinator(memory: memory).reconcile()
+        #expect(last.failureMessage == nil)
+        #expect(!last.hasMoreHistory)
+        #expect(try memory.accountSyncSnapshot(storeID: nil, after: nil).revision == first.revision)
+        #expect(await fixture.transport.pushedMemoryChanges.isEmpty)
+        // New versions must still apply after the duplicate fast path.
+        var newer = remote[0]; newer.version = 2
+        await fixture.transport.queueIncremental([newer])
+        _ = try await fixture.coordinator(memory: memory).reconcile()
+        #expect(try memory.accountSyncSnapshot(storeID: nil, after: nil).revision > first.revision)
+    }
+
+    @Test @MainActor func batchedMemoryProjectionIsolatesMalformedRows() async throws {
+        let fixture = try await Fixture(remote: [])
+        defer { fixture.cleanUp() }
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        for id in ["good-one", "broken", "good-two"] {
+            try memory.upsert(provenance: MemoryOSProvenanceObject(id: id, sourceType: .manual,
+                title: id, content: id, occurredAt: Date(timeIntervalSince1970: 1_800)))
+        }
+        try memory.execute("UPDATE memory_l0_provenance_objects SET occurred_at = 'invalid' WHERE id = 'broken';")
+        let result = try await fixture.coordinator(memory: memory).reconcile()
+        #expect(result.failureMessage != nil)
+        #expect(result.hasMoreHistory)
+        #expect(Set(await fixture.transport.pushedMemoryChanges.map(\.recordId)) == ["good-one", "good-two"])
+        let state = try JSONSerialization.jsonObject(with: #require(fixture.defaults.data(forKey: fixture.stateKey))) as! [String: Any]
+        let queue = try #require(state["memoryQueue"] as? [String: Any])
+        #expect(queue["ids"] as? [String] == ["memory_l0|broken"])
+    }
+
     @Test @MainActor func incrementalMemorySkipsUnchangedRowsAndPreservesDeletes() async throws {
         let fixture = try await Fixture(remote: [])
         defer { fixture.cleanUp() }

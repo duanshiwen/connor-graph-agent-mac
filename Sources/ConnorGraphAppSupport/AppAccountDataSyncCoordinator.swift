@@ -562,6 +562,16 @@ public actor AppAccountDataSyncCoordinator {
                 state.pending.removeValue(forKey: key)
                 continue
             }
+            // Snapshot repair and incremental pull can overlap. Reapplying an
+            // acknowledged memory version fires SQLite revision triggers again,
+            // refilling the projection queue with work we have already finished.
+            // Pending failures must still retry, and plaintext legacy baselines
+            // must still be upgraded to the encrypted wire format.
+            if change.collection.hasPrefix("memory_"), let version = change.version,
+               let known = state.records[key], known.version == version,
+               known.encrypted, state.pending[key] == nil {
+                continue
+            }
             if change.collection == "sessions", let known = state.records[key], known.deleted {
                 // Replaying an acknowledged tombstone must not undo a user's
                 // local restore. Ordinary remote writes cannot revive it either.
@@ -1181,15 +1191,31 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         }
         var historical: [String: ConnorJSONValue] = [:]
         let deletedMemoryKeys = Set(memoryIDs.filter { memoryScan?.liveKeys.contains($0) == false })
-        for key in memoryIDs where !deletedMemoryKeys.contains(key) {
-            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+        let memoryGroups = Dictionary(grouping: memoryIDs.filter { !deletedMemoryKeys.contains($0) }) {
+            String($0.split(separator: "|", maxSplits: 1)[0])
+        }
+        for collection in memoryGroups.keys.sorted() {
+            let keys = memoryGroups[collection] ?? []
+            let ids = keys.map { String($0.split(separator: "|", maxSplits: 1)[1]) }
             do {
-                let snapshot = memoryScan?.selecting([parts[0]: [parts[1]]])
+                let snapshot = memoryScan?.selecting([collection: ids])
                 historical.merge(try await projections(memorySnapshot: snapshot, mailSnapshot: emptyMail, baseAccount: account,
                                                       sessionIDs: [], includeControls: false)) { _, new in new }
             } catch {
-                try Task.checkCancellation(); failed.insert(key)
-                AppPerformanceLog.chatTurnLogger.warning("account.sync.history-deferred collection=\(parts[0], privacy: .public)")
+                try Task.checkCancellation()
+                // A corrupt row must not hold up the rest of its collection.
+                // Only the exceptional path falls back to individual reads.
+                for key in keys {
+                    let id = String(key.split(separator: "|", maxSplits: 1)[1])
+                    do {
+                        let snapshot = memoryScan?.selecting([collection: [id]])
+                        historical.merge(try await projections(memorySnapshot: snapshot, mailSnapshot: emptyMail, baseAccount: account,
+                                                              sessionIDs: [], includeControls: false)) { _, new in new }
+                    } catch {
+                        try Task.checkCancellation(); failed.insert(key)
+                        AppPerformanceLog.chatTurnLogger.warning("account.sync.history-deferred collection=\(collection, privacy: .public)")
+                    }
+                }
             }
         }
         for id in mailIDs {
