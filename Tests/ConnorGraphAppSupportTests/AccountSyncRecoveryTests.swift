@@ -15,7 +15,7 @@ struct AccountSyncRecoveryTests {
         let fixture = try await Fixture(remote: [change(original), change(removed)])
         defer { fixture.cleanUp() }
         #expect(try await fixture.coordinator().reconcile().failureMessage == nil)
-        #expect(fixture.defaults.integer(forKey: "ConnorAccountSyncCursor.1") == 77)
+        #expect(fixture.defaults.integer(forKey: fixture.cursorKey) == 77)
         fixture.identity.onDeviceSyncPass = {
             let result = try await fixture.coordinator().reconcile()
             if let failure = result.failureMessage { throw NSError(domain: "Reconnect", code: 1, userInfo: [NSLocalizedDescriptionKey: failure]) }
@@ -34,14 +34,14 @@ struct AccountSyncRecoveryTests {
         do {
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
-            if fixture.defaults.integer(forKey: "ConnorAccountSyncCursor.1") == 79,
+            if fixture.defaults.integer(forKey: fixture.cursorKey) == 79,
                case .upToDate = fixture.identity.deviceSyncStatus { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         let received = try #require(try fixture.sessions.loadSession(id: "shared"))
         #expect(Set(received.messages.map(\.id)) == ["original", "offline-update"])
         #expect(try fixture.sessions.loadSession(id: "removed")?.governance.deletedAt != nil)
-        #expect(fixture.defaults.integer(forKey: "ConnorAccountSyncCursor.1") == 79)
+        #expect(fixture.defaults.integer(forKey: fixture.cursorKey) == 79)
         #expect(await fixture.transport.incrementalRequests > 0)
         #expect(await fixture.transport.peerPresenceRequests == 0)
         } catch {
@@ -162,7 +162,7 @@ struct AccountSyncRecoveryTests {
     @Test @MainActor func snapshotRepairsRecordsSkippedByAnOldCursor() async throws {
         let fixture = try await Fixture(remote: [change(session("missed", messageID: "m", at: 1))])
         defer { fixture.cleanUp() }
-        fixture.defaults.set(Data(#"{"cursor":77,"records":{}}"#.utf8), forKey: "ConnorAccountSyncState.1")
+        fixture.defaults.set(Data(#"{"cursor":77,"records":{}}"#.utf8), forKey: fixture.stateKey)
         #expect(try await fixture.coordinator().reconcile().failureMessage == nil)
         #expect(try fixture.sessions.loadSession(id: "missed") != nil)
     }
@@ -176,6 +176,94 @@ struct AccountSyncRecoveryTests {
         #expect(try await fixture.coordinator().reconcile().failureMessage == nil)
         #expect(try fixture.sessions.loadSession(id: original.id)?.governance.deletedAt != nil)
         #expect(await fixture.transport.pushedSessionDeletes == [original.id])
+    }
+
+    @Test @MainActor func deletionIsAcknowledgedEvenWhenMemoryProjectionFails() async throws {
+        let fixture = try await Fixture(remote: [])
+        defer { fixture.cleanUp() }
+        let original = session("delete-before-backlog", messageID: "m", at: 1)
+        _ = try fixture.sessions.saveSession(original)
+        try fixture.sessions.deleteSession(sessionID: original.id)
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        try memory.upsert(provenance: MemoryOSProvenanceObject(id: "broken", sourceType: .manual, title: "broken", content: "body", occurredAt: Date()))
+        try memory.execute("UPDATE memory_l0_provenance_objects SET occurred_at = 'invalid';")
+        var failed = false
+        do { failed = try await fixture.coordinator(memory: memory).reconcile().failureMessage != nil } catch { failed = true }
+        #expect(failed)
+        #expect(await fixture.transport.pushedSessionDeletes == [original.id])
+        // Recreating the coordinator after a failure must retain the receipt.
+        do { _ = try await fixture.coordinator(memory: memory).reconcile() } catch { }
+        #expect(await fixture.transport.pushedSessionDeletes == [original.id])
+    }
+
+    @Test @MainActor func sessionConflictDoesNotHoldBackAcknowledgedMemory() async throws {
+        let fixture = try await Fixture(remote: [], rejectSessionOnce: true)
+        defer { fixture.cleanUp() }
+        _ = try fixture.sessions.saveSession(session("retry", messageID: "m", at: 1))
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        try memory.upsert(provenance: MemoryOSProvenanceObject(id: "acknowledged", sourceType: .manual, title: "ok", content: "body", occurredAt: Date()))
+        #expect(try await fixture.coordinator(memory: memory).reconcile().failureMessage != nil)
+        let snapshot = try memory.accountSyncSnapshot(storeID: nil, after: nil)
+        let data = try #require(fixture.defaults.data(forKey: fixture.stateKey))
+        let state = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect((state["memoryRevision"] as? Int64) == snapshot.revision)
+        #expect(try await fixture.coordinator(memory: memory).reconcile().failureMessage == nil)
+        #expect(await fixture.transport.pushedMemoryChanges.count == 1)
+    }
+
+    @Test @MainActor func newSessionsAndSettingsPublishWhileHistoricalSnapshotStillHasPages() async throws {
+        let fixture = try await Fixture(remote: [])
+        defer { fixture.cleanUp() }
+        await fixture.transport.setHistoricalPages(20)
+        for index in 0..<80 { _ = try fixture.sessions.saveSession(session("old-\(index)", messageID: "m", at: 1)) }
+        let first = try await fixture.coordinator().reconcile()
+        #expect(first.hasMoreHistory)
+        #expect(await fixture.transport.snapshotRequests == 1)
+        #expect(await fixture.transport.pushedCollections.contains("settings"))
+        _ = try fixture.sessions.saveSession(session("new-now", messageID: "fresh", at: 2))
+        let second = try await fixture.coordinator().reconcile()
+        #expect(second.hasMoreHistory)
+        #expect(await fixture.transport.snapshotRequests == 2)
+        #expect(await fixture.transport.pushedSessions.contains { $0.id == "new-now" })
+        #expect(second.failureMessage == nil)
+    }
+
+    @Test @MainActor func memoryReceivedBeyondTheProjectionBudgetDoesNotEchoOnLaterPasses() async throws {
+        let cipher = try AccountSyncPayloadCipher(keyData: Data(repeating: 7, count: 32))
+        let changes = try (0..<180).map { index -> ConnorSyncChange in
+            let object = MemoryOSProvenanceObject(id: "remote-memory-\(index)", sourceType: .manual, title: "remote", content: "body", occurredAt: Date(timeIntervalSince1970: 1.234))
+            let value = try JSONDecoder().decode(ConnorJSONValue.self, from: JSONEncoder().encode(SyncL0Provenance(provenance: object)))
+            var change = try ConnorSyncChange(collection: "memory_l0", recordId: object.id,
+                payload: cipher.encrypt(value, collection: "memory_l0", recordID: object.id))
+            change.sourceDeviceId = "peer"; change.version = 1
+            return change
+        }
+        let fixture = try await Fixture(remote: changes)
+        defer { fixture.cleanUp() }
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        let first = try await fixture.coordinator(memory: memory).reconcile()
+        #expect(first.hasMoreHistory)
+        for _ in 0..<4 { _ = try await fixture.coordinator(memory: memory).reconcile() }
+        #expect(try memory.listAllProvenanceObjects().count == 180)
+        #expect(await fixture.transport.pushedMemoryChanges.isEmpty)
+    }
+
+    @Test @MainActor func badHistoryRecordDoesNotBlockSettingsOrHealthyHistory() async throws {
+        let fixture = try await Fixture(remote: [])
+        defer { fixture.cleanUp() }
+        let memory = try SQLiteMemoryOSStore(path: fixture.root.appendingPathComponent("memory.sqlite").path)
+        try memory.migrate()
+        for id in ["broken", "healthy"] {
+            try memory.upsert(provenance: MemoryOSProvenanceObject(id: id, sourceType: .manual, title: id, content: id, occurredAt: Date()))
+        }
+        try memory.execute("UPDATE memory_l0_provenance_objects SET occurred_at='invalid' WHERE id='broken';")
+        let result = try await fixture.coordinator(memory: memory).reconcile()
+        #expect(result.failureMessage != nil)
+        #expect(await fixture.transport.pushedCollections.contains("settings"))
+        #expect(await fixture.transport.pushedMemoryChanges.map(\.recordId) == ["healthy"])
     }
 
     @Test @MainActor func encryptedRemoteDeletionIsApplied() async throws {
@@ -216,7 +304,7 @@ struct AccountSyncRecoveryTests {
         #expect(!parts.isEmpty)
         let fixture = try await Fixture(remote: [manifest] + parts)
         defer { fixture.cleanUp() }
-        fixture.defaults.set(Data(#"{"cursor":77,"records":{},"repairVersion":4,"snapshotAfterID":100}"#.utf8), forKey: "ConnorAccountSyncState.1")
+        fixture.defaults.set(Data(#"{"cursor":77,"records":{},"repairVersion":5,"snapshotAfterID":100}"#.utf8), forKey: fixture.stateKey)
         await fixture.transport.queueIncremental([manifest] + Array(parts.dropFirst()))
         let first = try await fixture.coordinator().reconcile()
         #expect(first.failureMessage != nil)
@@ -246,9 +334,10 @@ struct AccountSyncRecoveryTests {
         // Capture the watermark after this intentionally invalid local edit.
         try memory.execute("UPDATE memory_l0_provenance_objects SET occurred_at = 'invalid' WHERE id = 'keep';")
         let snapshot = try memory.accountSyncSnapshot(storeID: nil, after: nil)
-        let key = "ConnorAccountSyncState.1"
+        let key = fixture.stateKey
         var state = try JSONSerialization.jsonObject(with: fixture.defaults.data(forKey: key)!) as! [String: Any]
         state["memoryRevision"] = snapshot.revision
+        if var queue = state["memoryQueue"] as? [String: Any] { queue["revision"] = snapshot.revision; state["memoryQueue"] = queue }
         fixture.defaults.set(try JSONSerialization.data(withJSONObject: state), forKey: key)
         try memory.execute("UPDATE memory_l0_provenance_objects SET content = 'changed' WHERE id = 'update';")
         try memory.deleteProvenanceObject(id: "delete")
@@ -365,6 +454,8 @@ struct AccountSyncRecoveryTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("SyncRecovery-\(UUID())")
     let suite = "SyncRecovery-\(UUID())"
     let defaults: UserDefaults
+    var stateKey: String { "ConnorAccountSyncState." + AccountSyncScope.key(server: "http://127.0.0.1:1/", userID: "1") }
+    var cursorKey: String { stateKey.replacingOccurrences(of: "ConnorAccountSyncState.", with: "ConnorAccountSyncCursor.") }
     let sessions: AppChatSessionRepository
     let credentials: AppConnorAccountCredentialStore
     let identity: AppUserIdentityStore
@@ -408,6 +499,9 @@ private actor RecoveryTransport: ConnorBackendHTTPTransport {
     var rejectSessionOnce: Bool
     var failPush: Bool
     var onPush: (@Sendable () throws -> Void)?
+    var historicalPages = 1
+    func setHistoricalPages(_ count: Int) { historicalPages = count }
+    var pushedCollections: Set<String> = []
     var snapshotRequests = 0
     var snapshotAfterIDs: [Int64] = []
     private var incremental: [ConnorSyncChange] = []
@@ -438,11 +532,18 @@ private actor RecoveryTransport: ConnorBackendHTTPTransport {
             payload = ["id": 1, "username": "test", "email": "test@example.com", "role": "user", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"]
         } else if path.hasSuffix("/devices/heartbeat") {
             payload = ["deviceId": "test", "platform": "macos", "name": "test", "appVersion": "1", "lastSeenAt": "2026-01-01T00:00:00Z", "syncCursor": cursor]
+        } else if path.hasSuffix("/records") {
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            let keys = body["keys"] as! [[String: String]]
+            let current = remote.filter { record in keys.contains { $0["collection"] == record.collection && $0["recordId"] == record.recordId } }
+            payload = ["changes": try JSONSerialization.jsonObject(with: JSONEncoder().encode(current))]
         } else if path.hasSuffix("/snapshot") {
             snapshotRequests += 1
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
             snapshotAfterIDs.append(Int64(query?.first { $0.name == "afterId" }?.value ?? "") ?? -1)
-            payload = ["changes": try JSONSerialization.jsonObject(with: JSONEncoder().encode(remote)), "nextRecordId": remote.count, "cursor": 77, "hasMore": false]
+            let after = Int(query?.first { $0.name == "afterId" }?.value ?? "") ?? 0
+            let more = historicalPages > 1 && after + 1 < historicalPages
+            payload = ["changes": try JSONSerialization.jsonObject(with: JSONEncoder().encode(remote)), "nextRecordId": historicalPages > 1 ? after + 1 : remote.count, "cursor": 77, "hasMore": more]
         } else if path.hasSuffix("/pull") {
             incrementalRequests += 1
             payload = ["changes": try JSONSerialization.jsonObject(with: JSONEncoder().encode(incremental)), "nextCursor": cursor, "hasMore": false]
@@ -457,6 +558,7 @@ private actor RecoveryTransport: ConnorBackendHTTPTransport {
             let cipher = try AccountSyncPayloadCipher(keyData: Data(repeating: 7, count: 32))
             var results: [[String: Any]] = []
             for change in changes {
+                pushedCollections.insert(change.collection)
                 if change.collection.hasPrefix("memory_") { pushedMemoryChanges.append(change) }
                 var applied = true
                 if change.collection == "sessions" {

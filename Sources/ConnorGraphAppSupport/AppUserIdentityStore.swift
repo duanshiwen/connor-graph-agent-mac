@@ -115,6 +115,12 @@ public enum ConnorAccountSyncStatus: Sendable, Equatable {
     case failed(String)
 }
 
+public struct ConnorSyncRecordKey: Codable, Sendable {
+    public var collection: String
+    public var recordId: String
+    public init(collection: String, recordId: String) { self.collection = collection; self.recordId = recordId }
+}
+
 public enum ConnorBackendAPIError: Error, Sendable, Equatable, LocalizedError {
     case invalidResponse
     case server(status: Int, message: String)
@@ -373,6 +379,13 @@ public struct ConnorBackendAPIClient: Sendable {
         try await request("sync/pull?cursor=\(cursor)&limit=\(limit)", token: token)
     }
 
+    public func currentSyncRecords(token: String, keys: [ConnorSyncRecordKey]) async throws -> [ConnorSyncChange] {
+        struct Body: Encodable { var keys: [ConnorSyncRecordKey] }
+        struct Reply: Decodable { var changes: [ConnorSyncChange] }
+        let reply: Reply = try await request("sync/records", method: "POST", token: token, body: Body(keys: keys))
+        return reply.changes
+    }
+
     public func syncSnapshot(token: String, afterID: Int64, limit: Int = 200) async throws -> ConnorSyncSnapshotPage {
         try await request("sync/snapshot?afterId=\(afterID)&limit=\(limit)", token: token)
     }
@@ -546,6 +559,10 @@ public actor ConnorBackendAuthenticatedSession {
 
     public func pullSyncChanges(cursor: Int64, limit: Int = 200) async throws -> ConnorSyncPullPage {
         try await authenticated { try await api.pullSyncChanges(token: $0, cursor: cursor, limit: limit) }
+    }
+
+    public func currentSyncRecords(_ keys: [ConnorSyncRecordKey]) async throws -> [ConnorSyncChange] {
+        try await authenticated { try await api.currentSyncRecords(token: $0, keys: keys) }
     }
 
     public func syncSnapshot(afterID: Int64) async throws -> ConnorSyncSnapshotPage {
@@ -840,6 +857,11 @@ public final class AppUserIdentityStore: ObservableObject {
     public func pushSyncChanges(_ changes: [ConnorSyncChange]) async throws -> [SyncPushResult] {
         try Task.checkCancellation()
         return try await authenticatedSession.pushSyncChanges(deviceID: deviceID, changes: changes)
+    }
+
+    public func currentSyncRecords(_ keys: [ConnorSyncRecordKey]) async throws -> [ConnorSyncChange] {
+        try Task.checkCancellation()
+        return try await authenticatedSession.currentSyncRecords(keys)
     }
 
     public func syncSnapshot(afterID: Int64) async throws -> ConnorSyncSnapshotPage {
@@ -1222,7 +1244,7 @@ public final class AppUserIdentityStore: ObservableObject {
                     guard let onDeviceSyncPass else { throw ConnorBackendAPIError.invalidResponse }
                     try await onDeviceSyncPass()
                     guard !Task.isCancelled else { return }
-                    deviceSyncStatus = .upToDate(Date())
+                    deviceSyncStatus = syncPassRequested ? .syncing : .upToDate(Date())
                     retryDelay = 1
                 } catch ConnorBackendAPIError.unauthorized {
                     guard !Task.isCancelled else { return }

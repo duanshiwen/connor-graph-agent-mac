@@ -395,6 +395,7 @@ public struct SyncAIConnections: Codable, Sendable, Equatable {
 }
 
 public struct AppAccountDataSyncResult: Sendable, Equatable {
+    public var hasMoreHistory = false
     public var failureMessage: String?
     public var appliedSessionChangeCount: Int
     public var appliedSettingsChangeCount: Int
@@ -465,7 +466,27 @@ public actor AppAccountDataSyncCoordinator {
 
     private enum AppliedChangeKind { case session(String), settings, governanceLabels, rssSubscriptions, mailMessages }
     private struct RecordState: Codable, Equatable { var version: Int64; var hash: String; var deleted: Bool; var encrypted: Bool = false }
+    private struct ProjectionQueue: Codable, Equatable {
+        var storeID: String?
+        var revision: Int64?
+        var ids: [String] = []
+        mutating func enqueue(storeID: String, revision: Int64, changed: [String]) {
+            let old = self.storeID == storeID ? ids : []
+            var seen: Set<String> = []
+            ids = (changed + old).filter { seen.insert($0).inserted }
+            self.storeID = storeID; self.revision = revision
+        }
+        func selected(limit: Int) -> [String] {
+            if ids.count <= limit { return ids }
+            return Array(ids.prefix(limit / 2)) + Array(ids.suffix(limit - limit / 2))
+        }
+        mutating func finish(_ completed: Set<String>) { ids.removeAll { completed.contains($0) } }
+    }
+
     private struct PersistedState: Codable, Equatable {
+        var sessionQueue = ProjectionQueue()
+        var memoryQueue = ProjectionQueue()
+        var mailQueue = ProjectionQueue()
         var cursor: Int64 = 0
         var records: [String: RecordState] = [:]
         var pending: [String: ConnorSyncChange] = [:]
@@ -482,9 +503,12 @@ public actor AppAccountDataSyncCoordinator {
         var snapshotAfterID: Int64 = 0
         var snapshotCursor: Int64?
         init() {}
-        private enum CodingKeys: String, CodingKey { case baseParts, cursor, records, pending, sessionParts, receivedSessions, legacyNoteSessions, dirtyKeys, repairVersion, snapshotAfterID, snapshotCursor, memoryStoreID, memoryRevision, mailStoreID, mailRevision }
+        private enum CodingKeys: String, CodingKey { case sessionQueue, memoryQueue, mailQueue, baseParts, cursor, records, pending, sessionParts, receivedSessions, legacyNoteSessions, dirtyKeys, repairVersion, snapshotAfterID, snapshotCursor, memoryStoreID, memoryRevision, mailStoreID, mailRevision }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
+            sessionQueue = try values.decodeIfPresent(ProjectionQueue.self, forKey: .sessionQueue) ?? ProjectionQueue()
+            memoryQueue = try values.decodeIfPresent(ProjectionQueue.self, forKey: .memoryQueue) ?? ProjectionQueue()
+            mailQueue = try values.decodeIfPresent(ProjectionQueue.self, forKey: .mailQueue) ?? ProjectionQueue()
             cursor = try values.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
             records = try values.decodeIfPresent([String: RecordState].self, forKey: .records) ?? [:]
             pending = try values.decodeIfPresent([String: ConnorSyncChange].self, forKey: .pending) ?? [:]
@@ -517,6 +541,8 @@ public actor AppAccountDataSyncCoordinator {
     private let defaults: UserDefaults
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private let checkpointEncoder = JSONEncoder()
+    private var projectionFailures: Set<String> = []
     private var cachedCheckpoint: (key: String, data: Data, state: PersistedState)?
 
     public init(sessions: AppChatSessionRepository, settings: AppRuntimeSettingsRepository, governance: AppSessionGovernanceConfigRepository? = nil, memory: SQLiteMemoryOSStore?, skillStore: SkillSyncStore? = nil, rss: (any RSSSourceRepository)? = nil, mail: (any MailSourceRepository)? = nil, llm: AppLLMSettingsRepository? = nil, identity: AppUserIdentityStore, miniAppDirectory: URL? = nil, defaults: UserDefaults = .standard, onReceived: (@Sendable (AppAccountDataSyncResult) async -> Void)? = nil) {
@@ -528,17 +554,6 @@ public actor AppAccountDataSyncCoordinator {
 
     private func consume(_ changes: [ConnorSyncChange], snapshot: Bool = false, cipher: AccountSyncPayloadCipher, account: String, userID: String, server: String, deviceID: String, state: inout PersistedState, syncResult: inout AppAccountDataSyncResult, appliedKeys: inout [String], capturedLocalChanges: inout Bool) async throws {
         try Task.checkCancellation()
-        // Keep local dirty records dirty across pull and process restarts.
-        if !capturedLocalChanges, !changes.isEmpty {
-            do {
-                let mailSnapshot = try await prepareMailSnapshot(state: state)
-                for (key, payload) in try await projections(memorySnapshot: memory?.accountSyncSnapshot(storeID: state.memoryStoreID, after: state.memoryRevision), mailSnapshot: mailSnapshot, baseAccount: account) where state.records[key]?.hash != (try payloadHash(payload)) { state.dirtyKeys.insert(key) }
-            } catch {
-                try Task.checkCancellation()
-                AppPerformanceLog.chatTurnLogger.warning("Local sync projection failed; receiving continues")
-            }
-            capturedLocalChanges = true
-        }
         for change in changes where isSyncableRecord(change.collection, change.recordId) {
             try Task.checkCancellation()
             let key = recordKey(change.collection, change.recordId)
@@ -643,6 +658,11 @@ public actor AppAccountDataSyncCoordinator {
                 }
                 var baseline = state.dirtyKeys.contains(key) ? "" : (state.records[key]?.hash ?? "")
                 if change.collection == "mail_messages", !change.deleted { baseline = try payloadHash(transport) }
+                if change.collection.hasPrefix("memory_"), !change.deleted {
+                    // Persist a canonical baseline now: this record's bounded local
+                    // projection may not be selected until a later pass.
+                    baseline = try canonicalMemoryHash(collection: change.collection, payload: clear.change.payload)
+                }
                 if change.collection == "sessions", !change.deleted {
                     let portable: ConnorPortableSession = try decode(clear.change.payload)
                     guard portable.id == change.recordId else { throw ConnorBackendAPIError.invalidResponse }
@@ -733,90 +753,49 @@ public actor AppAccountDataSyncCoordinator {
         return url
     }
 
-    public func reconcile() async throws -> AppAccountDataSyncResult {
-        await AccountSyncPassGate.shared.acquire();defer{Task{await AccountSyncPassGate.shared.release()}}
-        try Task.checkCancellation()
-        guard let userID = await identity.currentUser?.id else { return AppAccountDataSyncResult() }
-        let serverScope = await identity.accountSyncOrigin
-        let accountScope = AccountSyncScope.key(server:serverScope,userID:String(userID))
-        let cipher = try await AccountSyncPayloadCipher(keyData: identity.accountSyncKey(userID: String(userID)))
-        let deviceID = await identity.syncDeviceID
-        try await identity.registerSyncDevice()
-        var syncResult = AppAccountDataSyncResult()
-        let stateKey = "ConnorAccountSyncState.\(accountScope)"
-        var state = loadState(key: stateKey)
-        defer { cachedCheckpoint = nil } // Do not retain decoded historical fragments between rounds.
-        state.records = state.records.filter { !$0.key.hasPrefix("mail_accounts|") }
-        state.pending = state.pending.filter { !$0.key.hasPrefix("mail_accounts|") }
-        state.dirtyKeys = state.dirtyKeys.filter { !$0.hasPrefix("mail_accounts|") }
-        var hasMore = false
-        var appliedKeys: [String] = []
-        var capturedLocalChanges = false
-        var deferredUploadCount = 0
-        var snapshotUnavailable = false
-        var didRepair = false
-
-        // One upgrade repair reads current records, not hundreds of thousands of
-        // obsolete log entries. Persist the page position to resume after a restart.
-        if state.repairVersion < 5 {
-            do {
-                repeat {
-                    let page = try await identity.syncSnapshot(afterID: state.snapshotAfterID)
-                    if state.snapshotCursor == nil { state.snapshotCursor = page.cursor }
-                    try await consume(page.changes, snapshot: true, cipher: cipher, account: accountScope, userID: String(userID), server: serverScope, deviceID: deviceID, state: &state, syncResult: &syncResult, appliedKeys: &appliedKeys, capturedLocalChanges: &capturedLocalChanges)
-                    guard !page.hasMore || page.nextRecordId > state.snapshotAfterID else { throw ConnorBackendAPIError.invalidResponse }
-                    state.snapshotAfterID = page.nextRecordId
-                    hasMore = page.hasMore
-                    if !hasMore {
-                        state.cursor = max(state.cursor, state.snapshotCursor ?? 0)
-                        state.repairVersion = 5
-                        state.snapshotAfterID = 0
-                        didRepair = true
-                        state.snapshotCursor = nil
-                    }
-                    saveState(state, key: stateKey)
-                } while hasMore
-            } catch ConnorBackendAPIError.server(status: 404, message: _) {
-                // New clients still exchange incremental changes with older servers.
-                snapshotUnavailable = true
+    /// Explicit deletions must not wait behind snapshot repair, full projections or
+    /// unrelated uploads. Checkpoint each acknowledged batch before continuing.
+    private func pushSessionDeletions(cipher: AccountSyncPayloadCipher, userID: String, server: String,
+                                      state: inout PersistedState, stateKey: String,
+                                      result: inout AppAccountDataSyncResult) async throws {
+        let deletions = try sessions.loadDeletedSessionMetadata().filter {
+            $0.governance.deletedAt != nil && state.records[recordKey(SyncCollection.sessions, $0.id)]?.deleted != true
+        }
+        for page in deletions.chunked(into: 200) {
+            try Task.checkCancellation()
+            let changes = try page.compactMap { session -> ConnorSyncChange? in
+                guard let deletedAt = session.governance.deletedAt else { return nil }
+                let key = recordKey(SyncCollection.sessions, session.id)
+                return try ConnorSyncChange(collection: SyncCollection.sessions, recordId: session.id,
+                    baseVersion: state.records[key]?.version ?? 0,
+                    payload: cipher.encrypt(jsonValue(SyncTombstone(updatedAt: Int64(deletedAt.timeIntervalSince1970 * 1_000))),
+                                            collection: SyncCollection.sessions, recordID: session.id), deleted: true)
             }
-        }
-
-        repeat {
-            let page = try await identity.pullSyncChanges(cursor: state.cursor)
-            try await consume(page.changes, cipher: cipher, account: accountScope, userID: String(userID), server: serverScope, deviceID: deviceID, state: &state, syncResult: &syncResult, appliedKeys: &appliedKeys, capturedLocalChanges: &capturedLocalChanges)
-            guard page.nextCursor >= state.cursor, !page.hasMore || page.nextCursor > state.cursor else { throw ConnorBackendAPIError.invalidResponse }
-            state.cursor = page.nextCursor; hasMore = page.hasMore
+            guard let user = await identity.currentUser, String(user.id) == userID,
+                  await identity.accountSyncOrigin == server else { throw CancellationError() }
+            let receipts = try await identity.pushSyncChanges(changes)
+            guard let user = await identity.currentUser, String(user.id) == userID,
+                  await identity.accountSyncOrigin == server else { throw CancellationError() }
+            for change in changes {
+                guard let receipt = receipts.first(where: { $0.mutationId == change.mutationId }),
+                      receipt.applied, let version = receipt.version else { continue }
+                let key = recordKey(change.collection, change.recordId)
+                let clear = try cipher.decrypt(change.payload, collection: change.collection, recordID: change.recordId)
+                state.records[key] = RecordState(version: version, hash: try payloadHash(clear.payload), deleted: true, encrypted: true)
+                state.dirtyKeys.remove(key)
+                if (state.pending[key]?.version ?? 0) <= version { state.pending.removeValue(forKey: key) }
+                result.pushedChangeCount += 1
+            }
             saveState(state, key: stateKey)
-        } while hasMore
-        try await consume(Array(state.pending.values), cipher: cipher, account: accountScope, userID: String(userID), server: serverScope, deviceID: deviceID, state: &state, syncResult: &syncResult, appliedKeys: &appliedKeys, capturedLocalChanges: &capturedLocalChanges)
-        saveState(state, key: stateKey)
-
-        if !appliedKeys.isEmpty { await onReceived?(syncResult) }
-
-        let memorySnapshot = try memory?.accountSyncSnapshot(storeID: state.memoryStoreID, after: state.memoryRevision)
-        let mailSnapshot = try await prepareMailSnapshot(state: state)
-        let projectionGeneration = defaults.integer(forKey: AppAccountSyncSignal.projectionGenerationKey)
-        let scannedGenerationKey = "ConnorAccountSyncScannedProjectionGeneration.\(accountScope)"
-        let hasScannedProjection = defaults.object(forKey: scannedGenerationKey) != nil
-        let shouldScanProjection = !hasScannedProjection
-            || defaults.integer(forKey: scannedGenerationKey) != projectionGeneration
-            || !appliedKeys.isEmpty
-            || !state.dirtyKeys.isEmpty
-            || !state.pending.isEmpty
-            || snapshotUnavailable
-            || didRepair
-            || (mailSnapshot.storeID != state.mailStoreID || mailSnapshot.revision != state.mailRevision)
-            || (memorySnapshot != nil && (memorySnapshot?.storeID != state.memoryStoreID || memorySnapshot?.revision != state.memoryRevision))
-        guard shouldScanProjection else {
-            saveState(state, key: stateKey)
-            return syncResult
         }
+    }
 
-        let projected = try await projections(memorySnapshot: memorySnapshot, mailSnapshot: mailSnapshot, baseAccount: accountScope)
-        state.dirtyKeys = state.dirtyKeys.filter{key in
-            !key.hasPrefix("base_apps|") || !BaseAccountTransport.isPartID(String(key.dropFirst(10))) || projected[key] != nil
-        }
+    private func upload(_ projected: [String: ConnorJSONValue], liveMemoryKeys: Set<String>,
+                        appliedKeys: [String], cipher: AccountSyncPayloadCipher,
+                        accountScope: String, userID: UInt, serverScope: String,
+                        state: inout PersistedState, stateKey: String,
+                        syncResult: inout AppAccountDataSyncResult, includeDeletions: Bool = true, deleteKeys: Set<String> = []) async throws -> Set<String> {
+        var deferredUploadKeys: Set<String> = []
         // Cache only within this snapshot. Incoming or concurrent local writes must
         // still be compared against fresh projections on the next pass.
         var projectedHashes: [String: String] = [:]
@@ -826,7 +805,7 @@ public actor AppAccountDataSyncCoordinator {
             projectedHashes[key] = hash
             return hash
         }
-        let deletedSessions = try sessions.loadDeletedSessionMetadata()
+        let deletedSessions = includeDeletions ? try sessions.loadDeletedSessionMetadata() : []
         // 状态哈希回填为“本地重新编码后的投影”哈希，而不是远端载荷哈希：
         // 两端编码（键序/日期格式/可选字段）不同，若保存远端载荷哈希，下一次投影
         // 比较必然不相等，会把刚收到的记录又推回去，形成两端无限互推。
@@ -858,18 +837,23 @@ public actor AppAccountDataSyncCoordinator {
             guard try encoder.encode(encrypted).count <= 1_048_576 else {
                 AppPerformanceLog.chatTurnLogger.warning("account.sync.payload-too-large collection=\(parts[0], privacy: .public) record=\(parts[1], privacy: .public)")
                 state.dirtyKeys.insert(key)
-                deferredUploadCount += 1
+                deferredUploadKeys.insert(key)
                 continue
             }
             mutations.append(try ConnorSyncChange(collection: parts[0], recordId: parts[1], baseVersion: state.records[key]?.version ?? 0, payload: encrypted, restore: (parts[0] == SyncCollection.sessions && state.records[key]?.deleted == true) || (parts[0] == "base_apps" && (try BaseLibraryStore(directory:miniAppDirectory).isAccountRestore(parts[1],account:accountScope)))))
+        }
+        for key in deleteKeys where state.records[key] != nil && state.records[key]?.deleted != true && state.pending[key] == nil {
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            mutations.append(try ConnorSyncChange(collection: parts[0], recordId: parts[1], baseVersion: state.records[key]?.version ?? 0,
+                payload: cipher.encrypt(jsonValue(SyncTombstone(updatedAt: Int64(Date().timeIntervalSince1970 * 1_000))),
+                                        collection: parts[0], recordID: parts[1]), deleted: true))
         }
         // 技能包、L0/L1/标签按“最新操作优先”：本地已删除且此前同步过的记录回推 tombstone（载荷带删除时间）。
         // 集合级防护：本机该集合投影完全为空时不回推 tombstone——空列表更可能是本地数据
         // 丢失/列表被清空，而不是“删光了全部”，避免一台空设备把其它端的数据也清掉。
         // 会话与 RSS 订阅源不走这里：它们使用显式、持久化的删除标记，见下方单独逻辑。
         let nowMillis = Int64(Date().timeIntervalSince1970 * 1_000)
-        let tombstonePrefixes = ["skills|", "memory_l0|", "memory_l0_spans|", "memory_l1|", "governance_labels|"]
-        let liveMemoryKeys = memorySnapshot?.liveKeys ?? []
+        let tombstonePrefixes = includeDeletions ? ["skills|", "memory_l0|", "memory_l0_spans|", "memory_l1|", "governance_labels|"] : []
         var projectedCollections = Set(projected.keys.map { String($0.split(separator: "|", maxSplits: 1)[0]) })
         projectedCollections.formUnion(liveMemoryKeys.map { String($0.split(separator: "|", maxSplits: 1)[0]) })
         for key in state.records.keys where tombstonePrefixes.contains(where: { key.hasPrefix($0) }) {
@@ -889,7 +873,7 @@ public actor AppAccountDataSyncCoordinator {
         }
         // 会话软删除行本身就是显式删除标记。它不依赖集合中仍有其它投影，因此删除
         // 最后一个会话也会上传 tombstone；删除时间保持为用户实际操作时间。
-        for session in deletedSessions {
+        for session in deletedSessions where includeDeletions {
             let key = recordKey(SyncCollection.sessions, session.id)
             guard state.pending[key] == nil else { continue }
             guard state.records[key]?.deleted != true,
@@ -909,14 +893,14 @@ public actor AppAccountDataSyncCoordinator {
         // 因此不会把“我这边空了”当成“全都删了”传播到其它设备。
 
         let baseApps = try BaseLibraryStore(directory:miniAppDirectory);defer{baseApps.close()}
-        for (id,deletedAt) in try baseApps.pendingAccountDeletions(accountScope) {
+        for (id,deletedAt) in try baseApps.pendingAccountDeletions(accountScope) where includeDeletions {
             let key = recordKey("base_apps",id)
             guard state.pending[key] == nil else {continue}
             if state.records[key]?.deleted == true {try baseApps.acknowledgeAccountIntent(id,account:accountScope);continue}
             mutations.append(try ConnorSyncChange(collection:"base_apps",recordId:id,baseVersion:state.records[key]?.version ?? 0,payload:cipher.encrypt(jsonValue(SyncTombstone(updatedAt:deletedAt)),collection:"base_apps",recordID:id),deleted:true))
         }
 var rssTombstoneKeys: [String: RSSSourceID] = [:]
-        if let rss {
+        if includeDeletions, let rss {
             for (sourceID, deletedAt) in try await rss.pendingDeletes() {
                 let key = recordKey(SyncCollection.rssSubscriptions, sourceID.rawValue)
                 guard state.pending[key] == nil else { continue }
@@ -941,7 +925,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             }
         }
 
-        for (key, deletedAt) in try AccountSyncLocalDeletions(directory: settings.configDirectory).pending() {
+        for (key, deletedAt) in try AccountSyncLocalDeletions(directory: settings.configDirectory).pending() where includeDeletions {
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
             mutations.removeAll { $0.collection == parts[0] && $0.recordId == parts[1] }
@@ -971,10 +955,10 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                         let partKey = recordKey("base_apps",id)
                         guard let part = projected[partKey],let known = state.records[partKey],known.encrypted,!known.deleted,known.hash == (try payloadHash(part)) else {missing = true;break}
                     }
-                    if missing {state.dirtyKeys.insert(key);deferredUploadCount += 1;continue}
+                    if missing {state.dirtyKeys.insert(key);deferredUploadKeys.insert(key);continue}
                 }
                 if !mutation.deleted, let payload = projected[key],
-                   mutation.collection == SyncCollection.mailMessages, case .object(let root) = payload,
+                   (mutation.collection == SyncCollection.mailMessages || mutation.collection == SyncCollection.sessions), case .object(let root) = payload,
                    case .object(let manifest) = root[SessionChunks.manifestKey],
                    case .array(let parts) = manifest["parts"] {
                     var incomplete = false
@@ -990,7 +974,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                     }
                     if incomplete {
                         state.dirtyKeys.insert(key)
-                        deferredUploadCount += 1
+                        deferredUploadKeys.insert(key)
                         continue
                     }
                 }
@@ -1002,8 +986,9 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             guard let activeAfter = await identity.currentUser,String(activeAfter.id) == String(userID),await identity.accountSyncOrigin == serverScope else {throw CancellationError()}
             for mutation in batch {
                 guard let pushResult = results.first(where: { $0.mutationId == mutation.mutationId }), pushResult.applied else {
-                    state.dirtyKeys.insert(recordKey(mutation.collection, mutation.recordId))
-                    deferredUploadCount += 1
+                    let key = recordKey(mutation.collection, mutation.recordId)
+                    state.dirtyKeys.insert(key)
+                    deferredUploadKeys.insert(key)
                     if mutation.collection == SyncCollection.sessions || mutation.collection == SyncCollection.mailMessages || mutation.collection == "base_apps",
                        results.contains(where: { $0.mutationId == mutation.mutationId && $0.version != nil }) {
                         state.repairVersion = 0
@@ -1027,42 +1012,225 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             }
             saveState(state, key: stateKey)
         }
-        // Advance only after every mutation was acknowledged. Failed uploads,
-        // conflicts and pending receives must remain eligible on the next pass.
-        if state.pending.isEmpty, deferredUploadCount == 0 {
-            state.mailStoreID = mailSnapshot.storeID
-            state.mailRevision = mailSnapshot.revision
+        return deferredUploadKeys.union(projectionFailures)
+    }
+
+    private func mergeCurrentRecords(_ keys: [ConnorSyncRecordKey], local: [String: ConnorJSONValue],
+                                     cipher: AccountSyncPayloadCipher, account: String, userID: UInt,
+                                     server: String, deviceID: String, state: inout PersistedState,
+                                     syncResult: inout AppAccountDataSyncResult, appliedKeys: inout [String],
+                                     capturedLocalChanges: inout Bool) async throws {
+        for page in keys.chunked(into: 200) {
+            let current = try await identity.currentSyncRecords(page).filter { change in
+                let key = recordKey(change.collection, change.recordId)
+                guard state.pending[key] == nil, let known = state.records[key], known.encrypted else { return true }
+                return known.version != change.version
+            }
+            for change in current {
+                let key = recordKey(change.collection, change.recordId)
+                if let payload = local[key], state.records[key]?.hash != (try payloadHash(payload)) { state.dirtyKeys.insert(key) }
+            }
+            // Fetch chunk dependencies directly rather than scheduling a full repair.
+            var dependencies: [ConnorSyncRecordKey] = []
+            for change in current where !change.deleted {
+                guard let clear = try? cipher.decrypt(change.payload, collection: change.collection, recordID: change.recordId).payload else { continue }
+                if case .object(let root) = clear, case .object(let manifest) = root[SessionChunks.manifestKey], case .array(let parts) = manifest["parts"] {
+                    dependencies += parts.compactMap { if case .string(let id) = $0 { return ConnorSyncRecordKey(collection: change.collection, recordId: id) }; return nil }
+                }
+                if change.collection == "base_apps" {
+                    dependencies += try BaseAccountTransport.partIDs(encoder.encode(clear)).map { ConnorSyncRecordKey(collection: "base_apps", recordId: $0) }
+                }
+            }
+            for parts in dependencies.chunked(into: 200) {
+                try await consume(identity.currentSyncRecords(parts), snapshot: true, cipher: cipher, account: account,
+                    userID: String(userID), server: server, deviceID: deviceID, state: &state,
+                    syncResult: &syncResult, appliedKeys: &appliedKeys, capturedLocalChanges: &capturedLocalChanges)
+            }
+            try await consume(current, snapshot: true, cipher: cipher, account: account, userID: String(userID), server: server,
+                deviceID: deviceID, state: &state, syncResult: &syncResult, appliedKeys: &appliedKeys, capturedLocalChanges: &capturedLocalChanges)
         }
-        if state.pending.isEmpty, deferredUploadCount == 0, let memorySnapshot {
-            state.memoryStoreID = memorySnapshot.storeID
-            state.memoryRevision = memorySnapshot.revision
+    }
+
+    public func reconcile() async throws -> AppAccountDataSyncResult {
+        await AccountSyncPassGate.shared.acquire()
+        defer { Task { await AccountSyncPassGate.shared.release() } }
+        try Task.checkCancellation()
+        guard let userID = await identity.currentUser?.id else { return AppAccountDataSyncResult() }
+        let server = await identity.accountSyncOrigin
+        let account = AccountSyncScope.key(server: server, userID: String(userID))
+        let cipher = try await AccountSyncPayloadCipher(keyData: identity.accountSyncKey(userID: String(userID)))
+        let deviceID = await identity.syncDeviceID
+        try await identity.registerSyncDevice()
+        let stateKey = "ConnorAccountSyncState.\(account)"
+        var state = loadState(key: stateKey)
+        defer { cachedCheckpoint = nil }
+        state.records = state.records.filter { !$0.key.hasPrefix("mail_accounts|") }
+        state.pending = state.pending.filter { !$0.key.hasPrefix("mail_accounts|") }
+        state.dirtyKeys = state.dirtyKeys.filter { !$0.hasPrefix("mail_accounts|") }
+        projectionFailures = []
+        var result = AppAccountDataSyncResult()
+        var applied: [String] = []
+        var captured = true
+        var failed: Set<String> = []
+        var uploadError: (any Error)?
+        do { try await pushSessionDeletions(cipher: cipher, userID: String(userID), server: server,
+                                       state: &state, stateKey: stateKey, result: &result)
+        } catch { try Task.checkCancellation(); uploadError = error }
+
+        // Discover IDs using revision indexes. Never decode an entire history here.
+        let sessionScan = try sessions.store.sessionSyncSnapshot(storeID: state.sessionQueue.storeID, after: state.sessionQueue.revision)
+        state.sessionQueue.enqueue(storeID: sessionScan.storeID, revision: sessionScan.revision, changed: sessionScan.changedIDs)
+        let selectedSessions = state.sessionQueue.selected(limit: 64)
+        let generation = defaults.integer(forKey: AppAccountSyncSignal.projectionGenerationKey)
+        let emptyMail = MailSyncSnapshot(storeID: "", revision: 0, messageIDs: [])
+        saveState(state, key: stateKey)
+
+        // Read the latest version of just these records before publishing local edits.
+        // This preserves merges without waiting for the historical snapshot cursor.
+        var live = try await projections(memorySnapshot: nil, mailSnapshot: emptyMail, baseAccount: account,
+                                         sessionIDs: selectedSessions)
+        var supportsCurrentRecords = true
+        let keys = live.keys.sorted().map { key -> ConnorSyncRecordKey in
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            return ConnorSyncRecordKey(collection: parts[0], recordId: parts[1])
         }
-        // 清理历史残留（settings|profile 等不可同步记录），避免重新进入同步状态机。
-        state.records = state.records.filter { entry in
-            let parts = entry.key.split(separator: "|", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { return false }
-            return isSyncableRecord(parts[0], parts[1])
+        do {
+            try await mergeCurrentRecords(keys, local: live, cipher: cipher, account: account, userID: userID,
+                server: server, deviceID: deviceID, state: &state, syncResult: &result,
+                appliedKeys: &applied, capturedLocalChanges: &captured)
+        } catch ConnorBackendAPIError.server(status: 404, message: _) {
+            supportsCurrentRecords = false
         }
         saveState(state, key: stateKey)
-        // 只确认本轮开始时观察到的代次；扫描期间若发生新写入，generation 已再次增加，
-        // 下一轮仍会进入投影扫描，不会吞掉并发本地变化。
-        defaults.set(projectionGeneration, forKey: scannedGenerationKey)
-        if !state.pending.isEmpty || deferredUploadCount > 0 {
-            syncResult.failureMessage = "部分数据尚未同步：\(state.pending.count) 条接收失败，\(deferredUploadCount) 条上传未确认，将自动重试。请检查账号密钥与记录大小。"
-        } else if snapshotUnavailable {
-            syncResult.failureMessage = "增量同步已完成，历史数据修复需要更新同步服务器。"
+        if supportsCurrentRecords {
+            live = try await projections(memorySnapshot: nil, mailSnapshot: emptyMail, baseAccount: account, sessionIDs: selectedSessions)
+            do {
+            failed.formUnion(try await upload(live, liveMemoryKeys: [], appliedKeys: applied, cipher: cipher,
+                accountScope: account, userID: userID, serverScope: server, state: &state, stateKey: stateKey, syncResult: &result))
+            } catch { try Task.checkCancellation(); uploadError = error }
+            state.sessionQueue.finish(Set(selectedSessions.filter { id in
+                let key = recordKey("sessions", id)
+                return uploadError == nil && state.pending[key] == nil && !failed.contains(key)
+            }))
+            saveState(state, key: stateKey)
+            if !applied.isEmpty { await onReceived?(result) }
         }
-        return syncResult
+
+        // One history page per pass; durable cursors permit cancellation and restart.
+        if state.repairVersion < 5 {
+            let page = try await identity.syncSnapshot(afterID: state.snapshotAfterID)
+            if state.snapshotCursor == nil { state.snapshotCursor = page.cursor }
+            try await consume(page.changes, snapshot: true, cipher: cipher, account: account, userID: String(userID), server: server,
+                deviceID: deviceID, state: &state, syncResult: &result, appliedKeys: &applied, capturedLocalChanges: &captured)
+            guard !page.hasMore || page.nextRecordId > state.snapshotAfterID else { throw ConnorBackendAPIError.invalidResponse }
+            state.snapshotAfterID = page.nextRecordId
+            // New changes can be read immediately while snapshot repair keeps its own position.
+            if supportsCurrentRecords { state.cursor = max(state.cursor, state.snapshotCursor ?? 0) }
+            if !page.hasMore {
+                state.cursor = max(state.cursor, state.snapshotCursor ?? 0)
+                state.repairVersion = 5; state.snapshotAfterID = 0; state.snapshotCursor = nil
+            }
+            result.hasMoreHistory = page.hasMore
+            saveState(state, key: stateKey)
+        }
+        let page = try await identity.pullSyncChanges(cursor: state.cursor)
+        try await consume(page.changes, cipher: cipher, account: account, userID: String(userID), server: server,
+            deviceID: deviceID, state: &state, syncResult: &result, appliedKeys: &applied, capturedLocalChanges: &captured)
+        guard page.nextCursor >= state.cursor, !page.hasMore || page.nextCursor > state.cursor else { throw ConnorBackendAPIError.invalidResponse }
+        state.cursor = page.nextCursor
+        result.hasMoreHistory = result.hasMoreHistory || page.hasMore
+        try await consume(Array(state.pending.values.prefix(200)), cipher: cipher, account: account, userID: String(userID), server: server,
+            deviceID: deviceID, state: &state, syncResult: &result, appliedKeys: &applied, capturedLocalChanges: &captured)
+        saveState(state, key: stateKey)
+        if !applied.isEmpty { await onReceived?(result) }
+
+        // Older servers remain safe: do not publish potentially divergent local
+        // sessions before their historical baseline has been merged.
+        if !supportsCurrentRecords {
+            if result.hasMoreHistory { return result }
+            live = try await projections(memorySnapshot: nil, mailSnapshot: emptyMail, baseAccount: account, sessionIDs: selectedSessions)
+            failed.formUnion(try await upload(live, liveMemoryKeys: [], appliedKeys: applied, cipher: cipher,
+                accountScope: account, userID: userID, serverScope: server, state: &state, stateKey: stateKey, syncResult: &result))
+            state.sessionQueue.finish(Set(selectedSessions.filter { !failed.contains(recordKey("sessions", $0)) }))
+        }
+
+        let memoryScan = try memory?.accountSyncSnapshot(storeID: state.memoryQueue.storeID ?? state.memoryStoreID,
+                                                        after: state.memoryQueue.revision ?? state.memoryRevision)
+        if let scan = memoryScan {
+            let collections = scan.changedIDs.keys.sorted()
+            let count = scan.changedIDs.values.map(\.count).max() ?? 0
+            let changed = (0..<count).flatMap { index in collections.compactMap { collection -> String? in
+                guard let ids = scan.changedIDs[collection], index < ids.count else { return nil }
+                return recordKey(collection, ids[index])
+            } }
+            state.memoryQueue.enqueue(storeID: scan.storeID, revision: scan.revision, changed: changed)
+        }
+        let mailScan = try await prepareMailSnapshot(state: state)
+        state.mailQueue.enqueue(storeID: mailScan.storeID, revision: mailScan.revision, changed: Array(mailScan.messageIDs.reversed()))
+        let memoryIDs = state.memoryQueue.selected(limit: 128)
+        let mailIDs = state.mailQueue.selected(limit: 32)
+        saveState(state, key: stateKey) // IDs and watermark are durable before decoding or uploading.
+        if supportsCurrentRecords {
+            let historyKeys = memoryIDs.map { key -> ConnorSyncRecordKey in
+                let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+                return ConnorSyncRecordKey(collection: parts[0], recordId: parts[1])
+            } + mailIDs.map { ConnorSyncRecordKey(collection: "mail_messages", recordId: $0) }
+            try await mergeCurrentRecords(historyKeys, local: [:], cipher: cipher, account: account, userID: userID,
+                server: server, deviceID: deviceID, state: &state, syncResult: &result,
+                appliedKeys: &applied, capturedLocalChanges: &captured)
+        }
+        var historical: [String: ConnorJSONValue] = [:]
+        let deletedMemoryKeys = Set(memoryIDs.filter { memoryScan?.liveKeys.contains($0) == false })
+        for key in memoryIDs where !deletedMemoryKeys.contains(key) {
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            do {
+                let snapshot = memoryScan?.selecting([parts[0]: [parts[1]]])
+                historical.merge(try await projections(memorySnapshot: snapshot, mailSnapshot: emptyMail, baseAccount: account,
+                                                      sessionIDs: [], includeControls: false)) { _, new in new }
+            } catch {
+                try Task.checkCancellation(); failed.insert(key)
+                AppPerformanceLog.chatTurnLogger.warning("account.sync.history-deferred collection=\(parts[0], privacy: .public)")
+            }
+        }
+        for id in mailIDs {
+            do {
+                let snapshot = MailSyncSnapshot(storeID: mailScan.storeID, revision: mailScan.revision, messageIDs: [id])
+                historical.merge(try await projections(memorySnapshot: nil, mailSnapshot: snapshot, baseAccount: account,
+                                                      sessionIDs: [], includeControls: false)) { _, new in new }
+            } catch { try Task.checkCancellation(); failed.insert(recordKey("mail_messages", id)) }
+        }
+        do {
+        failed.formUnion(try await upload(historical, liveMemoryKeys: memoryScan?.liveKeys ?? [], appliedKeys: applied, cipher: cipher,
+            accountScope: account, userID: userID, serverScope: server, state: &state, stateKey: stateKey, syncResult: &result,
+            includeDeletions: false, deleteKeys: deletedMemoryKeys))
+        } catch { try Task.checkCancellation(); uploadError = error }
+        if uploadError == nil {
+        state.memoryQueue.finish(Set(memoryIDs.filter { !failed.contains($0) && state.pending[$0] == nil }))
+        state.mailQueue.finish(Set(mailIDs.filter { !failed.contains(recordKey("mail_messages", $0)) && state.pending[recordKey("mail_messages", $0)] == nil }))
+        }
+        if state.memoryQueue.ids.isEmpty, let memoryScan { state.memoryStoreID = memoryScan.storeID; state.memoryRevision = memoryScan.revision }
+        if state.mailQueue.ids.isEmpty { state.mailStoreID = mailScan.storeID; state.mailRevision = mailScan.revision }
+        saveState(state, key: stateKey)
+        defaults.set(generation, forKey: "ConnorAccountSyncScannedProjectionGeneration.\(account)")
+        result.hasMoreHistory = result.hasMoreHistory || !state.sessionQueue.ids.isEmpty || !state.memoryQueue.ids.isEmpty || !state.mailQueue.ids.isEmpty
+        if !state.pending.isEmpty || !failed.isEmpty {
+            result.failureMessage = "部分数据尚未同步：\(state.pending.count) 条接收失败，\(failed.count) 条上传未确认，将自动重试。其他变化继续同步。"
+        } else if !supportsCurrentRecords {
+            result.failureMessage = "当前服务器需要更新，才能在历史补同步期间即时同步新变化。"
+        }
+        if let uploadError { throw uploadError }
+        return result
     }
 
     private func prepareMailSnapshot(state: PersistedState) async throws -> MailSyncSnapshot {
         let sharedMail = SharedMailStore(configDirectory: settings.configDirectory)
         if let localMail = mail as? any MailStoreProtocol { try await sharedMail.capture(from: localMail) }
-        return try sharedMail.syncSnapshot(storeID: state.mailStoreID, after: state.mailRevision)
+        return try sharedMail.syncSnapshot(storeID: state.mailQueue.storeID ?? state.mailStoreID, after: state.mailQueue.revision ?? state.mailRevision)
     }
 
-    private func projections(memorySnapshot: SQLiteMemoryOSStore.AccountSyncSnapshot?, mailSnapshot: MailSyncSnapshot, baseAccount: String) async throws -> [String: ConnorJSONValue] {
+    private func projections(memorySnapshot: SQLiteMemoryOSStore.AccountSyncSnapshot?, mailSnapshot: MailSyncSnapshot, baseAccount: String, sessionIDs: [String], includeControls: Bool = true) async throws -> [String: ConnorJSONValue] {
         var values: [String: ConnorJSONValue] = [:]
+        if includeControls {
         let apps = try BaseLibraryStore(directory:miniAppDirectory);defer{apps.close()}
         for (appID,snapshot) in try apps.accountSnapshots(account:baseAccount) {
             for (id,data) in try BaseAccountTransport.project(appID:appID,snapshot:JSONSerialization.data(withJSONObject:snapshot,options:[.sortedKeys,.withoutEscapingSlashes])) {
@@ -1070,11 +1238,16 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             }
         }
 
-        for session in try sessions.loadSessions(filter: .all) {
+        }
+        for id in sessionIDs {
+            do {
+            guard let session = try sessions.loadSession(id: id), session.governance.deletedAt == nil else { continue }
             for (id, payload) in try SessionChunks.project(id: session.id, payload: jsonValue(ConnorPortableSession(session))) {
                 values[recordKey("sessions", id)] = payload
             }
+            } catch { try Task.checkCancellation(); projectionFailures.insert(recordKey("sessions", id)) }
         }
+        if includeControls {
         let runtimeSettings = try settings.loadOrCreateDefault()
         values[recordKey("settings", "personality")] = try jsonValue(SyncPersonality(runtimeSettings))
         values[recordKey("settings", "user_preferences")] = try jsonValue(
@@ -1083,6 +1256,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                 updatedAtMillis: runtimeSettings.userPreferencesUpdatedAt
             )
         )
+        }
         if let memory, let memorySnapshot {
             // Decode changed records in bounded batches. Unchanged rows are
             // represented by liveKeys for deletion checks, not full JSON payloads.
@@ -1141,13 +1315,13 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                 }
             }
         }
-        if let skillStore {
+        if includeControls, let skillStore {
             for pack in try skillStore.listUserPacks() {
                 values[recordKey(SyncCollection.skills, pack.id)] = try jsonValue(pack)
             }
         }
         // 会话标签定义（名称/颜色/图标）随账号同步：以最近编辑时间合并，删除同样传播。
-        if let governance {
+        if includeControls, let governance {
             let config = try governance.loadOrCreateDefault()
             for label in config.labels {
                 values[recordKey(SyncCollection.governanceLabels, label.id)] = try jsonValue(label)
@@ -1155,7 +1329,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         }
         // RSS 订阅源：只同步跨端共享字段（id/feedURL/displayName/createdAt/updatedAt），
         // 分组/阅读状态/健康度等本机状态不参与账号同步。
-        if let rss {
+        if includeControls, let rss {
             for source in try await rss.listSources() {
                 values[recordKey(SyncCollection.rssSubscriptions, source.id.rawValue)] = try jsonValue(SyncRSSSubscription(source))
             }
@@ -1170,7 +1344,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         // AI 连接：连接定义与 API Key（明文随 E2EE 信封传输）随账号同步；Codex/Copilot
         // 订阅连接只共享定义、OAuth 凭据设备特定不同步。从未保存过连接（同步时间戳为 0）
         // 或列表为空时不投影，避免一台空设备把其它端已配置的连接清空。
-        if let llm, let wire = try llm.accountSyncProjection() {
+        if includeControls, let llm, let wire = try llm.accountSyncProjection() {
             values[recordKey(SyncCollection.settings, "ai_connections")] = try jsonValue(wire)
         }
         return values
@@ -1447,6 +1621,38 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         }
         return String(decoding: bytes, as: UTF8.self)
     }
+    private func canonicalMemoryHash(collection: String, payload: ConnorJSONValue) throws -> String {
+        let normalized: ConnorJSONValue
+        switch collection {
+        case "memory_l0":
+            let wire: SyncL0Provenance = try decode(payload)
+            normalized = try jsonValue(SyncL0Provenance(provenance: wire.makeProvenance()))
+        case "memory_l0_spans":
+            let wire: SyncL0Span = try decode(payload)
+            normalized = try jsonValue(SyncL0Span(span: wire.makeSpan()))
+        case "memory_l1":
+            guard let wire: SyncL1Capture = try? decode(payload) else { return try payloadHash(payload) }
+            normalized = try jsonValue(SyncL1Capture(event: wire.makeCaptureEvent()))
+        case "memory_l2":
+            let wire: SyncMemoryL2Statement = try decode(payload)
+            normalized = try jsonValue(SyncMemoryL2Statement(wire.makeStatement()))
+        case "memory_l2_nodes":
+            let wire: SyncMemoryL2Node = try decode(payload)
+            normalized = try jsonValue(SyncMemoryL2Node(wire.makeNode()))
+        case "memory_l3":
+            let wire: SyncMemoryL3Belief = try decode(payload)
+            normalized = try jsonValue(SyncMemoryL3Belief(wire.makeBelief()))
+        case "memory_l4_entities":
+            let wire: SyncMemoryL4Entity = try decode(payload)
+            normalized = try jsonValue(SyncMemoryL4Entity(wire.makeEntity()))
+        case "memory_l4_relations":
+            let wire: SyncMemoryL4Relation = try decode(payload)
+            normalized = try jsonValue(SyncMemoryL4Relation(wire.makeEntityStatement()))
+        default: normalized = payload
+        }
+        return try payloadHash(normalized)
+    }
+
     private func decrypted(_ change: ConnorSyncChange, using cipher: AccountSyncPayloadCipher) throws -> (change: ConnorSyncChange, encrypted: Bool) {
         let clear = try cipher.decrypt(change.payload, collection: change.collection, recordID: change.recordId)
         var result = change
@@ -1466,7 +1672,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         // Compare the complete state before encoding, including pending changes,
         // fragments and repair progress. Empty polls need no JSON work or write.
         if let cachedCheckpoint, cachedCheckpoint.key == key, cachedCheckpoint.state == state { return }
-        guard let data = try? encoder.encode(state) else { return }
+        guard let data = try? checkpointEncoder.encode(state) else { return }
         defaults.set(data, forKey: key)
         defaults.set(state.cursor, forKey: key.replacingOccurrences(of: "ConnorAccountSyncState.", with: "ConnorAccountSyncCursor."))
         cachedCheckpoint = (key, data, state)

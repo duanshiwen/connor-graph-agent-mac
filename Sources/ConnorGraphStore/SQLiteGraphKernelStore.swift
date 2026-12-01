@@ -151,6 +151,7 @@ public struct GraphSchemaHealthReport: Sendable, Equatable {
 }
 
 public final class SQLiteGraphKernelStore: @unchecked Sendable {
+    private var sessionSyncTrackingInstalled = false
     public static let currentSchemaVersion = 2
 
     private static let requiredSchemaTables: Set<String> = [
@@ -2075,5 +2076,47 @@ public final class SQLiteGraphKernelStore: @unchecked Sendable {
 private extension Array {
     subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
+    }
+}
+
+public extension SQLiteGraphKernelStore {
+    struct SessionSyncSnapshot: Sendable {
+        public let storeID: String
+        public let revision: Int64
+        public let changedIDs: [String]
+    }
+
+    /// Only IDs and revisions are scanned; transcript bodies are loaded on demand.
+    func sessionSyncSnapshot(storeID: String?, after revision: Int64?) throws -> SessionSyncSnapshot {
+        try withDatabaseLock {
+            if !sessionSyncTrackingInstalled {
+                try execute("""
+                CREATE TABLE IF NOT EXISTS session_sync_clock(singleton INTEGER PRIMARY KEY,store_id TEXT NOT NULL,revision INTEGER NOT NULL);
+                INSERT OR IGNORE INTO session_sync_clock VALUES(1, '\(UUID().uuidString)', 0);
+                CREATE TABLE IF NOT EXISTS session_sync_revisions(id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS idx_session_sync_revision ON session_sync_revisions(revision);
+                """)
+                for operation in ["INSERT", "UPDATE OF title,messages_json,updated_at,kind,labels_json,is_archived,deleted_at"] {
+                    let suffix = operation.hasPrefix("UPDATE") ? "update" : "insert"
+                    try execute("""
+                    CREATE TRIGGER IF NOT EXISTS agent_sessions_sync_\(suffix) AFTER \(operation) ON agent_sessions BEGIN
+                        UPDATE session_sync_clock SET revision=revision+1 WHERE singleton=1;
+                        INSERT INTO session_sync_revisions VALUES(NEW.id,(SELECT revision FROM session_sync_clock WHERE singleton=1))
+                        ON CONFLICT(id) DO UPDATE SET revision=excluded.revision;
+                    END;
+                    """)
+                }
+                sessionSyncTrackingInstalled = true
+            }
+            let clock = try query(sql: "SELECT store_id,revision FROM session_sync_clock WHERE singleton=1;")[0]
+            let current = Int64(clock[1]) ?? 0
+            let ids: [String]
+            if storeID == clock[0], let revision, revision <= current {
+                ids = try query(sql: "SELECT id FROM session_sync_revisions WHERE revision>\(revision) ORDER BY revision DESC;").map { $0[0] }
+            } else {
+                ids = try query(sql: "SELECT id FROM agent_sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC;").map { $0[0] }
+            }
+            return SessionSyncSnapshot(storeID: clock[0], revision: current, changedIDs: ids)
+        }
     }
 }

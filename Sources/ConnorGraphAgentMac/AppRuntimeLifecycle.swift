@@ -4285,6 +4285,7 @@ extension AppRuntimeLifecycle {
             try Task.checkCancellation()
             await im.reconcileFriendBindingsFromSync(entities: entities)
         }
+        if result.hasMoreHistory { identityStore.syncNow() }
         if let message = result.failureMessage {
             throw NSError(domain: "ConnorAccountSync", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }

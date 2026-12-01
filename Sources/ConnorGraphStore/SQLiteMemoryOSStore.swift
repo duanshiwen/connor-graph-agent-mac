@@ -82,6 +82,9 @@ public final class SQLiteMemoryOSStore: @unchecked Sendable {
         public let revision: Int64
         public let changedIDs: [String: [String]]
         public let liveKeys: Set<String>
+        public func selecting(_ ids: [String: [String]]) -> AccountSyncSnapshot {
+            AccountSyncSnapshot(storeID: storeID, revision: revision, changedIDs: ids, liveKeys: liveKeys)
+        }
     }
 
     private static let accountSyncTables: [(String, String)] = [
@@ -141,7 +144,7 @@ public final class SQLiteMemoryOSStore: @unchecked Sendable {
                 throw SQLiteMemoryOSStoreError.missingRecord("account sync clock")
             }
             let incremental = storeID == row[0] && revision != nil && revision! <= currentRevision
-            let changes = incremental ? try queryUnlocked(sql: "SELECT collection, record_id FROM memory_account_sync_revisions WHERE revision > \(revision!);") : []
+            let changes = incremental ? try queryUnlocked(sql: "SELECT collection, record_id FROM memory_account_sync_revisions WHERE revision > \(revision!) ORDER BY revision DESC;") : []
             var changedIDs: [String: [String]] = [:]
             for change in changes { changedIDs[change[0], default: []].append(change[1]) }
             var liveKeys: Set<String> = []
