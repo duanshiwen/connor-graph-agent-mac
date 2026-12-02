@@ -1279,6 +1279,8 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         result.hasMoreHistory = result.hasMoreHistory || !state.sessionQueue.ids.isEmpty || !state.memoryQueue.ids.isEmpty || !state.mailQueue.ids.isEmpty
         if !state.pending.isEmpty || !failed.isEmpty || !state.recordRepairs.isEmpty {
             result.failureMessage = "部分数据尚未同步：\(state.pending.count) 条接收待修复，\(failed.union(state.recordRepairs).count) 条上传未确认，将自动重试。其他变化继续同步。"
+        } else if !result.hasMoreHistory && !state.dirtyKeys.isEmpty {
+            result.failureMessage = "仍有未确认的同步记录，已保留并将自动重试。"
         } else if !supportsCurrentRecords {
             result.failureMessage = "当前服务器需要更新，才能在历史补同步期间即时同步新变化。"
         }

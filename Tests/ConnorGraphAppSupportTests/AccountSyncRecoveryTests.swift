@@ -203,6 +203,21 @@ struct AccountSyncRecoveryTests {
         #expect(try fixture.sessions.loadSession(id: "local")?.messages.map(\.id) == ["must-survive"])
     }
 
+    @Test @MainActor func unresolvedUploadIntentWithoutProjectionCannotReportCompletion() async throws {
+        let fixture = try await Fixture(remote: [])
+        defer { fixture.cleanUp() }
+        fixture.defaults.set(Data(#"{"cursor":77,"repairVersion":5,"dirtyKeys":["sessions|unconfirmed"]}"#.utf8), forKey: fixture.stateKey)
+        for _ in 0..<2 {
+            let result = try await fixture.coordinator().reconcile()
+            #expect(!result.hasMoreHistory)
+            #expect(result.failureMessage != nil)
+            let state = try JSONSerialization.jsonObject(with: #require(fixture.defaults.data(forKey: fixture.stateKey))) as! [String: Any]
+            #expect((state["dirtyKeys"] as? [String])?.contains("sessions|unconfirmed") == true)
+            #expect(state["repairVersion"] as? Int == 5)
+        }
+        #expect(await fixture.transport.snapshotRequests == 0)
+    }
+
     @Test @MainActor func pendingRetriesRotatePastPersistentFailuresAndReceiveNewChanges() async throws {
         let fixture = try await Fixture(remote: [])
         defer { fixture.cleanUp() }
