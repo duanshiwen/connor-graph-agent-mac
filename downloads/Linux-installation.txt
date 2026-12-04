@@ -1,0 +1,45 @@
+康纳同学 Connor for Linux 0.1.0 · 测试版
+日期：2026-11-30
+
+支持范围
+本次提供 x86_64 / amd64 构建；构建和原生回归环境为 Ubuntu 26.04 / WSLg。
+这是依赖系统 GTK4、libadwaita、WebKitGTK 的原生应用，压缩包并非自包含运行时。
+其他发行版、旧版 Ubuntu 和 ARM64 尚未完成本次验证。
+邮件、模型、同步等联网能力需要用户配置对应账号或模型服务。
+
+安装包与签名
+安装包：connor-0.1.0-amd64.deb
+签名：connor-0.1.0-amd64.deb.asc
+公钥：connor-linux-signing-key.asc
+公钥指纹：7A53 A401 3CF3 3E91 5000 77D0 9A99 C281 F6BE CA8F
+这是在本次构建机器上生成的 OpenPGP 发布签名；apt 不会自动验证分离签名。
+私钥不随安装包或官网发布。
+
+下载以上三个文件，在同一目录中执行：
+gpg --show-keys --with-fingerprint connor-linux-signing-key.asc
+# 核对指纹与上方一致后导入公钥并验证：
+gpg --import connor-linux-signing-key.asc
+gpg --verify connor-0.1.0-amd64.deb.asc connor-0.1.0-amd64.deb
+# 验证通过后安装；apt 会检查并安装运行库依赖：
+sudo apt install ./connor-0.1.0-amd64.deb
+
+从应用菜单打开“康纳同学”，或在终端执行 connor。
+压缩包解压后可执行 ./usr/bin/connor，仍需系统运行库。
+数据保存在 ~/.local/share/Connor/，配置与本机加密凭证在 ~/.config/Connor/。
+可选 OCR、PDF 和语音组件缺失时，对应能力会提示或降级。
+
+本次优化
+输入草稿未变化时跳过重复的数据库查询和文件读取；自动保存检查改为每秒一次。
+记忆捕获和提炼队列无任务时每两秒检查，处理现有任务时保留原处理间隔。
+保留双栏 / 窄屏分层导航、输入卡权限选择、目录树和浏览器入口，以及敏感操作确认。
+这些是空闲扫描和读写优化，不代表已测得整机电池续航提升。
+
+Connor for Linux 0.1.0 · Beta
+Built and checked on Ubuntu 26.04 x86_64 with WSLg. Other distributions and
+ARM64 have not been verified in this release. GTK4, libadwaita and WebKitGTK
+are system dependencies; the tar archive does not bundle these libraries.
+Download the .deb, its .asc signature and the public key above. Check the
+fingerprint, import the public key, verify the detached signature, then use
+the apt command above. This machine-generated OpenPGP signature is separate
+from apt's package verification. Network features require your own accounts
+or model connection. Battery-life improvements have not been measured.
