@@ -931,7 +931,7 @@ struct AgentChatComposerView: View {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.urls.first {
-            chatActions.dependencies.workspaceSettings.selectWorkingDirectory(path: url.path)
+            chatActions.dependencies.workspaceSettings.selectWorkingDirectory(url: url)
         }
     }
 

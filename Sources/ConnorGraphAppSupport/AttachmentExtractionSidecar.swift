@@ -1,5 +1,6 @@
 import Foundation
 import ConnorGraphCore
+import ConnorGraphAgent
 
 public enum AttachmentSidecarAvailability: Sendable, Equatable {
     case available(version: String?)
@@ -94,6 +95,9 @@ public struct CommandAttachmentExtractionSidecar: AttachmentExtractionSidecar {
     }
 
     public func availability() async -> AttachmentSidecarAvailability {
+        guard !AppDistributionPolicy.isAppStoreBuild else {
+            return .unavailable(reason: AppDistributionPolicy.externalProcessUnavailableMessage)
+        }
         guard let path = Self.findExecutable(named: executableName) else {
             return .unavailable(reason: "\(executableName) not found in PATH")
         }
@@ -101,12 +105,16 @@ public struct CommandAttachmentExtractionSidecar: AttachmentExtractionSidecar {
     }
 
     public func extract(_ request: AttachmentExtractionRequest) async throws -> AttachmentExtractionResult {
-        guard let executable = Self.findExecutable(named: executableName) else {
+        let availability = await availability()
+        guard availability.isAvailable, let executable = Self.findExecutable(named: executableName) else {
+            let reason: String
+            if case .unavailable(let message) = availability { reason = message }
+            else { reason = "\(executableName) not found in PATH" }
             let report = AgentAttachmentExtractionReport(
                 attachmentID: request.manifest.id,
                 engine: engine,
                 status: .unsupported,
-                warnings: ["\(executableName) not found in PATH"],
+                warnings: [reason],
                 startedAt: Date(),
                 completedAt: Date()
             )

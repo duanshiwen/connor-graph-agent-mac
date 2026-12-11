@@ -396,6 +396,9 @@ public struct SyncAIConnections: Codable, Sendable, Equatable {
 
 public struct AppAccountDataSyncResult: Sendable, Equatable {
     public var hasMoreHistory = false
+    public var hasReceiveProgress = false
+    /// A failed record must not back off unrelated pages that are still advancing.
+    public var canContinueHistory: Bool { hasMoreHistory && hasReceiveProgress }
     public var failureMessage: String?
     public var appliedSessionChangeCount: Int
     public var appliedSettingsChangeCount: Int
@@ -577,11 +580,14 @@ public actor AppAccountDataSyncCoordinator {
                 continue
             }
             // Snapshot repair and incremental pull can overlap. Reapplying an
-            // acknowledged memory version fires SQLite revision triggers again,
+            // acknowledged root fires SQLite revision triggers again,
             // refilling the projection queue with work we have already finished.
-            // Pending failures must still retry, and plaintext legacy baselines
+            // Fragments must rebuild their cache; failures and explicit repairs retry.
+            // Plaintext legacy baselines
             // must still be upgraded to the encrypted wire format.
-            if change.collection.hasPrefix("memory_"), let version = change.version,
+            if !change.recordId.hasPrefix("csp_"),
+               !(change.collection == "base_apps" && BaseAccountTransport.isPartID(change.recordId)),
+               !state.recordRepairs.contains(key), let version = change.version,
                let known = state.records[key], known.version == version,
                known.encrypted, state.pending[key] == nil {
                 continue
@@ -1166,6 +1172,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             try await consume(page.changes, snapshot: true, cipher: cipher, account: account, userID: String(userID), server: server,
                 deviceID: deviceID, state: &state, syncResult: &result, appliedKeys: &applied, capturedLocalChanges: &captured)
             guard !page.hasMore || page.nextRecordId > state.snapshotAfterID else { throw ConnorBackendAPIError.invalidResponse }
+            result.hasReceiveProgress = result.hasReceiveProgress || page.nextRecordId > state.snapshotAfterID
             state.snapshotAfterID = page.nextRecordId
             // New changes can be read immediately while snapshot repair keeps its own position.
             if supportsCurrentRecords { state.cursor = max(state.cursor, state.snapshotCursor ?? 0) }
@@ -1180,6 +1187,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         try await consume(page.changes, cipher: cipher, account: account, userID: String(userID), server: server,
             deviceID: deviceID, state: &state, syncResult: &result, appliedKeys: &applied, capturedLocalChanges: &captured)
         guard page.nextCursor >= state.cursor, !page.hasMore || page.nextCursor > state.cursor else { throw ConnorBackendAPIError.invalidResponse }
+        result.hasReceiveProgress = result.hasReceiveProgress || page.nextCursor > state.cursor
         state.cursor = page.nextCursor
         result.hasMoreHistory = result.hasMoreHistory || page.hasMore
         let pendingKeys = retryBatch(Set(state.pending.keys), after: state.pendingRetryAfter)

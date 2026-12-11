@@ -160,6 +160,8 @@ private struct LoginRequest: Encodable { var username: String; var password: Str
 private struct RegisterRequest: Encodable { var username: String; var email: String; var password: String }
 private struct RefreshRequest: Encodable { var refreshToken: String }
 private struct LogoutRequest: Encodable { var refreshToken: String }
+private struct AccountDeletionRequest: Encodable { var password: String; var confirmation: String }
+public struct ConnorAccountDeletionResult: Decodable, Sendable { public var status: String; public var storageCleanupPending: Bool }
 private struct AvatarUploadResponse: Decodable { var objectName: String }
 private struct SyncHeartbeatRequest: Encodable { var deviceId: String; var platform: String; var name: String; var appVersion: String; var syncEnabled: Bool }
 private struct L1LeaseRequest: Encodable { var deviceId: String }
@@ -357,6 +359,12 @@ public struct ConnorBackendAPIClient: Sendable {
         try await request("knowledge-bases/subscriptions?page=1&page_size=100", token: token)
     }
 
+    public func deleteAccount(accessToken: String, password: String, confirmation: String) async throws -> ConnorAccountDeletionResult {
+        let result: ConnorAccountDeletionResult = try await request("users/auth/me", method: "DELETE", token: accessToken, body: AccountDeletionRequest(password: password, confirmation: confirmation))
+        guard result.status == "deleted" else { throw ConnorBackendAPIError.invalidResponse }
+        return result
+    }
+
     public func logout(accessToken: String, refreshToken: String?) async throws {
         let _: EmptyResponse = try await request(
             "users/auth/logout",
@@ -502,6 +510,10 @@ public struct AppConnorAccountCredentialStore: Sendable {
         return key
     }
 
+    public func clearSyncKey(userID: String) throws {
+        try store.deleteSecret(service: Self.service, account: Self.syncKeyPrefix + userID)
+    }
+
     public func clearTokens() throws {
         try store.deleteSecret(service: Self.service, account: Self.tokenPairAccount)
         try store.deleteSecret(service: Self.service, account: Self.legacyAccessTokenAccount)
@@ -532,6 +544,10 @@ public actor ConnorBackendAuthenticatedSession {
 
     public func currentUser() async throws -> ConnorRemoteUserIdentity {
         try await authenticated { try await api.currentUser(token: $0) }
+    }
+
+    public func deleteAccount(password: String, confirmation: String) async throws -> ConnorAccountDeletionResult {
+        try await authenticated { try await api.deleteAccount(accessToken: $0, password: password, confirmation: confirmation) }
     }
 
     public func uploadAvatar(fileURL: URL) async throws -> ConnorRemoteUserIdentity {
@@ -604,6 +620,8 @@ public actor ConnorBackendAuthenticatedSession {
         let task = Task<ConnorAuthenticationTokens, Error> {
             let identity = try await api.refresh(refreshToken: staleTokens.refreshToken)
             guard !identity.tokens.refreshToken.isEmpty else { throw ConnorBackendAPIError.invalidResponse }
+            try Task.checkCancellation()
+            guard try credentials.tokens() == staleTokens else { throw CancellationError() }
             try credentials.saveTokens(identity.tokens)
             return identity.tokens
         }
@@ -721,6 +739,8 @@ public final class AppUserIdentityStore: ObservableObject {
     @Published public private(set) var ownedKnowledgeBases: [ConnorKnowledgeBaseSummary] = []
     @Published public private(set) var subscribedKnowledgeBases: [ConnorKnowledgeBaseSubscription] = []
     @Published public private(set) var isLoadingLibraries = false
+    @Published public private(set) var isDeletingAccount = false
+    @Published public private(set) var accountDeletionMessage: String?
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var isDeviceSyncEnabled: Bool
     @Published public private(set) var deviceSyncStatus: ConnorAccountSyncStatus
@@ -930,20 +950,25 @@ public final class AppUserIdentityStore: ObservableObject {
     }
 
     public func login(username: String, password: String) async {
+        guard !isDeletingAccount else { return }
         guard requireNetwork() else { return }
         await authenticate(password: password) { try await self.api.login(username: username, password: password) }
     }
 
     public func register(username: String, email: String, password: String) async {
+        guard !isDeletingAccount else { return }
         guard requireNetwork() else { return }
         await authenticate(password: password) { try await self.api.register(username: username, email: email, password: password) }
     }
 
     public func uploadAvatar(fileURL: URL) async {
+        guard !isDeletingAccount else { return }
         guard requireNetwork() else { return }
         errorMessage = nil
+        let generation = authenticationGeneration
         do {
             let user = try await authenticatedSession.uploadAvatar(fileURL: fileURL)
+            guard generation == authenticationGeneration, !isDeletingAccount else { return }
             authenticationState = .signedIn(user)
             avatarRevision &+= 1
         } catch ConnorBackendAPIError.unauthorized, ConnorBackendAPIError.missingRefreshToken {
@@ -1004,7 +1029,50 @@ public final class AppUserIdentityStore: ObservableObject {
         }
     }
 
+    public func prepareAccountDeletion() {
+        guard !isDeletingAccount else { return }
+        errorMessage = nil
+        accountDeletionMessage = nil
+    }
+
+    @discardableResult
+    public func deleteAccount(password: String, confirmation: String) async -> Bool {
+        guard !isDeletingAccount, requireNetwork(), let user = currentUser else { return false }
+        guard !password.isEmpty, confirmation == "DELETE" else {
+            errorMessage = "请输入当前密码并填写 DELETE 确认注销。"
+            return false
+        }
+        isDeletingAccount = true
+        errorMessage = nil
+        accountDeletionMessage = nil
+        authenticationGeneration += 1
+        sessionRestoreTask?.cancel(); sessionRestoreTask = nil
+        stopDeviceSync(); stopL1Coordination(); stopEventSocket()
+        defer { isDeletingAccount = false }
+        do {
+            let result = try await authenticatedSession.deleteAccount(password: password, confirmation: confirmation)
+            await authenticatedSession.clearRefreshState()
+            var cleanupError: Error?
+            do { try credentials.clearSyncKey(userID: String(user.id)); try credentials.clearTokens() }
+            catch { cleanupError = error }
+            clearLocalSession(state: .signedOut)
+            accountDeletionMessage = result.storageCleanupPending
+                ? "账号已注销，服务器存储文件正在清理。本机离线资料已保留。"
+                : "账号已注销，本机离线资料已保留。"
+            if cleanupError != nil { errorMessage = "账号已注销，但本机凭证清理未完成，请重新启动后检查。" }
+            return true
+        } catch {
+            // A failed/unknown outcome is not presented as successful deletion.
+            errorMessage = error.localizedDescription
+            isDeletingAccount = false
+            startL1Coordination(); startEventSocketIfNeeded()
+            if isDeviceSyncEnabled { startDeviceSync() }
+            return false
+        }
+    }
+
     public func logout() async {
+        guard !isDeletingAccount else { return }
         guard requireNetwork() else { return }
         let tokens = try? credentials.tokens()
         if let tokens {
@@ -1067,6 +1135,7 @@ public final class AppUserIdentityStore: ObservableObject {
     }
 
     private func startDeviceSync() {
+        guard !isDeletingAccount else { return }
         stopDeviceSync()
         guard isDeviceSyncEnabled, currentUser != nil else {
             deviceSyncStatus = isDeviceSyncEnabled ? .waitingForLogin : .disabled
@@ -1083,6 +1152,7 @@ public final class AppUserIdentityStore: ObservableObject {
     }
 
     private func startL1Coordination() {
+        guard !isDeletingAccount else { return }
         guard l1CoordinationTask == nil, currentUser != nil,
               networkIsAvailable(), serverIsReachable() else { return }
         let session = authenticatedSession
@@ -1151,6 +1221,7 @@ public final class AppUserIdentityStore: ObservableObject {
     /// sync frames wake sync passes (when enabled), IM frames flow to `onImFrame`,
     /// and connectivity transitions feed the IM reconnect logic.
     private func startEventSocketIfNeeded() {
+        guard !isDeletingAccount else { return }
         guard syncSocketTask == nil, currentUser != nil, networkIsAvailable(), serverIsReachable() else { return }
         let session = authenticatedSession
         let deviceID = deviceID

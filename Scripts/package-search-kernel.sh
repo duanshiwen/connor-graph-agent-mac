@@ -89,28 +89,47 @@ if ! command -v "${CARGO_COMMAND[0]}" >/dev/null 2>&1; then
   exit 127
 fi
 
-pushd "$KERNEL_DIR" >/dev/null
-TARGET_ARGS=()
-TARGET_OUTPUT_DIR="$KERNEL_DIR/target"
-if [[ -n "$RUST_TARGET" ]]; then
-  TARGET_ARGS=(--target "$RUST_TARGET")
-  TARGET_OUTPUT_DIR="$TARGET_OUTPUT_DIR/$RUST_TARGET"
-fi
-if [[ "$RUN_TESTS" == "1" ]]; then
-  if [[ -n "$RUST_TARGET" ]]; then
-    "${CARGO_COMMAND[@]}" test "${TARGET_ARGS[@]}"
-  else
-    "${CARGO_COMMAND[@]}" test
+if [[ -z "$RUST_TARGET" && " ${ARCHS:-} " == *" arm64 "* && " ${ARCHS:-} " == *" x86_64 "* ]]; then
+  UNIVERSAL_DIR="$(mktemp -d)"
+  trap 'rm -rf "$UNIVERSAL_DIR"' EXIT
+  if [[ "$RUN_TESTS" == "1" ]]; then
+    (cd "$KERNEL_DIR" && "${CARGO_COMMAND[@]}" test)
   fi
-fi
-if [[ -n "$RUST_TARGET" ]]; then
-  "${CARGO_COMMAND[@]}" build --release "${TARGET_ARGS[@]}"
+  for arch in arm64 x86_64; do
+    case "$arch" in
+      arm64) target=aarch64-apple-darwin ;;
+      x86_64) target=x86_64-apple-darwin ;;
+    esac
+    CONNOR_RUST_TARGET="$target" CONNOR_RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-stable}" \
+      "$0" --skip-tests --output-dir "$UNIVERSAL_DIR/$arch"
+  done
+  CRATE_DYLIB="$UNIVERSAL_DIR/libconnor_memory_search_kernel.dylib"
+  lipo -create "$UNIVERSAL_DIR/arm64/libconnor_memory_search_kernel.dylib" \
+    "$UNIVERSAL_DIR/x86_64/libconnor_memory_search_kernel.dylib" -output "$CRATE_DYLIB"
 else
-  "${CARGO_COMMAND[@]}" build --release
-fi
-popd >/dev/null
+  pushd "$KERNEL_DIR" >/dev/null
+  TARGET_ARGS=()
+  TARGET_OUTPUT_DIR="$KERNEL_DIR/target"
+  if [[ -n "$RUST_TARGET" ]]; then
+    TARGET_ARGS=(--target "$RUST_TARGET")
+    TARGET_OUTPUT_DIR="$TARGET_OUTPUT_DIR/$RUST_TARGET"
+  fi
+  if [[ "$RUN_TESTS" == "1" ]]; then
+    if [[ -n "$RUST_TARGET" ]]; then
+      "${CARGO_COMMAND[@]}" test "${TARGET_ARGS[@]}"
+    else
+      "${CARGO_COMMAND[@]}" test
+    fi
+  fi
+  if [[ -n "$RUST_TARGET" ]]; then
+    "${CARGO_COMMAND[@]}" build --release "${TARGET_ARGS[@]}"
+  else
+    "${CARGO_COMMAND[@]}" build --release
+  fi
+  popd >/dev/null
 
-CRATE_DYLIB="$TARGET_OUTPUT_DIR/release/libconnor_memory_search_kernel.dylib"
+  CRATE_DYLIB="$TARGET_OUTPUT_DIR/release/libconnor_memory_search_kernel.dylib"
+fi
 
 if [[ ! -f "$CRATE_DYLIB" ]]; then
   echo "error: expected dylib not found: $CRATE_DYLIB" >&2
@@ -126,12 +145,18 @@ copy_and_sign() {
   if [[ -n "$CODESIGN_IDENTITY" ]]; then
     # 优先尝试带时间戳签名；Apple 时间戳服务间歇不可达时 codesign 会直接失败，
     # 导致 Xcode 的 PhaseScriptExecution 报“nonzero exit code”。
-    # 本项目发布走 ad-hoc（不公证），内嵌 dylib 不依赖时间戳，故失败时回退为无时间戳签名。
+    # 仅保留原 Ad-hoc 流程的无时间戳回退；AppStore 分发签名失败必须中止。
     local ts_err
     ts_err="$(mktemp)"
     if codesign --force --timestamp --options runtime --sign "$CODESIGN_IDENTITY" "$destination" 2>"$ts_err"; then
       rm -f "$ts_err"
     else
+      if [[ "${CONFIGURATION:-}" == "AppStore" ]]; then
+        cat "$ts_err" >&2
+        rm -f "$ts_err"
+        echo "error: App Store embedded-library signing failed" >&2
+        exit 1
+      fi
       echo "warning: codesign with --timestamp failed (Apple timestamp service unreachable?); retrying without timestamp" >&2
       cat "$ts_err" >&2
       rm -f "$ts_err"

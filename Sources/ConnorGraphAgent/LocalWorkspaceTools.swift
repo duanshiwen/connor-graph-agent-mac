@@ -992,6 +992,9 @@ struct LocalShellExecution: Sendable, Equatable {
 
 enum LocalShellExecutor {
     static func run(command: String, workingDirectory: URL, timeoutSeconds: Int, maxOutputBytes: Int) async throws -> LocalShellExecution {
+        guard !AppDistributionPolicy.isAppStoreBuild else {
+            throw LocalWorkspacePolicyError.commandDenied(AppDistributionPolicy.externalProcessUnavailableMessage)
+        }
         let captureDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("connor-shell-capture-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: captureDirectory, withIntermediateDirectories: true)

@@ -17,6 +17,9 @@ struct UserIdentitySettingsView: View {
     @State private var didAttemptSubmit = false
     @State private var didRetryStoredSession = false
     @State private var isUploadingAvatar = false
+    @State private var showingAccountDeletion = false
+    @State private var deletionPassword = ""
+    @State private var deletionConfirmation = ""
 
     enum AuthenticationMode: String, CaseIterable, Identifiable {
         case login = "登录"
@@ -33,6 +36,9 @@ struct UserIdentitySettingsView: View {
                 case .signedOut, .expired: authenticationView
                 }
             }
+            if let message = identityStore.accountDeletionMessage {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
             deviceSyncSettings
         }
         .frame(maxWidth: .infinity, alignment: .top)
@@ -43,6 +49,11 @@ struct UserIdentitySettingsView: View {
             }
         }
         .onChange(of: mode) { _, _ in didAttemptSubmit = false }
+        .sheet(isPresented: $showingAccountDeletion) {
+            accountDeletionSheet
+                .interactiveDismissDisabled(identityStore.isDeletingAccount)
+                .onDisappear { deletionPassword = ""; deletionConfirmation = "" }
+        }
     }
 
     private var authenticationView: some View {
@@ -163,7 +174,7 @@ struct UserIdentitySettingsView: View {
                     if isUploadingAvatar { ProgressView().controlSize(.small) }
                     Button("退出登录", role: .destructive) { Task { await identityStore.logout() } }
                         .buttonStyle(ConnorSecondaryButtonStyle())
-                        .disabled(!canUseAccountService)
+                        .disabled(!canUseAccountService || identityStore.isDeletingAccount)
                 }
                 if !connectivity.isConnected {
                     statusMessage("当前没有网络连接，退出登录暂不可用。", systemImage: "wifi.slash", color: .orange)
@@ -172,9 +183,47 @@ struct UserIdentitySettingsView: View {
                 }
                 Divider()
                 SettingsValueRow(title: "注册时间", value: user.createdAt.formatted(date: .long, time: .omitted))
+                Divider()
+                Button("注销账号…", role: .destructive) {
+                    identityStore.prepareAccountDeletion()
+                    showingAccountDeletion = true
+                }
+                .disabled(!canUseAccountService || identityStore.isDeletingAccount)
+
             }
 
         }
+    }
+
+    private var accountDeletionSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("永久注销康纳账号").font(.title2)
+            Text("将删除账号、服务器同步数据、发布的资料与网页及关联个人数据。此操作不可恢复。本机离线会话和文件保留，其他设备的登录凭证也会失效。服务器存储文件会在后台继续清理。")
+                .font(.callout)
+            SecureField("当前账号密码", text: $deletionPassword)
+                .textFieldStyle(.roundedBorder)
+            TextField("输入 DELETE 确认注销", text: $deletionConfirmation)
+                .textFieldStyle(.roundedBorder)
+            if let error = identityStore.errorMessage {
+                Text(error).font(.callout).foregroundStyle(.red)
+            }
+            HStack {
+                Button("取消") { showingAccountDeletion = false }
+                    .disabled(identityStore.isDeletingAccount)
+                Spacer()
+                if identityStore.isDeletingAccount { ProgressView().controlSize(.small) }
+                Button("永久注销", role: .destructive) {
+                    Task {
+                        if await identityStore.deleteAccount(password: deletionPassword, confirmation: deletionConfirmation) {
+                            showingAccountDeletion = false
+                        }
+                    }
+                }
+                .disabled(deletionPassword.isEmpty || deletionConfirmation != "DELETE" || identityStore.isDeletingAccount)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 300, maxWidth: 460)
     }
 
     private func selectAndUploadAvatar() {

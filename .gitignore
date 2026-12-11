@@ -80,3 +80,10 @@ Cargo.lock
 *.pkg
 *.zip
 *.tar.gz
+
+# Share the reproducible App Store scheme.
+!ConnorGraphAgentMac.xcodeproj/xcshareddata/
+!ConnorGraphAgentMac.xcodeproj/xcshareddata/xcschemes/
+ConnorGraphAgentMac.xcodeproj/xcshareddata/xcschemes/*
+!ConnorGraphAgentMac.xcodeproj/xcshareddata/xcschemes/ConnorGraphAgentMacApp-AppStore.xcscheme
+*.xcarchive/

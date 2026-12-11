@@ -315,7 +315,9 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         registry.register(LocalListDirectoryTool(policy: localWorkspacePolicy))
         registry.register(LocalGlobTool(policy: localWorkspacePolicy))
         registry.register(LocalGrepTool(policy: localWorkspacePolicy))
-        registry.register(LocalShellTool(policy: localWorkspacePolicy))
+        if !AppDistributionPolicy.isAppStoreBuild {
+            registry.register(LocalShellTool(policy: localWorkspacePolicy))
+        }
         registry.register(LocalApplyPatchTool(policy: localWorkspacePolicy))
         if let storagePaths {
             registry.register(PresentImageAgentTool(

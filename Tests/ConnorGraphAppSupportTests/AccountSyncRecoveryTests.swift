@@ -10,6 +10,30 @@ import ConnorGraphBase
 @Suite("Account sync recovery", .serialized)
 struct AccountSyncRecoveryTests {
     @Test(arguments: [true, false])
+    func historyRetriesRequireDurableReceiveProgress(progress: Bool) {
+        var result = AppAccountDataSyncResult()
+        result.hasMoreHistory = true
+        result.hasReceiveProgress = progress
+        result.failureMessage = "one failed record"
+        #expect(result.canContinueHistory == progress)
+        result.hasMoreHistory = false
+        #expect(!result.canContinueHistory)
+    }
+
+    @Test @MainActor func acknowledgedSessionReplayDoesNotApplyAgain() async throws {
+        let fixture = try await Fixture(remote: [change(session("echo", messageID: "remote", at: 1))])
+        defer { fixture.cleanUp() }
+        await fixture.transport.setHistoricalPages(3)
+        let first = try await fixture.coordinator().reconcile()
+        let second = try await fixture.coordinator().reconcile()
+        #expect(first.appliedSessionChangeCount == 1)
+        #expect(second.appliedSessionChangeCount == 0)
+        #expect(try fixture.sessions.loadSession(id: "echo")?.messages.map(\.id) == ["remote"])
+        #expect(second.hasMoreHistory)
+        #expect(second.hasReceiveProgress)
+    }
+
+    @Test(arguments: [true, false])
     @MainActor func reconnectReceivesCommittedChangesEvenAfterSenderLeaves(senderOnline: Bool) async throws {
         let original = session("shared", messageID: "original", at: 1)
         let removed = session("removed", messageID: "old", at: 1)

@@ -210,15 +210,79 @@ struct AppUserIdentityStoreTests {
         #expect(store.errorMessage == nil)
     }
 
+    @Test @MainActor func accountDeletionRequiresServerAcknowledgementAndRetainsOfflineFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ConnorDeletion-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = AppConnorAccountCredentialStore(store: LocalEncryptedCredentialStore(rootDirectory: root))
+        try credentials.saveTokens(.init(accessToken: "valid-access", refreshToken: "valid-refresh"))
+        try credentials.saveSyncKey(Data(repeating: 7, count: 32), userID: "1")
+        let localFile = root.appendingPathComponent("offline-note.txt")
+        try Data("keep offline note".utf8).write(to: localFile)
+        let transport = IdentityTestTransport()
+        let store = AppUserIdentityStore(baseURL: URL(string: "https://backend.example")!, credentials: credentials, transport: transport)
+        await store.restoreSession()
+        let deleted = await store.deleteAccount(password: "current-password", confirmation: "DELETE")
+        #expect(deleted)
+        #expect(store.authenticationState == .signedOut)
+        #expect(!store.isDeletingAccount)
+        #expect(try credentials.tokens() == nil)
+        #expect(try credentials.syncKey(userID: "1") == nil)
+        #expect(try String(contentsOf: localFile, encoding: .utf8) == "keep offline note")
+        let request = await transport.lastRequest(pathSuffix: "/users/auth/me")
+        #expect(request?.httpMethod == "DELETE")
+        let body = try #require(request?.httpBody)
+        let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: String])
+        #expect(fields == ["password": "current-password", "confirmation": "DELETE"])
+        #expect(store.accountDeletionMessage?.contains("正在清理") == true)
+    }
+
+    @Test @MainActor func accountDeletionFailurePreservesTheSessionAndSyncKey() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ConnorDeletionFailure-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = AppConnorAccountCredentialStore(store: LocalEncryptedCredentialStore(rootDirectory: root))
+        try credentials.saveTokens(.init(accessToken: "valid-access", refreshToken: "valid-refresh"))
+        try credentials.saveSyncKey(Data(repeating: 7, count: 32), userID: "1")
+        let transport = IdentityTestTransport(deletionFailureStatus: 403)
+        let store = AppUserIdentityStore(baseURL: URL(string: "https://backend.example")!, credentials: credentials, transport: transport)
+        await store.restoreSession()
+        #expect(await store.deleteAccount(password: "wrong-password", confirmation: "DELETE") == false)
+        #expect(store.currentUser?.id == 1)
+        #expect(try credentials.tokens() != nil)
+        #expect(try credentials.syncKey(userID: "1") != nil)
+        #expect(store.accountDeletionMessage == nil)
+        #expect(store.errorMessage != nil)
+    }
+
+    @Test @MainActor func unconfirmedOrOfflineAccountDeletionSendsNoDeleteRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ConnorDeletionOffline-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = AppConnorAccountCredentialStore(store: LocalEncryptedCredentialStore(rootDirectory: root))
+        try credentials.saveTokens(.init(accessToken: "valid-access", refreshToken: "valid-refresh"))
+        let transport = IdentityTestTransport()
+        var online = true
+        let store = AppUserIdentityStore(baseURL: URL(string: "https://backend.example")!, credentials: credentials, transport: transport, networkIsAvailable: { online })
+        await store.restoreSession()
+        #expect(await store.deleteAccount(password: "password", confirmation: "delete") == false)
+        online = false
+        #expect(await store.deleteAccount(password: "password", confirmation: "DELETE") == false)
+        #expect(store.currentUser?.id == 1)
+        #expect(try credentials.tokens() != nil)
+        let requests = await transport.deleteRequestCount
+        #expect(requests == 0)
+    }
+
 }
 
 private actor IdentityTestTransport: ConnorBackendHTTPTransport {
     private var requests: [URLRequest] = []
     private var currentUserFailureCount: Int
     private var avatarUploaded = false
+    private let deletionFailureStatus: Int?
+    var deleteRequestCount: Int { requests.filter { $0.httpMethod == "DELETE" }.count }
 
-    init(currentUserFailureCount: Int = 0) {
+    init(currentUserFailureCount: Int = 0, deletionFailureStatus: Int? = nil) {
         self.currentUserFailureCount = currentUserFailureCount
+        self.deletionFailureStatus = deletionFailureStatus
     }
 
     var refreshRequestCount: Int { requests.filter { $0.url?.path.hasSuffix("/users/public/refresh") == true }.count }
@@ -236,6 +300,10 @@ private actor IdentityTestTransport: ConnorBackendHTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         requests.append(request)
         let path = request.url?.path ?? ""
+        if request.httpMethod == "DELETE", path.hasSuffix("/users/auth/me") {
+            if let status = deletionFailureStatus { return response(request, status: status, json: #"{"code":403,"msg":"password incorrect"}"#) }
+            return response(request, status: 200, json: #"{"code":0,"data":{"status":"deleted","storageCleanupPending":true}}"#)
+        }
         let bearer = request.value(forHTTPHeaderField: "Authorization")
         switch path {
         case let value where value.hasSuffix("/users/auth/avatar"):

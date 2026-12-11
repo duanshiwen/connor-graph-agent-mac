@@ -76,7 +76,7 @@ struct WorkspaceRootsSettingsContent: View {
         panel.allowsMultipleSelection = true
         panel.canCreateDirectories = true
         if panel.runModal() == .OK {
-            model.addRoots(paths: panel.urls.map(\.path))
+            model.addRoots(urls: panel.urls)
         }
     }
 }

@@ -485,6 +485,8 @@ cargo build
 
 ### 9.1 打包未公证的 macOS 安装包
 
+Mac App Store / TestFlight 使用独立的 `AppStore` 配置和 `ConnorGraphAgentMacApp-AppStore` scheme。归档、导出、签名检查及送审前未完成项见 [App Store 发布流程](docs/app-store-release.md)。下方 Ad-hoc 流程不用于商店提交。
+
 在没有 Apple Developer Program 和 Developer ID 证书时，发布脚本会对应用及其嵌入代码进行 Ad-hoc 签名，并生成 DMG。该产物无法通过 Apple 公证。macOS 15 及更高版本不再允许通过 Control 点击绕过 Gatekeeper；用户首次尝试启动后，必须前往“系统设置 → 隐私与安全性”点击“仍要打开”并确认一次，但不需要运行终端命令。
 
 构建要求：

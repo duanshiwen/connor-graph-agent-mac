@@ -1,4 +1,5 @@
 import Foundation
+import ConnorGraphAgent
 
 public enum MCPStdioClientTransportError: Error, Sendable, Equatable, CustomStringConvertible {
     case missingExecutable(String)
@@ -122,6 +123,9 @@ public final class MCPStdioClientTransport: MCPClientTransport, @unchecked Senda
     }
 
     private func startIfNeeded() throws {
+        guard !AppDistributionPolicy.isAppStoreBuild else {
+            throw MCPStdioClientTransportError.processTerminated(AppDistributionPolicy.externalProcessUnavailableMessage)
+        }
         if locked({ self.process != nil }) { return }
         let executableURL = try resolveExecutableURL(command)
         let subprocess = Process()

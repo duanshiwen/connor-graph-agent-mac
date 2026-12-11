@@ -300,6 +300,7 @@ final class UserPreferencesFeatureModel {
 @MainActor
 @Observable
 final class WorkspaceSettingsFeatureModel {
+    @ObservationIgnored private let directoryAccess = WorkspaceDirectoryAccessStore()
     var defaultWorkingDirectoryPath = ""
     var roots: [WorkspaceRootDraft] = []
     var recentPaths: [String] = []
@@ -316,12 +317,14 @@ final class WorkspaceSettingsFeatureModel {
         } else { roots = []; defaultWorkingDirectoryPath = "" }
     }
     func addRoot(path: String, makePrimary: Bool = false) {
+        guard let path = authorizedPath(path) else { return }
         guard AppWorkspaceRootDraftEditor.addRoot(path: path, to: &roots, makePrimary: makePrimary) else { pathInput = ""; return }
         defaultWorkingDirectoryPath = primaryRoot?.path ?? ""; pathInput = ""
         if makePrimary { rememberRecentPath(defaultWorkingDirectoryPath) }
         save()
     }
     func selectWorkingDirectory(path: String) {
+        guard let path = authorizedPath(path) else { return }
         var selectedRoots: [WorkspaceRootDraft] = []
         guard AppWorkspaceRootDraftEditor.addRoot(path: path, to: &selectedRoots, makePrimary: true) else { return }
         roots = selectedRoots
@@ -330,6 +333,39 @@ final class WorkspaceSettingsFeatureModel {
         save()
     }
     func addRoots(paths: [String]) { for path in paths { addRoot(path: path) } }
+    func addRoots(urls: [URL]) {
+        for url in urls where retainDirectoryAccess(url) { addRoot(path: url.path) }
+    }
+    func selectWorkingDirectory(url: URL) {
+        guard retainDirectoryAccess(url) else { return }
+        selectWorkingDirectory(path: url.path)
+    }
+    private func retainDirectoryAccess(_ url: URL) -> Bool {
+        guard WorkspaceDirectoryAccessStore.isAppStoreBuild else { return true }
+        do { try directoryAccess.authorize(url); return true }
+        catch {
+            let alert = NSAlert()
+            alert.messageText = "无法保留目录访问权限"
+            alert.informativeText = "请重新选择此目录以授予访问权限。"
+            alert.runModal()
+            return false
+        }
+    }
+    private func authorizedPath(_ path: String) -> String? {
+        guard WorkspaceDirectoryAccessStore.isAppStoreBuild else { return path }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        if directoryAccess.hasAccess(to: url) { return url.path }
+        // A typed path or recent session path cannot grant sandbox access itself.
+        let panel = NSOpenPanel()
+        panel.title = "授权访问工作目录"
+        panel.message = "请选择工作目录，允许康纳同学访问其中的文件。"
+        panel.directoryURL = url
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        guard panel.runModal() == .OK, let selected = panel.url,
+              retainDirectoryAccess(selected) else { return nil }
+        return selected.path
+    }
     func removeRoot(id: String) { AppWorkspaceRootDraftEditor.removeRoot(id: id, from: &roots); defaultWorkingDirectoryPath = primaryRoot?.path ?? ""; save() }
     func setPrimaryRoot(id: String) { AppWorkspaceRootDraftEditor.setPrimaryRoot(id: id, in: &roots); defaultWorkingDirectoryPath = primaryRoot?.path ?? ""; save() }
     func reset() { roots = []; defaultWorkingDirectoryPath = ""; pathInput = ""; save() }
