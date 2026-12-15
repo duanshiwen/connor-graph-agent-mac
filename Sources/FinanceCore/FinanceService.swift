@@ -70,6 +70,7 @@ actor FinanceService {
      #if FINANCE_ISOLATED_TESTS
      func limitRestoreSpace(_ bytes: Int) { restoreCapacity = bytes }
      #endif
+    private var originalExport: OriginalExport?
     private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
     private var pending: Preview?
     nonisolated let session: FinanceSession
@@ -182,6 +183,7 @@ actor FinanceService {
     }
 
     func lock() {
+        originalExport = nil
         originalDraft = nil
         restoreDraft = nil
         backupDraft = nil
@@ -336,6 +338,7 @@ actor FinanceService {
     func report() throws -> Statement { try snapshot().summary() }
 
     func cancel() {
+        originalExport = nil
         originalDraft = nil
         restoreDraft = nil
         backupDraft = nil
@@ -449,6 +452,55 @@ actor FinanceService {
             try originals().save(draft.package)
             originalDraft = nil
         }
+    }
+
+    struct OriginalExport: Sendable {
+        let id: String
+        let originalID: String
+        let material: String
+        fileprivate let expires: ContinuousClock.Instant
+    }
+
+    private func originalPrefix() throws -> Data {
+        guard let book = state?.bookID, UUID(uuidString: book)?.uuidString.lowercased() == book else {
+            throw FinanceError.invalid
+        }
+        let scope = try originals().scope
+        return Data("CNFO0001\n\(scope.owner)\n\(scope.epoch)\n\(book)\n".utf8)
+    }
+
+    func beginOriginalExport(_ id: String) throws -> OriginalExport {
+        cancel()
+        try session.authorized(writing: true) {}
+        let header = try originalPrefix()
+        let data = try readOriginal(id)
+        guard data.count + header.count <= 16 << 20 else { throw FinanceError.invalid }
+        let draft = OriginalExport(id: financeID(), originalID: id, material: BackupContainer.newRecoveryMaterial(),
+                                   expires: now().advanced(by: .seconds(300)))
+        try session.authorized(writing: true) { originalExport = draft }
+        return draft
+    }
+
+    func confirmOriginalExport(_ id: String, reentered: String) throws -> Data {
+        try session.authorized(writing: true) {}
+        guard let draft = originalExport, draft.id == id, draft.expires > now(),
+              draft.material == reentered else { throw FinanceError.stale }
+        originalExport = nil
+        let payload = try originalPrefix() + readOriginal(draft.originalID)
+        let encrypted = try BackupContainer.seal(payload, material: draft.material)
+        try session.authorized(writing: true) {
+            guard draft.expires > now() else { throw FinanceError.stale }
+        }
+        return encrypted
+    }
+
+    func prepareOriginalRestore(_ archive: Data, material: String) throws -> OriginalPreview {
+        cancel()
+        try session.authorized(writing: true) {}
+        let header = try originalPrefix()
+        let payload = try BackupContainer.open(archive, material: material)
+        guard payload.count > header.count, payload.starts(with: header) else { throw FinanceError.denied }
+        return try prepareOriginal(Data(payload.dropFirst(header.count)))
     }
 
     func originalIDs() throws -> [String] {

@@ -18,7 +18,7 @@ let package = Package(
     targets: [
         .target(name: "FinanceCore"),
         .testTarget(name: "FinanceCoreTests", dependencies: ["FinanceCore"],
-                    resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("operation-digests-v1.json"), .copy("posting-pages-v1.json"), .copy("blob-v1.json"), .copy("claims-v1.json"), .copy("schedule-v1.json"), .copy("valuation-v1.json"), .copy("backup-v1.json"), .copy("workbook-v1.json"), .copy("bank-v1.csv"), .copy("wechat-v1.csv"), .copy("alipay-v1.csv"), .copy("interop")])
+                    resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("operation-digests-v1.json"), .copy("posting-pages-v1.json"), .copy("blob-v1.json"), .copy("claims-v1.json"), .copy("schedule-v1.json"), .copy("valuation-v1.json"), .copy("original-backup-v1.json"), .copy("backup-v1.json"), .copy("workbook-v1.json"), .copy("bank-v1.csv"), .copy("wechat-v1.csv"), .copy("alipay-v1.csv"), .copy("interop")])
     ]
 )
 SWIFT

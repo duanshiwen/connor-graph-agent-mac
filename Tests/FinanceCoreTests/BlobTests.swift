@@ -4,6 +4,33 @@ import XCTest
 @testable import FinanceCore
 
 final class BlobTests: XCTestCase, @unchecked Sendable {
+    func testSharedOriginalArchive() async throws {
+        struct Sample: Decodable {
+            let user, epoch, book, key: String
+            let plaintext, archive, payload: Data
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "original-backup-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let empty = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset], liquid: ["bank"])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(empty)) as? [String: Any])
+        object["bookID"] = sample.book
+        let journal = try JSONDecoder().decode(Journal.self, from: JSONSerialization.data(withJSONObject: object))
+        let scope = FinanceSession.Scope(owner: sample.user, device: "d", session: financeID(), epoch: sample.epoch, generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: journal, file: root.appendingPathComponent("ledger"), session: session)
+        let preview = try await service.prepareOriginalRestore(sample.archive, material: sample.key)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        try await service.confirmOriginal(preview.id)
+        let recovered = try await service.readOriginal(preview.id)
+        XCTAssertEqual(recovered, sample.plaintext)
+        let export = try await service.beginOriginalExport(preview.id)
+        XCTAssertNotEqual(export.material, sample.key)
+        let archive = try await service.confirmOriginalExport(export.id, reentered: export.material)
+        XCTAssertEqual(try BackupContainer.open(archive, material: export.material), sample.payload)
+    }
+
     func testConfirmedLocalOriginalAndPartialRepair() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(financeID())
@@ -47,6 +74,23 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         do { try await next.repairOriginal(draft.id, part: good); XCTFail() } catch {}
         let restored = try await service().readOriginal(draft.id)
         XCTAssertEqual(restored, original)
+        let export = try await next.beginOriginalExport(draft.id)
+        do { _ = try await next.confirmOriginalExport(export.id, reentered: "wrong"); XCTFail() } catch {}
+        let archive = try await next.confirmOriginalExport(export.id, reentered: export.material)
+        do { _ = try await next.confirmOriginalExport(export.id, reentered: export.material); XCTFail() } catch {}
+        for wrong in [try service("43"), try service(epoch: "2"), try service(book: other)] {
+            do { _ = try await wrong.prepareOriginalRestore(archive, material: export.material); XCTFail() } catch {}
+        }
+        var damaged = archive
+        damaged[30] ^= 1
+        do { _ = try await next.prepareOriginalRestore(damaged, material: export.material); XCTFail() } catch {}
+        let copy = try await next.prepareOriginalRestore(archive, material: export.material)
+        let before = try await next.originalIDs()
+        XCTAssertEqual(before, ids)
+        XCTAssertNotEqual(copy.id, draft.id)
+        try await next.confirmOriginal(copy.id)
+        let recovered = try await next.readOriginal(copy.id)
+        XCTAssertEqual(recovered, original)
     }
 
     private typealias Blob = FinanceBlob
