@@ -29,10 +29,18 @@ struct ChunkArchive {
         private var hash = SHA256()
         private var lines = Data()
         private var size = 0
+        private var nonces = Set<[UInt8]>()
+
+        mutating func reserveNonce(_ frame: Data) throws {
+            // Copy only the nonce so the set never retains complete frame buffers.
+            guard frame.count >= 69, nonces.insert(Array(frame.dropFirst(8).prefix(12))).inserted
+            else { throw FinanceError.corrupt }
+        }
 
         mutating func append(_ bytes: Data, frame: Data) throws {
             guard size % ChunkArchive.block == 0, size / ChunkArchive.block < 65536, (1...ChunkArchive.block).contains(bytes.count)
             else { throw FinanceError.invalid }
+            try reserveNonce(frame)
             size += bytes.count
             hash.update(data: bytes)
             lines.append(contentsOf: Self.hex(SHA256.hash(data: frame)).utf8)
@@ -79,8 +87,10 @@ struct ChunkArchive {
             try emit(frame)
         }
         let (summary, bytes) = try index.finish(prefix)
+        let manifest = try BackupContainer.seal(bytes, material: material)
+        try index.reserveNonce(manifest)
         try emit(Data())
-        try emit(BackupContainer.seal(bytes, material: material))
+        try emit(manifest)
         try output.synchronize()
         return summary
     }
@@ -99,8 +109,10 @@ struct ChunkArchive {
             try index.append(BackupContainer.open(frame, material: material), frame: frame)
         }
         let (summary, expected) = try index.finish(prefix)
-        guard try length() == expected.count + 68,
-              try BackupContainer.open(read(input, expected.count + 68), material: material) == expected,
+        guard try length() == expected.count + 68 else { throw FinanceError.corrupt }
+        let manifest = try read(input, expected.count + 68)
+        try index.reserveNonce(manifest)
+        guard try BackupContainer.open(manifest, material: material) == expected,
               try read(input, 1, exact: false).isEmpty else { throw FinanceError.corrupt }
         return summary
     }

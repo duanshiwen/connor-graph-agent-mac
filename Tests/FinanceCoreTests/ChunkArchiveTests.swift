@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import XCTest
+import CryptoKit
 @testable import FinanceCore
 
 final class ChunkArchiveTests: XCTestCase {
@@ -24,6 +25,17 @@ final class ChunkArchiveTests: XCTestCase {
             return try reader.verify(file, material: v.key)
         }
         XCTAssertEqual(try verify(v.archive, with: codec), .init(size: v.plaintext.count, digest: v.sha256))
+        // Re-encrypt the valid synthetic manifest under the first block's nonce.
+        // The digest inventory, plaintext and both GCM tags must still match.
+        let offset = 12 + v.plaintext.count + 68 + 8
+        let manifest = try BackupContainer.open(Data(v.archive.dropFirst(offset)), material: v.key)
+        let magic = Data("CNFB0001".utf8)
+        let box = try AES.GCM.seal(Data(SHA256.hash(data: manifest)) + manifest,
+                                   using: SymmetricKey(data: XCTUnwrap(Data(base64Encoded: v.key))),
+                                   nonce: AES.GCM.Nonce(data: v.archive[20..<32]), authenticating: magic)
+        let reused = magic + (try XCTUnwrap(box.combined))
+        XCTAssertEqual(try BackupContainer.open(reused, material: v.key), manifest)
+        XCTAssertThrowsError(try verify(v.archive.prefix(offset) + reused, with: codec))
         let other = try ChunkArchive(owner: v.user, epoch: v.epoch, book: v.book, document: financeID())
         XCTAssertThrowsError(try verify(v.archive, with: other))
         var damaged = v.archive
