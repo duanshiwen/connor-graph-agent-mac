@@ -75,3 +75,46 @@ extension Journal {
         return balances
     }
 }
+
+// The entire allocation set is reviewed as a unit: two claims can consume
+// the same transaction and must never validate against separate snapshots.
+struct ClaimRevision: Codable, Sendable, Equatable {
+    let previous: String?
+    let claims: [ExpenseClaim]
+    let postingHeads: [String: String]
+}
+
+struct ClaimReview: Sendable {
+    let balances: [String: ClaimBalance]
+    let staleTransactions: Set<String>
+}
+
+extension Journal {
+    func claimRevision(_ claims: [ExpenseClaim]) throws -> ClaimRevision {
+        _ = try claimBalances(claims)
+        var basis = [String: String]()
+        for claim in claims {
+            for link in claim.lines + claim.settlements {
+                guard let head = heads[link.transaction] else { throw FinanceError.stale }
+                basis[link.transaction] = head
+            }
+        }
+        return ClaimRevision(previous: claimHead, claims: claims, postingHeads: basis)
+    }
+
+    func currentClaims(available: Set<String> = []) throws -> ClaimReview {
+        guard let revision = claimRevisionID else { return ClaimReview(balances: [:], staleTransactions: []) }
+        guard let op = history[revision], op.id == claimHead,
+              let saved = op.command.claims else { throw FinanceError.corrupt }
+        let stale = Set(saved.postingHeads.compactMap { id, head in heads[id] != head ? id : nil })
+        var active = [ExpenseClaim]()
+        for var claim in saved.claims {
+            // Unconfirmed replacement advances cannot establish the amount
+            // due. Exclude the affected claim until a native review.
+            if claim.lines.contains(where: { stale.contains($0.transaction) }) { continue }
+            claim.settlements.removeAll { stale.contains($0.transaction) }
+            active.append(claim)
+        }
+        return try ClaimReview(balances: claimBalances(active, available: available), staleTransactions: stale)
+    }
+}

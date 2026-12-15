@@ -121,6 +121,7 @@ actor FinanceService {
             }
             state = try JSONDecoder().decode(Journal.self, from: bytes)
             _ = try state.summary()
+            _ = try state.currentClaims()
         }
         try session.authorized {}
         self.binding = binding
@@ -282,6 +283,15 @@ actor FinanceService {
         try session.authorized(writing: true) {}
         walletFile = nil
         return WalletReview(rows: rows, approval: approval, previous: previous)
+    }
+
+    func prepareClaims(_ claims: [ExpenseClaim]) throws -> Preview {
+        cancel()
+        try session.authorized(writing: true) {}
+        let journal = try snapshot()
+        let revision = try journal.claimRevision(claims)
+        return try prepare(Mutation(requestID: financeID(), bookID: journal.bookID,
+                                    currency: journal.ledger.currency, changes: [], claims: revision))
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {

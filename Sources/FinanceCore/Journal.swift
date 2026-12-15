@@ -13,6 +13,7 @@ struct Mutation: Codable, Sendable, Equatable {
     let bookID: String
     let currency: Currency
     let changes: [Revision]
+    var claims: ClaimRevision? = nil
     var walletImport: WalletReceipt? = nil
     var reconciliation: Reconciliation? = nil
     var adjustment: Reconciliation? = nil
@@ -33,6 +34,8 @@ struct Journal: Codable, Sendable {
     var unknown: Set<String> = []
     var openingDates: [String: String] = [:]
     var archived: Set<String> = []
+    private(set) var claimHead: String?
+    private(set) var claimRevisionID: String?
     private(set) var heads = [String: String]()
     private(set) var history = [String: Operation]()
     private(set) var pendingSeal = [String]()
@@ -51,12 +54,21 @@ struct Journal: Codable, Sendable {
     mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID()) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil) else { throw FinanceError.denied }
+              !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil) else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let revision = mutation.claims {
+            guard !sync, mutation.changes.isEmpty, mutation.reconciliation == nil,
+                  mutation.walletImport == nil, mutation.adjustment == nil,
+                  try claimRevision(revision.claims) == revision else { throw FinanceError.stale }
+            claimHead = operationID
+            claimRevisionID = mutation.requestID
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [])
+            return operationID
+        }
         if let check = mutation.reconciliation {
             guard mutation.changes.isEmpty, !sync, check.matches(self) else { throw FinanceError.stale }
         }
