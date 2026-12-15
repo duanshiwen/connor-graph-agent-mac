@@ -765,7 +765,7 @@ public struct AgentToolRegistry: Sendable {
     private var dynamicToolNames: Set<String> = []
     public mutating func refreshDynamicTools() async {
         guard let dynamicToolProvider else { return }
-        let current = await dynamicToolProvider()
+        let current = (await dynamicToolProvider()).filter { !AgentToolCall.isFinanceName($0.name) }
         for name in dynamicToolNames { tools.removeValue(forKey: name) }
         dynamicToolNames = Set(current.map(\.name))
         for tool in current { tools[tool.name] = tool }
@@ -785,6 +785,7 @@ public struct AgentToolRegistry: Sendable {
     }
 
     public mutating func register(_ tool: any AgentTool) {
+        guard !AgentToolCall.isFinanceName(tool.name) else { return }
         if let existing = tools[tool.name] {
             duplicateRegistrations.append(AgentToolDuplicateRegistration(name: tool.name, replacedDescription: existing.description, replacementDescription: tool.description))
         }
@@ -838,6 +839,7 @@ public struct AgentToolRegistry: Sendable {
     }
 
     public func execute(_ call: AgentToolCall, context: AgentToolExecutionContext) async throws -> AgentToolResult {
+        guard !call.isReservedFinanceCall else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
         guard let tool = registeredTool(named: call.name) else {
             throw AgentToolError.unknownTool(call.name)
         }
@@ -864,6 +866,7 @@ public struct AgentToolRegistry: Sendable {
         }
         var normalizedCall = call
         normalizedCall.argumentsJSON = normalizedJSON
+        guard !normalizedCall.isReservedFinanceCall else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
         try await tool.preflight(call: normalizedCall, context: context)
         var executionContext = context
         if !context.approvedCapabilities.contains(tool.permission) {
@@ -892,6 +895,8 @@ public struct AgentToolRegistry: Sendable {
             }
         }
         var result = try await tool.execute(arguments: arguments, context: executionContext)
+        guard !AgentToolCall.blocksOutput(result.toolName, json: result.contentJSON, text: result.contentText)
+        else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
         result.runID = context.runID
         result.sessionID = context.sessionID
         return result

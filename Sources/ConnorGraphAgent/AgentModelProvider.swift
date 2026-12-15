@@ -470,4 +470,16 @@ extension AgentToolCall {
     }
 
     var isReservedFinanceCall: Bool { Self.blocksInvocation(name, json: argumentsJSON) }
+
+    static func blocksOutput(_ name: String?, json: String?, text: String?) -> Bool {
+        isFinanceName(name) || blocksBatchResult(name, json: json ?? text) ||
+            (text != nil && blocksBatchResult(name, json: text))
+    }
+
+    static func blocksArtifact(_ kind: String?, path: String?) -> Bool {
+        if isFinanceName(kind) { return true }
+        guard let path else { return false }
+        let decoded = path.removingPercentEncoding ?? path
+        return decoded.split(separator: "/").contains { $0.lowercased() == "connorfinance" }
+    }
 }

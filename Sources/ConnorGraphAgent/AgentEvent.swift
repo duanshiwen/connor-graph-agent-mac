@@ -2,6 +2,22 @@ import Foundation
 import ConnorGraphCore
 
 public enum AgentEvent: Sendable, Equatable {
+    // Check routing metadata before both the live callback and persistence.
+    // Never classify a normal user message from its text.
+    var blockedFromOrdinaryChannel: Bool {
+        switch self {
+        case .toolRequested(let call), .toolApproved(let call), .toolStarted(let call):
+            return call.isReservedFinanceCall
+        case .toolFinished(let result):
+            return AgentToolCall.blocksOutput(result.toolName, json: result.contentJSON, text: result.contentText)
+        case .toolFailed(let failure): return AgentToolCall.isFinanceName(failure.toolName)
+        case .toolProgress(let progress): return AgentToolCall.isFinanceName(progress.toolName)
+        case .permissionRequested(let request): return AgentToolCall.isFinanceName(request.toolName)
+        case .artifactCreated(let artifact): return AgentToolCall.blocksArtifact(artifact.artifactKind, path: artifact.path)
+        default: return false
+        }
+    }
+
     case runStarted(AgentRunStartedEvent)
     case turnStarted(AgentTurnStartedEvent)
     case turnCompleted(AgentTurnCompletedEvent)

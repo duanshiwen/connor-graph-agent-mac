@@ -1090,7 +1090,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                         if selectedNativeToolNames.contains(AgentSessionSearchPreflightPolicy.requiredToolName) {
                             didAttemptSessionSearch = true
                         }
-                        logger.info("Executing \(calls.count) tool calls: \(calls.map(\.name).joined(separator: ", "))")
+                        logger.info("Executing \(calls.count) tool calls")
 
                         var didPublishUserFacingMessage = false
                         if let assistantText = modelResponse.text?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1461,7 +1461,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                 guard attempt < maxTransientAttempts,
                       !didPublishTextDelta,
                       Self.classifyProviderError(error) == .transient else { throw error }
-                logger.warning("Transient model provider error on attempt \(attempt)/\(maxTransientAttempts), retrying: \(String(describing: error))")
+                logger.warning("Transient model provider error on attempt \(attempt)/\(maxTransientAttempts), retrying")
                 try await Task.sleep(for: .seconds(configuration.providerRetryDelaySeconds))
                 attempt += 1
             }
@@ -1497,7 +1497,10 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                     guard publishesTextDeltas else { continue }
                     didPublishTextDelta = true
                     yield(.textDelta(AgentTextDeltaEvent(runID: run.id, sessionID: run.sessionID, text: text)), to: continuation, recorder: eventRecorder)
-                case .toolInputDelta:
+                case .toolInputDelta(_, let name, _):
+                    if AgentToolCall.isFinanceName(name) {
+                        return AgentModelResponse(text: "请在财务工作区处理此请求。", finishReason: .stop)
+                    }
                     sawToolInputDelta = true
                 case .thinkingDelta, .rawProviderEvent:
                     continue
@@ -1755,6 +1758,8 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
         initiallyExposedToolCount: Int,
         continuation: AsyncThrowingStream<AgentEvent, Error>.Continuation
     ) async throws -> [AgentToolBatchResult] {
+        guard !calls.contains(where: { $0.isReservedFinanceCall })
+        else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
         if canExecuteInParallel(calls) {
             return try await executeToolBatchInParallel(
                 calls: calls,
@@ -1803,6 +1808,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             currentUserMessageID: currentUserMessageID
         )
         context.toolProgressHandler = { [continuation] progress in
+            guard !AgentToolCall.isFinanceName(progress.toolName) else { return }
             continuation.yield(.toolProgress(progress))
         }
         return context
@@ -1966,9 +1972,13 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                     continuation: continuation
                 )
             }
+            // Check the result before its error, attachments or callbacks can
+            // be projected into ordinary history, including interrupted runs.
+            guard !AgentToolCall.blocksOutput(result.toolName, json: result.contentJSON, text: result.contentText)
+            else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
             try interactionMailbox(sessionID: run.sessionID)?.record(result)
             try Task.checkCancellation()
-            logger.info("Tool \(call.name) completed. Result: \(result.contentText.prefix(200))")
+            logger.info("Tool completed")
             await auditLog.record(AgentAuditEvent(
                 runID: run.id,
                 sessionID: run.sessionID,
@@ -1990,7 +2000,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             ))
             throw CancellationError()
         } catch {
-            logger.error("Tool \(call.name) failed: \(error.localizedDescription)")
+            logger.error("Tool failed")
             await auditLog.record(AgentAuditEvent(
                 runID: run.id,
                 sessionID: run.sessionID,
@@ -2109,6 +2119,8 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
         if call.name == AgentPhaseToolContract.externalSearchBatchName || call.name == AgentPhaseToolContract.externalReadBatchName {
             let arguments = try AgentExternalBatchArguments.decode(call.argumentsJSON)
             let calls = arguments.calls
+            guard !calls.contains(where: { AgentToolCall.blocksInvocation($0.toolName, json: $0.argumentsJSON) })
+            else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
             let promotionCollector = AgentBatchPromotionCollector()
             let excludedToolNames = Set(arguments.excludedToolNames)
             let conflictingToolNames = Set(calls.map(\.toolName)).intersection(excludedToolNames)
@@ -2762,7 +2774,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             message.sessionID = run.sessionID
             return message
         } catch {
-            logger.debug("Skipping automatic progress update: \(String(describing: error))")
+            logger.debug("Skipping automatic progress update")
             return nil
         }
     }
@@ -2780,10 +2792,11 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
     }
 
     private func yield(_ event: AgentEvent, to continuation: AsyncThrowingStream<AgentEvent, Error>.Continuation, recorder: AgentEventRecorder) {
+        guard !event.blockedFromOrdinaryChannel else { return }
         do {
             try recorder.record(event)
         } catch {
-            logger.error("Failed to persist agent event \(event.kind.rawValue, privacy: .public): \(String(describing: error), privacy: .public)")
+            logger.error("Failed to persist agent event \(event.kind.rawValue, privacy: .public)")
         }
         continuation.yield(event)
     }
@@ -2792,7 +2805,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
         do {
             try eventRecorder.recordRun(run)
         } catch {
-            logger.error("Failed to persist run \(run.id, privacy: .public) status \(run.status.rawValue, privacy: .public): \(String(describing: error), privacy: .public)")
+            logger.error("Failed to persist run status \(run.status.rawValue, privacy: .public)")
         }
     }
 

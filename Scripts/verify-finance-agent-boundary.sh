@@ -8,6 +8,21 @@ cd Sources/ConnorGraphAgent
 {
     echo 'import Foundation'
     sed -n '/^public struct AgentToolCall:/,/^}/p' AgentTool.swift
+    sed -n '/^public struct AgentToolFailure:/,/^}/p; /^public struct AgentToolProgressEvent:/,/^}/p' AgentTool.swift
+    sed -n '/^public enum AgentPermissionCapability:/,/^}/p; /^public struct AgentPermissionRequest:/,/^}/p' ../ConnorGraphCore/AgentPermissionDomain.swift
+    sed -n '/^public struct AgentSessionArtifactEvent:/,/^}/p' ../ConnorGraphCore/AgentRuntimeDomain.swift
+    # Keep the real event gate and tool payloads, omit unrelated event cases.
+    cat <<'BOUNDARY'
+struct AgentToolResult {
+    let toolName, contentText: String
+    let contentJSON: String?
+    let modelContentParts: [AgentModelMessageContentPart]
+}
+enum AgentEvent {
+    case ordinary
+BOUNDARY
+    sed -n '/^    var blockedFromOrdinaryChannel:/,/^    }/p; /^    case tool/p; /^    case permissionRequested/p; /^    case artifactCreated/p' AgentEvent.swift
+    echo '}'
     sed -n '/^public enum AgentModelMessageRole:/,/^public enum AgentGeneratedMediaKind:/{ /^public enum AgentGeneratedMediaKind:/!p; }
             /^public struct AgentModelUsage:/,/^public enum AgentModelStreamEvent:/{ /^public enum AgentModelStreamEvent:/!p; }
             /^extension AgentToolCall {/,/^}/p' AgentModelProvider.swift
@@ -29,6 +44,23 @@ response.toolCalls.append(call)
 precondition(response.toolCalls.isEmpty)
 precondition(AgentModelResponse(text: nil, toolCalls: [safe]).toolCalls == [safe])
 let user = AgentModelMessage(role: .user, content: "finance.summary")
+let parts: [AgentModelMessageContentPart] = [.text(marker), .imageDataURL("data:image/png;base64," + marker, mimeType: "image/png")]
+let failure = AgentToolFailure(runID: "r", sessionID: "s", toolCallID: "f", toolName: call.name, message: marker)
+let progress = AgentToolProgressEvent(runID: "r", sessionID: "s", toolCallID: "f", toolName: call.name, message: marker)
+let permission = AgentPermissionRequest(runID: "r", sessionID: "s", capability: .readGraph, toolName: call.name, payloadJSON: marker)
+let artifact = AgentSessionArtifactEvent(runID: "r", sessionID: "s", artifactKind: "attachment", path: "/tmp/Connor%46inance/" + marker, message: marker)
+let output = AgentToolResult(toolName: call.name, contentText: marker, contentJSON: marker, modelContentParts: parts)
+let forbidden: [AgentEvent] = [.toolRequested(call), .toolStarted(call), .toolApproved(call), .toolFailed(failure),
+    .toolProgress(progress), .permissionRequested(permission), .toolFinished(output), .artifactCreated(artifact)]
+precondition(forbidden.allSatisfy { $0.blockedFromOrdinaryChannel })
+precondition(!AgentEvent.toolRequested(safe).blockedFromOrdinaryChannel)
+let artifactWire = try JSONEncoder().encode(artifact)
+let stored = PersistedAgentEvent(runID:"r", sessionID:"s", kind:.artifactCreated, payloadJSON:String(decoding:artifactWire,as:UTF8.self))
+do { _ = try stored.ordinaryReplayData(); fatalError() } catch AgentEventReplayError.unsupportedKind {}
+let ordinary = AgentModelMessage(role: .user, content: marker, contentParts: parts)
+let interrupted = [ordinary, AgentModelMessage(role:.assistant, content:marker, toolCalls:[call]),
+                   AgentModelMessage(role:.user, content:marker, contentParts:parts, toolCallID:call.id)]
+precondition(AgentModelMessageProtocolRepair.repairing(interrupted) == [ordinary])
 let history = [user, AgentModelMessage(role: .assistant, content: marker, toolCalls: [call], providerMetadata: metadata),
                AgentModelMessage(role: .tool, content: marker, contentParts: [.text(marker)], toolCallID: "f"),
                AgentModelMessage(role: .tool, content: marker, toolCallID: "x", name: "finance.commit")]

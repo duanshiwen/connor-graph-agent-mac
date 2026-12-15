@@ -107,11 +107,14 @@ extension PersistedAgentEvent {
             let header = try JSONDecoder().decode(Header.self, from: data)
             guard !AgentToolCall.blocksInvocation(header.name, json: header.argumentsJSON),
                   !AgentToolCall.isFinanceName(header.toolName) else { throw AgentEventReplayError.unsupportedKind(kind) }
-            if kind == .toolFinished, AgentToolCall.isBatch(header.toolName) {
-                guard !AgentToolCall.blocksBatchResult(header.toolName, json: header.contentJSON ?? header.contentText),
-                      header.contentText == nil || !AgentToolCall.blocksBatchResult(header.toolName, json: header.contentText)
-                else { throw AgentEventReplayError.unsupportedKind(kind) }
+            if kind == .toolFinished, AgentToolCall.blocksOutput(header.toolName, json: header.contentJSON, text: header.contentText) {
+                throw AgentEventReplayError.unsupportedKind(kind)
             }
+        case .artifactCreated:
+            struct Artifact: Decodable { let artifactKind, path: String? }
+            let artifact = try JSONDecoder().decode(Artifact.self, from: data)
+            guard !AgentToolCall.blocksArtifact(artifact.artifactKind, path: artifact.path)
+            else { throw AgentEventReplayError.unsupportedKind(kind) }
         default: break
         }
         return data
