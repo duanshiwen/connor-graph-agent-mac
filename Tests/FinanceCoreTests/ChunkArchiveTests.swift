@@ -25,6 +25,33 @@ final class ChunkArchiveTests: XCTestCase {
             return try reader.verify(file, material: v.key)
         }
         XCTAssertEqual(try verify(v.archive, with: codec), .init(size: v.plaintext.count, digest: v.sha256))
+        if let directory = ProcessInfo.processInfo.environment["CONNOR_CHUNKED_INTEROP"] {
+            let exchange = URL(fileURLWithPath: directory, isDirectory: true)
+            let local = exchange.appendingPathComponent("mac.bin")
+            let bytes = Data((0..<524307).map { UInt8($0 % 251) })
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let expected = ChunkArchive.Summary(size: bytes.count, digest: digest)
+            if FileManager.default.fileExists(atPath: local.path) {
+                for name in ["mac", "ios", "android", "harmony", "windows", "linux"] {
+                    let packet = try Data(contentsOf: exchange.appendingPathComponent(name + ".bin"))
+                    XCTAssertEqual(try verify(packet, with: codec), expected, name)
+                }
+                for name in ["splice", "reorder"] {
+                    let packet = try Data(contentsOf: exchange.appendingPathComponent(name + ".bin"))
+                    XCTAssertThrowsError(try verify(packet, with: codec), name)
+                }
+            } else {
+                try bytes.write(to: source)
+                try Data().write(to: archive)
+                let reader = try FileHandle(forReadingFrom: source)
+                let writer = try FileHandle(forWritingTo: archive)
+                let result = try codec.seal(reader, to: writer, material: v.key)
+                try reader.close()
+                try writer.close()
+                XCTAssertEqual(result, expected)
+                try FileManager.default.copyItem(at: archive, to: local)
+            }
+        }
         // Re-encrypt the valid synthetic manifest under the first block's nonce.
         // The digest inventory, plaintext and both GCM tags must still match.
         let offset = 12 + v.plaintext.count + 68 + 8
