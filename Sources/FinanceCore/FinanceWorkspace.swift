@@ -29,6 +29,7 @@ final class FinanceViewModel {
     }
 
     func lock() {
+        service.session.revoke()
         locked = true
         journal = nil
         statement = nil
@@ -70,7 +71,7 @@ final class FinanceViewModel {
         busy = true
         defer { busy = false }
         do {
-            _ = try await service.confirmFromNativeView(id: preview.id, digest: preview.digest)
+            _ = try await service.confirmFromNativeView(preview)
             await refresh()
             if !locked {
                 form = Booking()

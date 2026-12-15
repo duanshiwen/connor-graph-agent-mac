@@ -22,7 +22,7 @@ let package = Package(
     ]
 )
 SWIFT
-swift test
+swift test -Xswiftc -DFINANCE_ISOLATED_TESTS
 for sdk in iphoneos iphonesimulator; do
     target=arm64-apple-ios17.0
     if [[ $sdk = iphonesimulator ]]; then target=$target-simulator; fi

@@ -5,6 +5,38 @@ import Security
 import LocalAuthentication
 import Darwin
 
+// A host session is single-use. Logout, permission changes and focus loss retire
+// it synchronously, including queued tasks that still hold an old service.
+final class FinanceSession: @unchecked Sendable {
+    struct Scope: Codable, Equatable, Sendable {
+        let owner, device, session, epoch: String
+        let generation: UInt64
+    }
+
+    let scope: Scope
+    private let writable: Bool
+    private let mutex = NSLock()
+    private var active = true
+
+    init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool) throws {
+        guard foreground, unlocked,
+               [scope.owner, scope.device, scope.session, scope.epoch].allSatisfy({ !$0.isEmpty })
+        else { throw FinanceError.denied }
+        self.scope = scope
+        self.writable = writable
+    }
+
+    func revoke() { mutex.withLock { active = false } }
+
+    func authorized<T>(writing: Bool = false, _ action: () throws -> T) throws -> T {
+        try mutex.withLock {
+            guard active else { throw FinanceError.locked }
+            guard !writing || writable else { throw FinanceError.denied }
+            return try action()
+        }
+    }
+}
+
 // Only a native, already authenticated workspace may hold this actor. Never hand it to Base or an Agent.
 actor FinanceService {
     struct Preview: Identifiable, Sendable {
@@ -21,15 +53,33 @@ actor FinanceService {
     private var key: SymmetricKey?
     private var state: Journal?
     private var pending: Preview?
-    private var receipts = [String: (Data, String)]()
+    nonisolated let session: FinanceSession
+    private let now: @Sendable () -> ContinuousClock.Instant
 
-    init(owner: String, create: Journal? = nil) throws {
+    #if FINANCE_ISOLATED_TESTS
+    init(isolated: Journal, file: URL, session: FinanceSession,
+          now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.session = session
+        self.now = now
+        self.file = file
+        binding = Data()
+        lockFD = -1
+        state = isolated
+        key = SymmetricKey(size: .bits256)
+    }
+    #endif
+
+    init(session: FinanceSession, create: Journal? = nil) throws {
+        self.session = session
+        self.now = { .now }
+        try session.authorized(writing: create != nil) {}
+        let owner = session.scope.owner
         guard !owner.isEmpty else { throw FinanceError.denied }
         let binding = Data(SHA256.hash(data: Data(("finance_v1/local/" + owner).utf8)))
         let name = binding.map { String(format: "%02x", $0) }.joined()
         let fm = FileManager.default
         let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                 appropriateFor: nil, create: true)
+                                appropriateFor: nil, create: true)
         var folder = support.appendingPathComponent("ConnorFinance", isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var flags = URLResourceValues()
@@ -48,7 +98,9 @@ actor FinanceService {
         if let create {
             guard create.history.isEmpty, create.ledger.transactions.isEmpty else { throw FinanceError.invalid }
             _ = try create.summary()
-            try Self.persist(create, key: key, binding: binding, file: file)
+            try session.authorized(writing: true) {
+                try Self.persist(create, key: key, binding: binding, file: file)
+            }
             state = create
         } else {
             let sealed = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
@@ -60,6 +112,7 @@ actor FinanceService {
             state = try JSONDecoder().decode(Journal.self, from: bytes)
             _ = try state.summary()
         }
+        try session.authorized {}
         self.binding = binding
         self.file = file
         self.key = key
@@ -68,7 +121,7 @@ actor FinanceService {
         retainFD = true
     }
 
-    deinit { Darwin.close(lockFD) }
+    deinit { if lockFD >= 0 { Darwin.close(lockFD) } }
 
     private static func authorizedKey(_ account: String, create: Bool) throws -> SymmetricKey {
         let query: [CFString: Any] = [
@@ -78,7 +131,7 @@ actor FinanceService {
         ]
         if create {
             guard let access = SecAccessControlCreateWithFlags(nil,
-                         kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil) else {
+                        kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil) else {
                 throw FinanceError.denied
             }
             var attributes = query
@@ -110,12 +163,13 @@ actor FinanceService {
 
     func lock() {
         pending = nil
-        receipts.removeAll()
+        session.revoke()
         key = nil
         state = nil
     }
 
     func snapshot() throws -> Journal {
+        try session.authorized {}
         guard let state else { throw FinanceError.locked }
         return state
     }
@@ -126,29 +180,57 @@ actor FinanceService {
 
     func prepare(_ mutation: Mutation) throws -> Preview {
         pending = nil
+        try session.authorized(writing: true) {}
         var projected = try snapshot()
         let before = try projected.summary()
         _ = try projected.apply(mutation, sync: false)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let digest = Data(SHA256.hash(data: try encoder.encode(mutation)))
-        let preview = try Preview(id: financeID(), digest: digest, command: mutation, before: before,
-                                  after: projected.summary(), expires: .now.advanced(by: .seconds(300)))
+        let id = financeID()
+        let digest = try fingerprint(mutation, revision: id)
+        let preview = try Preview(id: id, digest: digest, command: mutation, before: before,
+                                   after: projected.summary(), expires: now().advanced(by: .seconds(300)))
+        try session.authorized(writing: true) {}
         pending = preview
         return preview
     }
 
-    // Confirmation belongs to this unlocked actor instance. No model-facing API accepts approval material.
-    func confirmFromNativeView(id: String, digest: Data) throws -> String {
+    private func fingerprint(_ mutation: Mutation, revision: String) throws -> Data {
+        struct Draft: Encodable {
+            let scope: FinanceSession.Scope
+            let revision: String
+            let command: Mutation
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let draft = Draft(scope: session.scope, revision: revision, command: mutation)
+        return Data(SHA256.hash(data: try encoder.encode(draft)))
+    }
+
+    // The encrypted journal is also the durable receipt index. A lookup never
+    // resumes an approval or replays a command after the process restarts.
+    func receipt(for command: Mutation) throws -> String? {
+        try session.authorized(writing: true) {
+            guard let state, command.bookID == state.bookID else { throw FinanceError.denied }
+            guard let op = state.history[command.requestID] else { return nil }
+            guard op.command == command else { throw FinanceError.duplicate }
+            return op.id
+        }
+    }
+
+    func confirmFromNativeView(_ preview: Preview) throws -> String {
+        try session.authorized(writing: true) {}
         guard let key, var next = state else { throw FinanceError.locked }
-        if let receipt = receipts[id], receipt.0 == digest { return receipt.1 }
-        guard let preview = pending, preview.id == id, preview.digest == digest,
-              preview.expires > ContinuousClock.now else { throw FinanceError.stale }
-        let op = try next.apply(preview.command, sync: false)
-        try Self.persist(next, key: key, binding: binding, file: file)
+        guard try fingerprint(preview.command, revision: preview.id) == preview.digest
+        else { throw FinanceError.stale }
+        if let result = try receipt(for: preview.command) { return result }
+        guard let draft = pending, draft.id == preview.id, draft.digest == preview.digest,
+               draft.expires > now() else { throw FinanceError.stale }
+        let op = try next.apply(draft.command, sync: false)
+        try session.authorized(writing: true) {
+            guard draft.expires > now() else { throw FinanceError.stale }
+            try Self.persist(next, key: key, binding: binding, file: file)
+        }
         state = next
         pending = nil
-        receipts[id] = (digest, op)
         return op
     }
 }
