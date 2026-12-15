@@ -25,7 +25,9 @@ struct SyntheticFinancePull: Sendable {
         return value
     }
 
-    func challenge() async throws -> String {
+    enum Purpose: String { case pull, lookup, push }
+
+    func challenge(_ purpose: Purpose = .pull) async throws -> String {
         func valid(_ value: String) -> Bool {
             guard let uuid = UUID(uuidString: value), uuid.uuidString.lowercased() == value else { return false }
             return uuid.uuid.6 >> 4 == 4 && uuid.uuid.8 >> 6 == 2
@@ -33,7 +35,7 @@ struct SyntheticFinancePull: Sendable {
         guard valid(scope.device) else { throw FinanceError.invalid }
         let request = Request(method: "POST", path: prefix + "challenge",
                               headers: ["X-Finance-Device": scope.device, "Content-Type": "application/json"],
-                              body: Data(#"{"purpose":"pull"}"#.utf8))
+                              body: try JSONEncoder().encode(["purpose": purpose.rawValue]))
         let result = try await data(request, maximum: 4096)
         guard result["userId"] as? String == scope.owner, result["epoch"] as? String == scope.epoch,
               let token = result["challenge"] as? String, valid(token) else { throw FinanceError.denied }
@@ -43,12 +45,22 @@ struct SyntheticFinancePull: Sendable {
     func request(_ token: String, after: Int64, through: Int64?, limit: Int) async throws -> Data {
         var path = prefix + "pull?epoch=\(scope.epoch)&after=\(after)&limit=\(limit)"
         if let through { path += "&through=\(through)" }
-        let digest = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
-        let text = ["finance_v1", scope.owner, scope.epoch, scope.device, token, "GET", path, digest].joined(separator: "\n")
+        return try await signed(token, method: "GET", path: path, body: Data())
+    }
+
+    func post(_ purpose: Purpose, token: String, body: Data) async throws -> Data {
+        guard purpose != .pull, body.count <= 4 << 20 else { throw FinanceError.invalid }
+        return try await signed(token, method: "POST", path: prefix + purpose.rawValue, body: body)
+    }
+
+    private func signed(_ token: String, method: String, path: String, body: Data) async throws -> Data {
+        let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        let text = ["finance_v1", scope.owner, scope.epoch, scope.device, token, method, path, digest].joined(separator: "\n")
         let signature = try signer.signature(for: Data(text.utf8)).base64EncodedString()
-        let request = Request(method: "GET", path: path, headers: [
+        let request = Request(method: method, path: path, headers: [
+            "Content-Type": "application/json",
             "X-Finance-Device": scope.device, "X-Finance-Challenge": token, "X-Finance-Signature": signature
-        ], body: Data())
+        ], body: body)
         return try JSONSerialization.data(withJSONObject: await data(request, maximum: 4 << 20),
                                           options: .withoutEscapingSlashes)
     }

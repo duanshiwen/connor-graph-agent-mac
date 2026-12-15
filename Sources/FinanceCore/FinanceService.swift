@@ -311,6 +311,55 @@ actor FinanceService {
 
 #if FINANCE_ISOLATED_TESTS
     private var pulling = false
+    private var uploading = false
+
+    func uploadSynthetic(_ record: FinanceRecord, key: SymmetricKey, currentVersion: Int64,
+                         scope: FinanceSession.Scope, transport: SyntheticFinancePull,
+                         uncertain: Bool = false) async throws -> SyntheticFinanceUpload.Result {
+        guard scope == session.scope, scope == transport.scope, !uploading,
+              let version = Int64(record.envelope.keyVersion), currentVersion >= version else { throw FinanceError.denied }
+        uploading = true
+        defer { uploading = false }
+        func check() throws {
+            try Task.checkCancellation()
+            try session.authorized(writing: true) {}
+        }
+        try check()
+        let delivery = try SyntheticFinanceUpload(record: record, scope: scope, key: key)
+        var used = Set<String>()
+        func send(_ purpose: SyntheticFinancePull.Purpose, on actor: isolated FinanceService) async throws -> Data {
+            try check()
+            let start = now()
+            let token = try await transport.challenge(purpose)
+            try check()
+            guard used.insert(token).inserted, now() < start.advanced(by: .seconds(120)) else { throw FinanceError.stale }
+            let result = try await transport.post(purpose, token: token, body: purpose == .push ? delivery.push : delivery.lookup)
+            try check()
+            return result
+        }
+        var rotate = version != currentVersion
+        var needsLookup = uncertain || rotate
+        var attempts = 0
+        while true {
+            if needsLookup {
+                // A failed or malformed lookup is never interpreted as absence.
+                let receipt = try delivery.receipt(await send(.lookup, on: self))
+                guard receipt == .missing else { return receipt }
+                if rotate { return .needsRotation }
+                if attempts == 2 { return .missing }
+            }
+            attempts += 1
+            do {
+                let result = try delivery.result(await send(.push, on: self))
+                if result != .needsRotation { return result }
+                rotate = true
+            } catch SyntheticFinancePull.Failure.transient {
+                // A timeout does not prove rejection. Probe the original ID
+                // before retrying these exact bytes with another challenge.
+            }
+            needsLookup = true
+        }
+    }
 
     // Integration harness only. No URLSession, account credentials, device
     // enrollment or background scheduling are available from this code path.
