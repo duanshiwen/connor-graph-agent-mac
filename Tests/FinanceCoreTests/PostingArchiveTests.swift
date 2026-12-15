@@ -40,6 +40,60 @@ final class PostingArchiveTests: XCTestCase {
         return archives
     }
 
+    func testVersionedReplay() throws {
+        struct History: Decodable {
+            struct Expected: Decodable {
+                let active, sourceIndex, balances: [String: String]
+                let conflicts: [String]
+                let effective, history: Int
+            }
+            let pending: [String]
+            let expected: Expected
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v4", withExtension: "json"))
+        let data = try Data(contentsOf: url)
+        let v = try JSONDecoder().decode(Sample.self, from: data)
+        let h = try JSONDecoder().decode(History.self, from: data)
+        func read(_ bytes: Data) throws -> PostingArchive {
+            try PostingArchive.open(bytes, material: v.key, owner: v.user, epoch: v.epoch, book: v.book,
+                                    catalog: true, matched: true, versioned: true)
+        }
+        func write(_ rows: [Data], _ pending: [String]) throws -> Data {
+            try PostingArchive(owner: v.user, epoch: v.epoch, book: v.book, history: rows, accounts: v.accounts,
+                               refunds: v.refunds, pending: pending).seal(material: v.key)
+        }
+        let plain = try BackupContainer.open(v.archive, material: v.key)
+        let fresh = try write(v.operations, h.pending)
+        for bytes in [fresh, v.archive] {
+            XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
+            let view = try read(bytes)
+            XCTAssertEqual(view.history, v.operations)
+            XCTAssertEqual(view.history.count, h.expected.history)
+            XCTAssertEqual(view.accounts, v.accounts)
+            XCTAssertEqual(view.refunds, v.refunds)
+            XCTAssertEqual(view.pending, h.pending)
+            XCTAssertEqual(view.active, h.expected.active)
+            XCTAssertEqual(view.active.count, h.expected.effective)
+            XCTAssertEqual(view.sourceIndex, h.expected.sourceIndex)
+            XCTAssertEqual(view.conflicts, Set(h.expected.conflicts))
+            XCTAssertEqual(view.balances.mapValues { String($0) }, h.expected.balances)
+            XCTAssertThrowsError(try PostingArchive.open(bytes, material: v.key, owner: v.user, epoch: v.epoch, book: v.book,
+                                                         catalog: true, matched: true))
+        }
+        let reversed = try read(write(v.operations.reversed(), []))
+        XCTAssertEqual(reversed.active, h.expected.active)
+        XCTAssertEqual(reversed.conflicts, Set(h.expected.conflicts))
+        XCTAssertEqual(reversed.sourceIndex, h.expected.sourceIndex)
+        XCTAssertThrowsError(try write(v.operations, [financeID()]))
+        XCTAssertThrowsError(try write(v.operations, h.pending.reversed()))
+        XCTAssertThrowsError(try write(v.operations, h.pending + h.pending))
+        let change = try XCTUnwrap(v.operations.first { String(decoding: $0, as: UTF8.self).contains("posting.revise") })
+        XCTAssertThrowsError(try PostingDigests(json: change))
+        XCTAssertThrowsError(try RecoveryPosting(change))
+        XCTAssertThrowsError(try write([change], []))
+        XCTAssertThrowsError(try write(v.operations + [change], []))
+    }
+
     func testMatchedRefunds() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v3", withExtension: "json"))
         let v = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))

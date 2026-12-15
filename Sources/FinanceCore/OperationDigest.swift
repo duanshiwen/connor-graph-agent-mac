@@ -7,6 +7,14 @@ struct PostingDigests: Sendable {
     let operation, command, source: String
 
     init(json: Data) throws {
+        try self.init(json: json, archive: false)
+    }
+
+    static func archiveSource(_ json: Data) throws -> String {
+        try Self(json: json, archive: true).source
+    }
+
+    private init(json: Data, archive: Bool) throws {
         guard json.count <= 1 << 20 else { throw FinanceError.invalid }
         var reader = Reader(bytes: Array(json))
         let root = try reader.value(depth: 0)
@@ -16,9 +24,16 @@ struct PostingDigests: Sendable {
         guard reader.index == json.count, case let .object(fields) = root,
               Set(fields.keys) == target.union(["op_id", "command_id"]),
               fields["schema_version"]?.text == "1", fields["rules_version"]?.text == "1",
-              fields["kind"]?.text == "posting.create", case .object = fields["body"],
+              let kind = fields["kind"]?.text, case let .object(body) = fields["body"],
               ["book_id", "op_id", "command_id", "entity_id"].allSatisfy({ Self.validID(fields[$0]?.text) })
         else { throw FinanceError.invalid }
+        if archive {
+            guard ["posting.create", "posting.revise", "posting.void"].contains(kind),
+                  Set(body.keys) == ["currency", "business_date", "entries", "note", "strong_key"],
+                  case let .array(parents) = fields["parents"],
+                  parents.count == (kind == "posting.create" ? 0 : 1)
+            else { throw FinanceError.invalid }
+        } else if kind != "posting.create" { throw FinanceError.invalid }
         for key in ["parents", "dependencies", "affected_ids"] {
             guard case let .array(list) = fields[key] else { throw FinanceError.invalid }
             let ids = list.compactMap(\.text)
