@@ -105,3 +105,70 @@ extension StatementCSV {
         return WalletPreview(wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview)
     }
 }
+
+struct WalletReceipt: Codable, Sendable, Equatable {
+    let fileHash, version: String
+    let mapping: Data
+    let revision: Int
+    let added: [Int]
+}
+
+struct WalletSelection: Sendable {
+    let id: String
+    let wallet: StatementCSV.Wallet
+    let channels: [String]
+}
+
+struct WalletMapping: Codable, Sendable {
+    let sourceAccount, expense: String
+    let channels: [String: String]
+}
+
+struct WalletReview: Sendable {
+    let rows: StatementCSV.WalletPreview
+    let approval: FinanceService.Preview?
+    let previous: String?
+}
+
+extension StatementCSV {
+    // Read only the file explicitly supplied by the system picker. No
+    // bookmarks, path history, or access to sibling files.
+    static func readPickedCSV(_ url: URL) throws -> Data {
+        guard url.isFileURL, url.pathExtension.lowercased() == "csv",
+              url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
+        defer { url.stopAccessingSecurityScopedResource() }
+        let limit = 16 * 1024 * 1024
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, size > 0, size <= limit else { throw FinanceError.invalid }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let bytes = try handle.read(upToCount: limit + 1), bytes.count == size else {
+            throw FinanceError.invalid
+        }
+        return bytes
+    }
+
+    static func inspectWallet(_ bytes: Data) throws -> WalletSelection {
+        let table = try rows(bytes)
+        var selected: (Int, Wallet)?
+        for (i, row) in table.prefix(32).enumerated() {
+            let fields = row.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard let wallet = Wallet.allCases.first(where: { $0.header == fields }) else { continue }
+            guard selected == nil else { throw FinanceError.unsupported }
+            selected = (i, wallet)
+        }
+        guard let (header, wallet) = selected else { throw FinanceError.unsupported }
+        var channels = Set<String>()
+        let column = wallet == .wechat ? 6 : 7
+        let count = wallet.header.count
+        for row in table.dropFirst(header + 1) where row.count == count && !row.contains(where: isFormula) {
+            let channel = row[column].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !channel.isEmpty {
+                channels.insert(channel)
+                guard channels.count <= 128, channel.utf8.count <= 256 else { throw FinanceError.invalid }
+            }
+        }
+        return WalletSelection(id: financeID(), wallet: wallet, channels: channels.sorted())
+    }
+}

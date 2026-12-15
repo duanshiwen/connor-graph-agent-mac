@@ -60,14 +60,17 @@ actor FinanceService {
     private let lockFD: Int32
     private var key: SymmetricKey?
     private var state: Journal?
+    private var sourceKey: SymmetricKey?
+    private var walletFile: (WalletSelection, Data)?
     private var pending: Preview?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
 
     #if FINANCE_ISOLATED_TESTS
-    init(isolated: Journal, file: URL, session: FinanceSession, testKey: SymmetricKey = SymmetricKey(size: .bits256),
+    init(isolated: Journal, file: URL, session: FinanceSession, sourceKey: SymmetricKey? = nil, testKey: SymmetricKey = SymmetricKey(size: .bits256),
           now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.session = session
+        self.sourceKey = sourceKey
         self.now = now
         self.file = file
         binding = session.storageBinding
@@ -77,8 +80,9 @@ actor FinanceService {
     }
     #endif
 
-    init(session: FinanceSession, create: Journal? = nil) throws {
+    init(session: FinanceSession, create: Journal? = nil, sourceKey: SymmetricKey? = nil) throws {
         self.session = session
+        self.sourceKey = sourceKey
         self.now = { .now }
         try session.authorized(writing: create != nil) {}
         let binding = session.storageBinding
@@ -170,6 +174,8 @@ actor FinanceService {
     func lock() {
         pending = nil
         session.revoke()
+        sourceKey = nil
+        walletFile = nil
         key = nil
         state = nil
     }
@@ -229,7 +235,54 @@ actor FinanceService {
 
     func report() throws -> Statement { try snapshot().summary() }
 
-    func cancel() { pending = nil }
+    func cancel() {
+        pending = nil
+        walletFile = nil
+    }
+
+    func canImportWallet() -> Bool {
+        (try? session.authorized(writing: true) { sourceKey?.bitCount == 256 }) == true
+    }
+
+    func pickWallet(_ url: URL) throws -> WalletSelection {
+        cancel()
+        guard canImportWallet() else { throw FinanceError.denied }
+        return try selectWallet(StatementCSV.readPickedCSV(url))
+    }
+
+    #if FINANCE_ISOLATED_TESTS
+    func syntheticWallet(_ data: Data) throws -> WalletSelection { try selectWallet(data) }
+    #endif
+
+    private func selectWallet(_ bytes: Data) throws -> WalletSelection {
+        cancel()
+        guard canImportWallet() else { throw FinanceError.denied }
+        let selection = try StatementCSV.inspectWallet(bytes)
+        try session.authorized(writing: true) { walletFile = (selection, bytes) }
+        return selection
+    }
+
+    func reviewWallet(id: String, mapping: WalletMapping) throws -> WalletReview {
+        guard canImportWallet(), let sourceKey, let (selection, bytes) = walletFile,
+              selection.id == id, Set(mapping.channels.keys).isSubset(of: selection.channels)
+        else { throw FinanceError.denied }
+        let journal = try snapshot()
+        let rows = try StatementCSV.walletPreview(bytes, sourceAccount: mapping.sourceAccount, channels: mapping.channels,
+                                                  expense: mapping.expense, journal: journal, sourceKey: sourceKey)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let digest = Data(HMAC<SHA256>.authenticationCode(for: try encoder.encode(mapping), using: sourceKey))
+        let previous = journal.history.values.first {
+            $0.command.walletImport?.fileHash == rows.preview.fileHash && $0.command.walletImport?.mapping == digest
+        }?.id
+        var command = rows.preview.command
+        command.walletImport = WalletReceipt(fileHash: rows.preview.fileHash, version: selection.wallet.version,
+                                            mapping: digest, revision: journal.history.count, added: rows.added)
+        let approval = try rows.added.isEmpty ? nil : prepare(command)
+        try session.authorized(writing: true) {}
+        walletFile = nil
+        return WalletReview(rows: rows, approval: approval, previous: previous)
+    }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
         pending = nil
@@ -277,6 +330,9 @@ actor FinanceService {
         if let result = try receipt(for: preview.command) { return result }
         guard let draft = pending, draft.id == preview.id, draft.digest == preview.digest,
                draft.expires > now() else { throw FinanceError.stale }
+        if let receipt = draft.command.walletImport {
+            guard canImportWallet(), receipt.revision == next.history.count else { throw FinanceError.stale }
+        }
         let op = try next.apply(draft.command, sync: false)
         try session.authorized(writing: true) {
             guard draft.expires > now() else { throw FinanceError.stale }

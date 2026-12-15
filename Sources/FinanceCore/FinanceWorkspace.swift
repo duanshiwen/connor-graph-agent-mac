@@ -11,6 +11,9 @@ final class FinanceViewModel {
     private(set) var preview: FinanceService.Preview?
     private(set) var busy = false
     private(set) var locked = false
+    private(set) var walletSelection: WalletSelection?
+    private(set) var walletReview: WalletReview?
+    private(set) var walletEnabled = false
     var form = Booking()
     var message = ""
     var hidden = false
@@ -22,8 +25,10 @@ final class FinanceViewModel {
         do {
             let loaded = try await service.snapshot()
             let report = try await service.report()
+            let enabled = await service.canImportWallet()
             guard !locked else { return }
             journal = loaded
+            walletEnabled = enabled
             statement = report
         } catch { lock() }
     }
@@ -31,6 +36,9 @@ final class FinanceViewModel {
     func lock() {
         service.session.revoke()
         locked = true
+        walletSelection = nil
+        walletReview = nil
+        walletEnabled = false
         journal = nil
         statement = nil
         preview = nil
@@ -66,7 +74,41 @@ final class FinanceViewModel {
         }
     }
 
+    func pickWallet(_ url: URL) async {
+        guard !busy, !locked, !hidden, walletEnabled else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        walletReview = nil
+        walletSelection = nil
+        do {
+            let selection = try await service.pickWallet(url)
+            guard !locked, !hidden else { await service.cancel(); return }
+            walletSelection = selection
+        } catch {
+            if !locked { message = "无法读取，请选择不超过 16 MiB 的微信或支付宝 UTF-8 CSV 账单。" }
+        }
+    }
+
+    func review(_ mapping: WalletMapping) async {
+        guard let selection = walletSelection, !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            let result = try await service.reviewWallet(id: selection.id, mapping: mapping)
+            guard !locked, !hidden else { await service.cancel(); return }
+            walletReview = result
+            walletSelection = nil
+            preview = result.approval
+        } catch {
+            if !locked { message = "请核对来源标识、科目和账单格式。" }
+        }
+    }
+
     func cancel() async {
+        walletSelection = nil
+        walletReview = nil
         preview = nil
         await service.cancel()
     }
@@ -76,15 +118,16 @@ final class FinanceViewModel {
         busy = true
         defer { busy = false }
         do {
-            _ = try await service.confirmFromNativeView(preview)
+            let receipt = try await service.confirmFromNativeView(preview)
             await refresh()
             if !locked {
                 form = Booking()
-                message = "已保存在本机。"
+                message = preview.command.walletImport == nil ? "已保存在本机。" : "已导入本机，回执 " + receipt
             }
         } catch {
             if !locked { message = "未确认入账，请重新预览。" }
         }
+        walletReview = nil
         self.preview = nil
     }
 
@@ -98,7 +141,7 @@ final class FinanceViewModel {
 // Internal candidate only. The app must not link an entry until all release gates pass.
 struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
-        case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔"
+        case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入"
         var id: String { rawValue }
     }
 
@@ -123,7 +166,9 @@ struct FinanceWorkspace: View {
                 } detail: {
                     VStack {
                         if !model.message.isEmpty { Text(model.message).padding() }
-                        if let preview = model.preview {
+                        if let result = model.walletReview {
+                            WalletReviewView(model: model, review: result)
+                        } else if let preview = model.preview {
                             confirmation(preview, journal: j)
                         } else {
                             switch page ?? .summary {
@@ -131,6 +176,7 @@ struct FinanceWorkspace: View {
                             case .accounts: accounts(j, report)
                             case .transactions: transactions(j)
                             case .new: editor(j)
+                            case .wallet: WalletImportView(model: model, journal: j)
                             }
                         }
                     }
@@ -138,7 +184,7 @@ struct FinanceWorkspace: View {
                     .navigationTitle(page?.rawValue ?? "财务")
                     .toolbar {
                         Button(model.hidden ? "显示金额" : "隐藏金额") { model.hidden.toggle() }
-                            .disabled(model.preview != nil || page == .new)
+                            .disabled(model.preview != nil || model.walletReview != nil || model.walletSelection != nil || page == .new)
                         Button("锁定") { model.lock() }
                     }
                 }

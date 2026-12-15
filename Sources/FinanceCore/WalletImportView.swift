@@ -1,0 +1,109 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct WalletImportView: View {
+    @Bindable var model: FinanceViewModel
+    let journal: Journal
+    @State private var picking = false
+    @State private var source = ""
+    @State private var expense = ""
+    @State private var mappings = [String: String]()
+
+    var body: some View {
+        Form {
+            if !model.walletEnabled {
+                Text("账本来源密钥或写入权限不可用，暂时不能导入。")
+            } else if model.hidden {
+                Text("请先显示金额再导入。")
+            } else {
+                Section("微信或支付宝 · UTF-8 CSV") {
+                    Button("选择账单文件") { picking = true }.frame(minHeight: 48)
+                    Text("最多 16 MiB。只读取本次选择的文件，确认前不会入账。")
+                }
+                if let selection = model.walletSelection {
+                    Section(selection.wallet.version) {
+                        TextField("稳定的钱包标识，例如 wallet01", text: $source)
+                            .autocorrectionDisabled()
+                        Text("同一钱包每次使用相同标识，不同钱包分开填写。限 1–128 位英文字母、数字、下划线或连字符，区分大小写。")
+                        Picker("费用分类", selection: $expense) {
+                            Text("请选择").tag("")
+                            ForEach(accounts([.expense]), id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                    Section("支付渠道与实际扣款账户") {
+                        ForEach(selection.channels, id: \.self) { channel in
+                            Picker(channel, selection: Binding(get: { mappings[channel] ?? "" }, set: { mappings[channel] = $0 })) {
+                                Text("待核对").tag("")
+                                ForEach(accounts([.asset, .liability]), id: \.self) { Text($0).tag($0) }
+                            }
+                        }
+                    }
+                    Button("预览导入") {
+                        let map = WalletMapping(sourceAccount: source, expense: expense,
+                                                channels: mappings.filter { !$0.value.isEmpty })
+                        Task { await model.review(map) }
+                    }.disabled(source.isEmpty || expense.isEmpty).frame(minHeight: 48)
+                    Button("取消", role: .cancel) { Task { await model.cancel() } }.frame(minHeight: 48)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.commaSeparatedText]) { result in
+            guard case let .success(url) = result else { return }
+            Task { @MainActor in await model.pickWallet(url) }
+        }
+        .onChange(of: model.walletSelection?.id) {
+            source = ""
+            expense = ""
+            mappings = [:]
+        }
+    }
+
+    private func accounts(_ kinds: [AccountKind]) -> [String] {
+        journal.ledger.accounts.filter { kinds.contains($0.value) && !journal.archived.contains($0.key) }.keys.sorted()
+    }
+}
+
+struct WalletReviewView: View {
+    @Bindable var model: FinanceViewModel
+    let review: WalletReview
+
+    var body: some View {
+        let rows = review.rows
+        return List {
+            Section(rows.wallet.version + " · 共 " + String(rows.total) + " 行") {
+                count("新增", rows.added)
+                count("异常", rows.preview.invalid)
+                count("重复", rows.preview.duplicates)
+                count("待核对", rows.preview.review)
+                count("跳过", rows.excluded)
+                if let prior = review.previous { Text("此前导入回执 " + prior) }
+            }
+            if let draft = review.approval {
+                Section("只导入新增流水") {
+                    LabeledContent("净消费", value: model.money(draft.before.expense) + " → " + model.money(draft.after.expense))
+                    ForEach(draft.command.changes.indices, id: \.self) { index in
+                        if let tx = draft.command.changes[index].replacement {
+                            Text("第 " + String(rows.added[index]) + " 行 · " + tx.business_date)
+                            ForEach(tx.entries.indices, id: \.self) { i in
+                                LabeledContent(tx.entries[i].account, value: model.money(tx.entries[i].amount))
+                            }
+                        }
+                    }
+                }
+                Button("确认导入新增流水") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else {
+                Text("没有新增流水，账本未修改。")
+            }
+            Button(review.approval == nil ? "返回" : "取消", role: .cancel) {
+                Task { await model.cancel() }
+            }.frame(minHeight: 48)
+        }
+    }
+
+    private func count(_ title: String, _ lines: [Int]) -> some View {
+        DisclosureGroup(title + " " + String(lines.count)) {
+            Text(lines.map { String($0) }.joined(separator: "、"))
+        }.disabled(lines.isEmpty)
+    }
+}

@@ -13,6 +13,7 @@ struct Mutation: Codable, Sendable, Equatable {
     let bookID: String
     let currency: Currency
     let changes: [Revision]
+    var walletImport: WalletReceipt? = nil
     var reconciliation: Reconciliation? = nil
     var adjustment: Reconciliation? = nil
 }
