@@ -232,6 +232,7 @@ struct FinanceWorkspace: View {
         case scenarios = "现金情景"
         case watch = "自选与投资笔记"
         case budgets = "月度预算"
+        case trends = "收支趋势"
         var id: String { rawValue }
     }
 
@@ -280,6 +281,7 @@ struct FinanceWorkspace: View {
                             case .scenarios: CashScenarioView(model: model, journal: j)
                             case .watch: WatchWorkspace(model: model, journal: j)
                             case .budgets: BudgetWorkspace(model: model, journal: j)
+                            case .trends: TrendWorkspace(model: model, journal: j)
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
                             }
                         }

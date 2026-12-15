@@ -41,8 +41,12 @@ func validDate(_ value: String) -> Bool {
     guard p.count == 3, let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]),
           (1...9999).contains(y), (1...12).contains(m),
           value == String(format: "%04d-%02d-%02d", y, m, d) else { return false }
+    return (1...daysInMonth(year: y, month: m)).contains(d)
+}
+
+func daysInMonth(year y: Int, month m: Int) -> Int {
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
-    return (1...[31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]).contains(d)
+    return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
 }
 
 enum AccountKind: String, Codable, Sendable { case asset, liability, income, expense, equity }
