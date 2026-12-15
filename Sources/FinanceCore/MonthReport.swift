@@ -1,0 +1,94 @@
+import Foundation
+
+struct MonthReport: Codable, Equatable, Identifiable, Sendable {
+    struct Inputs: Codable, Equatable, Sendable {
+        let month: String
+        let display: Currency
+        var holdings: [Holding] = []
+        var closingRate: ExchangeQuote?
+        var previous: String?
+    }
+
+    struct Evidence: Codable, Equatable, Sendable {
+        let operation: String
+        let posting: Posting
+    }
+
+    let id, bookID, from, until, rulesVersion, timezone: String
+    let currency: Currency
+    let inputs: Inputs
+    let accounts: [String: AccountKind]
+    let liquid: Set<String>
+    let evidence: [Evidence]
+    let statement: Statement
+    let portfolio: Portfolio
+    let translatedClosing: Int64?
+    let gaps: [String]
+
+    func changes(since old: MonthReport) throws -> [String] {
+        guard old.bookID == bookID, old.from == from, old.until == until else { throw FinanceError.invalid }
+        let prior = Dictionary(uniqueKeysWithValues: old.evidence.map { ($0.posting.id, $0.operation) })
+        let current = Dictionary(uniqueKeysWithValues: evidence.map { ($0.posting.id, $0.operation) })
+        return Set(prior.keys).union(current.keys).filter { prior[$0] != current[$0] }.sorted()
+    }
+}
+
+extension Journal {
+    var reports: [MonthReport] {
+        history.values.filter { $0.command.report != nil }.sorted { ($0.time, $0.id) > ($1.time, $1.id) }
+            .compactMap { $0.command.report }
+    }
+
+    func monthReport(_ inputs: MonthReport.Inputs, id: String = financeID()) throws -> MonthReport {
+        let start = inputs.month + "-01"
+        guard validDate(start), let year = Int(inputs.month.prefix(4)), let month = Int(inputs.month.suffix(2)),
+              !id.isEmpty else { throw FinanceError.invalid }
+        let end = String(format: "%04d-%02d-01", year + month / 12, month % 12 + 1)
+        let through = try FinanceAnalysis.dueDate(year: year, month: month, anchor: 31)
+        if let prior = inputs.previous {
+            guard let old = history[prior]?.command.report, old.from == start, old.bookID == bookID else {
+                throw FinanceError.stale
+            }
+        }
+        let statement = try ledger.statement(from: start, until: end, liquid: liquid, unknown: unknown)
+        let evidence = try ledger.transactions.filter { $0.business_date < end }
+            .sorted { ($0.business_date, $0.id) < ($1.business_date, $1.id) }
+            .map { tx -> MonthReport.Evidence in
+                guard let head = heads[tx.id] else { throw FinanceError.stale }
+                return MonthReport.Evidence(operation: head, posting: tx)
+            }
+        var gaps = unknown.map { "期初未知 · " + $0 }
+        let checked = Set(history.values.compactMap { $0.command.reconciliation }
+            .filter { $0.through == through && $0.matches(self) }.map(\.account))
+        for (account, kind) in ledger.accounts where kind == .asset || kind == .liability {
+            if !checked.contains(account) { gaps.append("月末未核对 · " + account) }
+        }
+        for h in inputs.holdings {
+            guard ledger.accounts[h.key.account] == .asset, h.events.allSatisfy({ $0.date <= through }) else {
+                throw FinanceError.invalid
+            }
+        }
+        let portfolio = try Portfolio(holdings: inputs.holdings, through: through, currency: ledger.currency,
+                                      bookNet: statement.netAssets)
+        for key in portfolio.missingPrices { gaps.append("缺少报价 · " + key.account + " · " + key.instrument) }
+        let closing: Int64?
+        if inputs.display == ledger.currency {
+            guard inputs.closingRate == nil else { throw FinanceError.invalid }
+            closing = portfolio.valuedNet
+        } else {
+            if let rate = inputs.closingRate {
+                guard rate.from == ledger.currency, rate.to == inputs.display else { throw FinanceError.invalid }
+                let converted = try rate.convert(portfolio.valuedNet ?? 0, through: through)
+                closing = portfolio.valuedNet == nil ? nil : converted
+                if converted == nil { gaps.append("缺少期末汇率") }
+            } else {
+                gaps.append("缺少期末汇率")
+                closing = nil
+            }
+        }
+        return MonthReport(id: id, bookID: bookID, from: start, until: end, rulesVersion: "1",
+                           timezone: ledger.timezone, currency: ledger.currency, inputs: inputs,
+                           accounts: ledger.accounts, liquid: liquid, evidence: evidence, statement: statement,
+                           portfolio: portfolio, translatedClosing: closing, gaps: gaps.sorted())
+    }
+}

@@ -374,6 +374,15 @@ actor FinanceService {
         return WalletReview(rows: rows, approval: approval, previous: previous)
     }
 
+    func prepareMonthReport(_ inputs: MonthReport.Inputs) throws -> Preview {
+        cancel()
+        try session.authorized(writing: true) {}
+        let journal = try snapshot()
+        let report = try journal.monthReport(inputs)
+        return try prepare(Mutation(requestID: report.id, bookID: journal.bookID,
+                                    currency: journal.ledger.currency, changes: [], report: report))
+    }
+
     func prepareSchedule(_ schedule: PaymentSchedule) throws -> Preview {
         cancel()
         try session.authorized(writing: true) {}

@@ -95,7 +95,7 @@ struct Posting: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct Statement: Sendable, Equatable {
+struct Statement: Codable, Sendable, Equatable {
     let balances: [String: Int64]
     let categories: [String: Int64]
     let income, expense, debt, surplus, knownAssets, cashFlow: Int64
