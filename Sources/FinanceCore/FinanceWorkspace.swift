@@ -106,6 +106,20 @@ final class FinanceViewModel {
         }
     }
 
+    func prepareScenario(_ scenario: CashScenario, parent: String?) async {
+        guard !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await service.prepareScenario(scenario, expectedHead: parent)
+            guard !hidden, !locked else { await service.cancel(); return }
+            message = ""
+            preview = result
+        } catch {
+            if !locked { message = "请核对情景内容、当前版本和保存权限。" }
+        }
+    }
+
     func prepareReport(_ inputs: MonthReport.Inputs) async {
         guard !busy, !locked, !hidden else { return }
         message = ""
@@ -187,6 +201,7 @@ final class FinanceViewModel {
 struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
         case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", originals = "凭证原件", reports = "月报", backup = "备份与恢复"
+        case scenarios = "现金情景"
         var id: String { rawValue }
     }
 
@@ -232,6 +247,7 @@ struct FinanceWorkspace: View {
                             case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j)
+                            case .scenarios: CashScenarioView(model: model, journal: j)
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
                             }
                         }
@@ -372,7 +388,12 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
-            if let report = p.command.report {
+            if let revision = p.command.scenario {
+                Section(revision.parent == nil ? "确认保存新情景" : "确认保存情景新版本") {
+                    CashScenarioDetail(value: revision.scenario, model: model)
+                    Text("仅保存本机测算，实际余额和流水保持不变。")
+                }
+            } else if let report = p.command.report {
                 ReportDetail(report: report, journal: journal)
             } else {
                 Section("确认变动") {
@@ -433,6 +454,8 @@ struct FinanceWorkspace: View {
                 }.frame(minHeight: 48)
             } else if p.command.bankEvidence != nil {
                 Button("确认核对变更") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.scenario != nil {
+                Button("确认保存情景") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.report != nil {
                 Button("确认保存月报") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else {

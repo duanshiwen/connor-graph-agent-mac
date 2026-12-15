@@ -28,6 +28,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var walletImport: WalletReceipt? = nil
     var reconciliation: Reconciliation? = nil
     var adjustment: Reconciliation? = nil
+    var scenario: CashScenarioRevision? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -49,6 +50,7 @@ struct Journal: Codable, Sendable {
     var archived: Set<String> = []
     private(set) var scheduleRequests: [String: String]?
     private(set) var budgetRequests: [String: String]?
+    private(set) var scenarioHeads: [String: String]?
     private(set) var claimHead: String?
     private(set) var claimRevisionID: String?
     private(set) var heads = [String: String]()
@@ -71,12 +73,26 @@ struct Journal: Codable, Sendable {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
-                 mutation.schedule != nil || mutation.budget != nil || mutation.report != nil) else { throw FinanceError.denied }
+                 mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil)
+        else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let revision = mutation.scenario {
+            let value = revision.scenario
+            guard !sync, value.currency == ledger.currency,
+                  mutation == Mutation(requestID: mutation.requestID, bookID: bookID, currency: ledger.currency,
+                                       changes: [], scenario: revision) else { throw FinanceError.denied }
+            guard revision.parent == scenarioHeads?[value.id] else { throw FinanceError.stale }
+            _ = try value.project()
+            if scenarioHeads == nil { scenarioHeads = [:] }
+            scenarioHeads?[value.id] = operationID
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                    reversals: [], sequence: history.count + 1)
+            return operationID
+        }
         if let link = mutation.originalLink {
             guard !sync, mutation.changes.isEmpty, mutation.bankEvidence == nil,
                   mutation.claims == nil, mutation.schedule == nil, mutation.budget == nil,
@@ -193,6 +209,7 @@ extension Journal {
         result.pendingSeal = []
         result.scheduleRequests = nil
         result.budgetRequests = nil
+        result.scenarioHeads = nil
         result.claimHead = nil
         result.claimRevisionID = nil
         let queued = Set(pendingSeal)
@@ -209,6 +226,7 @@ extension Journal {
         }
         guard result.ledger == ledger, result.heads == heads, result.pendingSeal == pendingSeal,
               result.scheduleRequests == scheduleRequests, result.budgetRequests == budgetRequests,
+              result.scenarioHeads == scenarioHeads,
               result.claimHead == claimHead, result.claimRevisionID == claimRevisionID,
               try result.summary() == summary() else { throw FinanceError.corrupt }
         _ = try result.currentClaims()
