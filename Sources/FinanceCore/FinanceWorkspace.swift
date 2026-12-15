@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class FinanceViewModel {
-    private let service: FinanceService
+    fileprivate let service: FinanceService
     private(set) var journal: Journal?
     private(set) var statement: Statement?
     private(set) var preview: FinanceService.Preview?
@@ -154,7 +154,7 @@ final class FinanceViewModel {
 // Internal candidate only. The app must not link an entry until all release gates pass.
 struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
-        case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", reports = "月报"
+        case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", reports = "月报", backup = "备份与恢复"
         var id: String { rawValue }
     }
 
@@ -191,6 +191,7 @@ struct FinanceWorkspace: View {
                             case .new: editor(j)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j)
+                            case .backup: BackupView(service: model.service, hidden: model.hidden)
                             }
                         }
                     }
