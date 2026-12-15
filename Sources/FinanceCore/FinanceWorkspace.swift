@@ -12,6 +12,8 @@ final class FinanceViewModel {
     private(set) var busy = false
     private(set) var locked = false
     private(set) var walletSelection: WalletSelection?
+    private(set) var walletProgress: WalletPreflight.Progress?
+    private(set) var walletPaused: WalletPreflight.Progress?
     private(set) var walletReview: WalletReview?
     private(set) var withdrawalReview: WithdrawalReview?
     private(set) var walletEnabled = false
@@ -46,6 +48,8 @@ final class FinanceViewModel {
         walletReview = nil
         withdrawalReview = nil
         walletEnabled = false
+        walletProgress = nil
+        walletPaused = nil
         journal = nil
         statement = nil
         preview = nil
@@ -271,6 +275,97 @@ final class FinanceViewModel {
             walletSelection = selection
         } catch {
             if !locked { message = "无法读取，请选择不超过 16 MiB 的微信或支付宝账单（UTF-8 CSV 或单表 XLSX），或合成银行模板（UTF-8 CSV）。" }
+        }
+    }
+
+    #if FINANCE_ISOLATED_TESTS
+    func selectSyntheticWallet(_ bytes: Data) async throws {
+        guard walletEnabled, !busy, !locked, !hidden, walletProgress == nil else { throw FinanceError.denied }
+        let selected = try await service.syntheticWallet(bytes)
+        guard !locked, !hidden else { throw FinanceError.locked }
+        walletSelection = selected
+    }
+    #endif
+
+    func findPausedWallet() async {
+        guard walletEnabled, !locked, !hidden, walletProgress == nil else { return }
+        do {
+            let value = try await service.pausedWallet()
+            if !locked, !hidden, walletProgress == nil, !busy { walletPaused = value }
+        } catch {
+            if !locked { message = "无法验证本机预检进度，请检查账本权限与文件完整性。" }
+        }
+    }
+
+    func beginPreflight(_ mapping: WalletMapping) async {
+        guard let selected = walletSelection, walletProgress == nil, !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await service.beginWalletCheck(id: selected.id, mapping: mapping)
+            guard !locked, !hidden, walletSelection?.id == selected.id else {
+                try? await service.pauseWalletCheck(result.id)
+                return
+            }
+            message = ""
+            walletProgress = result
+            walletPaused = nil
+        } catch {
+            if !locked { message = "请核对原文件、来源和账户映射。其他账单格式可使用普通预览。" }
+        }
+    }
+
+    func advancePreflight(_ id: String) async {
+        do {
+            while let page = walletProgress, page.id == id, !page.complete, !locked, !hidden {
+                try Task.checkCancellation()
+                let next = try await service.checkWalletPage(page)
+                guard walletProgress == page, !locked else { return }
+                walletProgress = next
+            }
+        } catch {
+            if walletProgress?.id == id, !locked { await stopPreflight(id, discard: false) }
+        }
+    }
+
+    func stopPreflight(_ id: String, discard: Bool) async {
+        guard !busy, !locked, walletProgress?.id == id || walletPaused?.id == id else { return }
+        busy = true
+        defer { busy = false }
+        walletProgress = nil
+        walletSelection = nil
+        walletPaused = nil
+        do {
+            if discard { try await service.cancelWalletCheck(id) }
+            else { try await service.pauseWalletCheck(id) }
+            await service.cancel()
+            let saved = try await service.pausedWallet()
+            if !locked {
+                walletPaused = saved
+                message = discard ? "已取消预检。" : "预检已暂停，请重新选择相同账单并核对来源和账户。"
+            }
+        } catch {
+            await service.cancel()
+            if !locked { message = "进度可能已变化，请重新打开导入页面核对。" }
+        }
+    }
+
+    func finishPreflight() async {
+        guard let progress = walletProgress, progress.complete, !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await service.finishWalletCheck(progress)
+            guard !locked, !hidden else { await service.cancel(); return }
+            walletProgress = nil
+            walletSelection = nil
+            walletReview = result
+            preview = result.approval
+        } catch {
+            walletProgress = nil
+            walletSelection = nil
+            await service.cancel()
+            if !locked { message = "完整预览未完成，请重新选择账单核对。" }
         }
     }
 

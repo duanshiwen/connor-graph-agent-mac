@@ -8,6 +8,7 @@ struct WalletImportView: View {
     @State private var source = ""
     @State private var expense = ""
     @State private var mappings = [String: String]()
+    @State private var cancelling: String?
 
     var body: some View {
         Form {
@@ -15,7 +16,22 @@ struct WalletImportView: View {
                 Text("账本来源密钥或写入权限不可用，暂时不能导入。")
             } else if model.hidden {
                 Text("请先显示金额再导入。")
+            } else if let value = model.walletProgress {
+                Section("分段预检 · 尚未入账") {
+                    progress(value)
+                    if value.complete {
+                        Button { Task { await model.finishPreflight() } } label: {
+                            Text("按当前账本完整预览").frame(minHeight: 48)
+                        }
+                    }
+                    Button { Task { await model.stopPreflight(value.id, discard: false) } } label: {
+                        Text("暂停并保留进度").frame(minHeight: 48)
+                    }
+                }
             } else {
+                if let paused = model.walletPaused {
+                    Section("已暂停 · 重新选择相同文件和映射后继续") { progress(paused) }
+                }
                 Section("微信、支付宝（CSV 或单表 XLSX）或合成银行模板（CSV）") {
                     Button("选择账单文件") { picking = true }.frame(minHeight: 48)
                     Text("最多 16 MiB。只读取本次选择的文件，确认前不会入账。")
@@ -75,6 +91,16 @@ struct WalletImportView: View {
                             }
                         }
                     }
+                    if selection.wallet == .wechat {
+                        Text("分段预检支持微信 UTF-8 CSV，首行为表头，每笔一行，无引号，使用 LF 换行。")
+                        Button {
+                            let map = WalletMapping(sourceAccount: source, expense: expense,
+                                                    channels: mappings.filter { !$0.value.isEmpty })
+                            Task { await model.beginPreflight(map) }
+                        } label: {
+                            Text(model.walletPaused == nil ? "分段预检" : "继续分段预检").frame(minHeight: 48)
+                        }.disabled(source.isEmpty || expense.isEmpty)
+                    }
                     Button("预览导入") {
                         let map = WalletMapping(sourceAccount: source, expense: expense,
                                                 channels: mappings.filter { !$0.value.isEmpty })
@@ -85,6 +111,21 @@ struct WalletImportView: View {
             }
         }
         .formStyle(.grouped)
+        .task { await model.findPausedWallet() }
+        .task(id: model.walletProgress?.id) {
+            if let id = model.walletProgress?.id { await model.advancePreflight(id) }
+        }
+        .onDisappear {
+            if let id = model.walletProgress?.id {
+                Task { await model.stopPreflight(id, discard: false) }
+            }
+        }
+        .confirmationDialog("取消本次预检并删除进度？已入账流水不受影响。",
+                            isPresented: Binding(get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }),
+                            presenting: cancelling) { id in
+            Button("确认取消预检", role: .destructive) { Task { await model.stopPreflight(id, discard: true) } }
+            Button("返回", role: .cancel) {}
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.commaSeparatedText, UTType(filenameExtension: "xlsx")].compactMap { $0 }) { result in
             guard case let .success(url) = result else { return }
             Task { @MainActor in await model.pickWallet(url) }
@@ -93,6 +134,15 @@ struct WalletImportView: View {
             source = ""
             expense = ""
             mappings = [:]
+        }
+    }
+
+    @ViewBuilder
+    private func progress(_ value: WalletPreflight.Progress) -> some View {
+        ProgressView(value: Double(value.checked), total: Double(value.total))
+        Text("已检查 \(value.checked) / \(value.total) 行")
+        Button(role: .destructive) { cancelling = value.id } label: {
+            Text("取消分段预检").frame(minHeight: 48)
         }
     }
 

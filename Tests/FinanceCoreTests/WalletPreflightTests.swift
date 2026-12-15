@@ -103,6 +103,36 @@ final class WalletPreflightTests: XCTestCase, @unchecked Sendable {
         print("WalletResume initial=\(interrupted) remaining=\(resume.duration(to: checked)) preview=\(checked.duration(to: ready)) confirm=\(ready.duration(to: committed))")
     }
 
+    @MainActor
+    func testNativePreflightPauseCancelAndConfirm() async throws {
+        let v = try vector(), data = v.csv(1...(v.size + 1))
+        let model = FinanceViewModel(service: try open())
+        await model.refresh()
+        try await model.selectSyntheticWallet(data)
+        await model.beginPreflight(mapping)
+        let first = try XCTUnwrap(model.walletProgress)
+        await model.stopPreflight(first.id, discard: false)
+        XCTAssertEqual(model.walletPaused, first)
+        XCTAssertNil(model.walletSelection)
+        await model.stopPreflight(first.id, discard: true)
+        XCTAssertNil(model.walletPaused)
+        try await model.selectSyntheticWallet(data)
+        await model.beginPreflight(mapping)
+        let next = try XCTUnwrap(model.walletProgress)
+        await model.advancePreflight(next.id)
+        XCTAssertEqual(model.walletProgress?.checked, v.size + 1)
+        XCTAssertNil(model.preview)
+        await model.finishPreflight()
+        XCTAssertEqual(model.walletReview?.rows.added.count, v.size + 1)
+        XCTAssertTrue(model.journal?.history.isEmpty == true)
+        XCTAssertNotNil(model.preview)
+        await model.confirm()
+        XCTAssertEqual(model.journal?.history.count, 1)
+        model.lock()
+        XCTAssertNil(model.walletProgress)
+        XCTAssertNil(model.walletPaused)
+    }
+
     func testCancelRevocationPartialPageAndDuplicateAcrossPages() async throws {
         let v = try vector(), data = v.csv(1...(v.size + 1), duplicate: true)
         let service = try open()
