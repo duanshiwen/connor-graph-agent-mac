@@ -35,6 +35,12 @@ struct PostingSearchWorkspace: View {
                                     }
                                 }
                                 if !match.revoked {
+                                    Button("更正这笔流水") {
+                                        do {
+                                            model.form = try Booking.edit(match, in: journal)
+                                            create()
+                                        } catch { model.message = "此流水无法在手工录入页更正。" }
+                                    }.frame(minHeight: 48)
                                     Button("撤销这笔流水", role: .destructive) {
                                         Task { await model.prepare(reversing: match) }
                                     }.frame(minHeight: 48)

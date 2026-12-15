@@ -353,10 +353,20 @@ struct FinanceWorkspace: View {
         @Bindable var vm = model
         let available = j.ledger.accounts.filter { !j.archived.contains($0.key) }
         return Form {
+            if let edit = model.form.correction {
+                Text("更正流水 " + edit.id)
+                if let source = edit.posting.strong_key { Text("保留来源 " + source) }
+                Button("放弃更正，新增流水") { model.form = Booking() }.frame(minHeight: 48)
+            }
             Picker("类型", selection: $vm.form.kind) {
                 ForEach(Booking.Kind.allCases) { Text($0.rawValue).tag($0) }
             }
-            TextField("金额 · " + j.ledger.currency.rawValue, text: $vm.form.amount)
+            .onChange(of: model.form.kind) {
+                model.form.original = ""
+                model.form.counterparty = ""
+                model.form.extra = []
+            }
+            TextField((model.form.kind == .transfer || model.form.kind == .repayment ? "本金" : "首行金额") + " · " + j.ledger.currency.rawValue, text: $vm.form.amount)
             TextField("日期 YYYY-MM-DD", text: $vm.form.date)
             Picker("账户", selection: $vm.form.account) {
                 Text("请选择").tag("")
@@ -370,17 +380,12 @@ struct FinanceWorkspace: View {
                     Text($0).tag($0)
                 }
             }
-            if model.form.kind == .repayment {
-                TextField("其中利息（可选）", text: $vm.form.interest)
-                Picker("利息分类", selection: $vm.form.interestCategory) {
-                    Text("请选择").tag("")
-                    ForEach(available.filter { $0.value == .expense }.keys.sorted(), id: \.self) { Text($0).tag($0) }
-                }
-            }
+            BookingLines(model: model, available: available)
             if model.form.kind == .refund {
                 Picker("原消费", selection: $vm.form.original) {
                     Text("请选择").tag("")
                     ForEach(j.ledger.transactions.filter { t in
+                        t.id != model.form.correction?.id && t.original_tx_id == nil &&
                         t.entries.contains { $0.account == model.form.counterparty && $0.amount > 0 }
                     }) { t in
                         Text(t.business_date + " · " + (t.note ?? t.id)).tag(t.id)
@@ -389,7 +394,7 @@ struct FinanceWorkspace: View {
             }
             TextField("备注", text: $vm.form.note)
             Button("预览影响") { Task { await model.prepare() } }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).frame(minHeight: 48)
         }
         .formStyle(.grouped)
         .onAppear { model.hidden = false }
@@ -448,7 +453,16 @@ struct FinanceWorkspace: View {
                         Text("仅保存核对记录，不修改余额。")
                     }
                     ForEach(p.command.changes, id: \.txID) { change in
-                        if let t = change.replacement { Text(t.business_date + " " + (t.note ?? "")) }
+                        if let t = change.replacement {
+                            if change.parent != nil { Text("更正流水 " + change.txID) }
+                            Text(t.business_date + " " + (t.note ?? ""))
+                            if let source = t.strong_key { Text("来源 " + source) }
+                            if let original = t.original_tx_id { Text("原交易 " + original) }
+                            ForEach(t.entries.indices, id: \.self) { index in
+                                let entry = t.entries[index]
+                                LabeledContent(entry.account + (entry.amount > 0 ? " · 借" : " · 贷"), value: model.money(abs(entry.amount)))
+                            }
+                        }
                         else if let old = journal.ledger.transactions.first(where: { $0.id == change.txID }) {
                             Text("撤销 " + old.business_date + " " + (old.note ?? ""))
                         }
@@ -481,8 +495,10 @@ struct FinanceWorkspace: View {
                 Button("确认保存情景") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.report != nil {
                 Button("确认保存月报") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if let change = p.command.changes.first, change.parent != nil {
+                Button(change.replacement == nil ? "确认撤销流水" : "确认更正流水") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else {
-                Button(p.command.adjustment != nil ? "确认余额调整" : (p.command.reconciliation == nil ? "确认入账" : "确认核对")) { Task { await model.confirm() } }
+                Button(p.command.adjustment != nil ? "确认余额调整" : (p.command.reconciliation == nil ? "确认入账" : "确认核对")) { Task { await model.confirm() } }.frame(minHeight: 48)
             }
             Button("取消", role: .cancel) { Task { await model.cancel() } }
         }

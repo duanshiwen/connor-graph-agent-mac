@@ -15,6 +15,13 @@ struct Booking: Sendable {
     var interest = ""
     var interestCategory = ""
     var original = ""
+    struct Extra: Identifiable, Sendable {
+        let id = financeID()
+        var account = ""
+        var amount = ""
+    }
+    var extra: [Extra] = []
+    var correction: PostingSearch.Match?
 
     func accepts(_ type: AccountKind, primary: Bool) -> Bool {
         if primary {
@@ -28,29 +35,97 @@ struct Booking: Sendable {
         }
     }
 
-    func command(in journal: Journal, replacing id: String? = nil) throws -> Mutation {
+    func command(in journal: Journal) throws -> Mutation {
+        let currency = journal.ledger.currency
+        var lines = try extra.map { try ManualPosting.Line(account: $0.account, minor: String(currency.parse($0.amount))) }
+        var principal = try currency.parse(amount)
+        // Earlier forms supplied total repayment inclusive of interest.
+        if !interest.isEmpty {
+            guard kind == .repayment, extra.isEmpty else { throw FinanceError.invalid }
+            let fee = try currency.parse(interest)
+            guard fee < principal else { throw FinanceError.invalid }
+            principal -= fee
+            lines.append(.init(account: interestCategory, minor: String(fee)))
+        }
+        lines.insert(.init(account: counterparty, minor: String(principal)), at: 0)
+        return try ManualPosting(kind: kind, funding: account, date: date, lines: lines, note: note,
+                                 original: original).command(in: journal, replacing: correction)
+    }
+
+    static func edit(_ match: PostingSearch.Match, in journal: Journal) throws -> Booking {
+        _ = try match.reversal(in: journal)
+        let tx = match.posting
+        let debits = tx.entries.filter { $0.amount > 0 }
+        let credits = tx.entries.filter { $0.amount < 0 }
+        let accounts = journal.ledger.accounts
+        let incoming = tx.original_tx_id != nil || credits.contains { accounts[$0.account] == .income }
+        let funding = incoming ? debits : credits
+        let lines = incoming ? credits : debits
+        guard funding.count == 1, let first = lines.first, lines.count <= 100,
+              !tx.entries.contains(where: { accounts[$0.account] == .equity }) else { throw FinanceError.invalid }
+        let kind: Kind
+        if incoming { kind = tx.original_tx_id == nil ? .income : .refund }
+        else if accounts[first.account] == .asset { kind = .transfer }
+        else if accounts[first.account] == .liability { kind = .repayment }
+        else { kind = .expense }
+        let currency = journal.ledger.currency
+        return Booking(kind: kind, account: funding[0].account, counterparty: first.account,
+                       amount: currency.display(abs(first.amount)), date: tx.business_date, note: tx.note ?? "",
+                       original: tx.original_tx_id ?? "",
+                       extra: lines.dropFirst().map { Extra(account: $0.account, amount: currency.display(abs($0.amount))) },
+                       correction: match)
+    }
+}
+
+struct ManualPosting: Sendable {
+    struct Line: Sendable {
+        let account, minor: String
+    }
+    let kind: Booking.Kind
+    let funding, date: String
+    let lines: [Line]
+    var note = ""
+    var original = ""
+
+    func command(in journal: Journal, replacing match: PostingSearch.Match? = nil) throws -> Mutation {
         let ledger = journal.ledger
-        guard let primary = ledger.accounts[account], let secondary = ledger.accounts[counterparty],
-              account != counterparty, accepts(primary, primary: true), accepts(secondary, primary: false),
-              validDate(date), note.count <= 2048 else { throw FinanceError.invalid }
-        let minor = try ledger.currency.parse(amount)
+        let rules = Booking(kind: kind)
+        guard let primary = ledger.accounts[funding], rules.accepts(primary, primary: true),
+              (1...100).contains(lines.count), validDate(date), note.count <= 2048,
+              (kind == .refund) == !original.isEmpty else { throw FinanceError.invalid }
+        if let match {
+            _ = try match.reversal(in: journal)
+            guard !match.posting.entries.contains(where: { ledger.accounts[$0.account] == .equity })
+            else { throw FinanceError.denied }
+        }
+        let id = match?.id ?? financeID()
         let incoming = kind == .income || kind == .refund
-        var entries = try [Entry(account, incoming ? minor : -minor)]
-        if kind == .repayment && !interest.isEmpty {
-            let fee = try ledger.currency.parse(interest)
-            guard fee < minor, ledger.accounts[interestCategory] == .expense else { throw FinanceError.invalid }
-            entries += try [Entry(counterparty, minor - fee), Entry(interestCategory, fee)]
-        } else {
-            entries.append(try Entry(counterparty, incoming ? -minor : minor))
+        var entries = [Entry]()
+        var total: Int64 = 0
+        for (index, line) in lines.enumerated() {
+            let fee = index > 0 && (kind == .transfer || kind == .repayment)
+            guard line.account != funding, let type = ledger.accounts[line.account],
+                  fee ? type == .expense : rules.accepts(type, primary: false),
+                  let amount = Int64(line.minor), amount > 0, String(amount) == line.minor
+            else { throw FinanceError.invalid }
+            total = try checked(Decimal(total) + Decimal(amount))
+            entries.append(try Entry(line.account, incoming ? -amount : amount))
         }
+        entries.insert(try Entry(funding, incoming ? total : -total), at: incoming ? 0 : entries.count)
         if kind == .refund {
-            guard let expense = ledger.transactions.first(where: { $0.id == original }),
-                  expense.business_date <= date else { throw FinanceError.invalid }
+            guard original != id, let expense = ledger.transactions.first(where: { $0.id == original }),
+                  expense.original_tx_id == nil, expense.business_date <= date else { throw FinanceError.invalid }
         }
-        let tx = Posting(id: id ?? financeID(), business_date: date, entries: entries,
+        guard !ledger.transactions.contains(where: { $0.original_tx_id == id && $0.business_date < date })
+        else { throw FinanceError.invalid }
+        let tx = Posting(id: id, business_date: date, entries: entries,
                          original_tx_id: kind == .refund ? original : nil,
+                         strong_key: match?.posting.strong_key,
                          note: note.isEmpty ? nil : note.precomposedStringWithCanonicalMapping)
-        return Mutation(requestID: financeID(), bookID: journal.bookID, currency: ledger.currency,
-                        changes: [Revision(txID: tx.id, parent: journal.heads[tx.id], replacement: tx)])
+        let mutation = Mutation(requestID: financeID(), bookID: journal.bookID, currency: ledger.currency,
+                                changes: [Revision(txID: id, parent: match?.versions.last?.id, replacement: tx)])
+        var projected = journal
+        _ = try projected.apply(mutation, sync: false)
+        return mutation
     }
 }
