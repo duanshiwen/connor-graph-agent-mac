@@ -28,6 +28,61 @@ final class InboxTests: XCTestCase, @unchecked Sendable {
                                                    highWater: String(high), hasMore: next < high))
     }
 
+    func testResumableProjection() async throws {
+        defer { try? FileManager.default.removeItem(at: url) }
+        let seed = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                           accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+        let parent = financeID()
+        func posting(_ id: String, dependencies: [String]) throws -> Data {
+            let body: [String: Any] = ["currency": "CNY", "business_date": "2024-02-29",
+                                       "entries": [["food", "100"], ["bank", "-100"]]]
+            let tx = financeID()
+            let operation: [String: Any] = ["schema_version": "1", "rules_version": "1", "kind": "posting.create",
+                                            "book_id": seed.bookID, "entity_id": tx, "affected_ids": [tx],
+                                            "op_id": id, "command_id": financeID(), "dependencies": dependencies,
+                                            "parents": [], "body": body]
+            return try JSONSerialization.data(withJSONObject: operation)
+        }
+        func delivery(_ cursor: String, version: String, raw: Data) throws -> FinanceInbox.Delivery {
+            let record = try FinanceRecord.seal(raw, owner: "42", epoch: "1", version: version, key: transport)
+            return .init(cursor: cursor, deviceId: device, recordId: record.recordId, envelope: record.envelope)
+        }
+        let a = try delivery("1", version: "1", raw: posting(financeID(), dependencies: [parent]))
+        let main = try posting(parent, dependencies: [])
+        let b = try delivery("2", version: "2", raw: main)
+        let c = try delivery("3", version: "1", raw: posting(financeID(), dependencies: []))
+        let first = try open()
+        try await first.receivePage(scope: first.session.scope, after: "0", data: page([a,b,c], next: 3, high: 4))
+        try await first.recoverPostings(scope: first.session.scope, seed: seed, keys: ["1": transport])
+        let partial = try await first.inboxSnapshot()
+        XCTAssertEqual(partial.states[1], .missingDependencies)
+        XCTAssertEqual(partial.states[2], .missingKey)
+        XCTAssertEqual(partial.states[3], .applied)
+        XCTAssertEqual(partial.applied, 0)
+        XCTAssertThrowsError(try partial.restoredBook())
+        await first.lock()
+        let next = try open(generation: 2)
+        let d = try delivery("4", version: "1", raw: main)
+        try await next.receivePage(scope: next.session.scope, after: "3", data: page([d], next: 4, high: 4))
+        try await next.recoverPostings(scope: next.session.scope, seed: seed, keys: ["1": transport, "2": transport])
+        let complete = try await open(generation: 3).inboxSnapshot()
+        XCTAssertEqual(complete.applied, 4)
+        let book = try complete.restoredBook()
+        XCTAssertEqual(book.history.count, 3)
+        XCTAssertEqual(try book.summary().expense, 300)
+        XCTAssertTrue(book.pendingSeal.isEmpty)
+        let bad = try delivery("5", version: "3", raw: main)
+        let unknown = try delivery("6", version: "1", raw: Data("{}".utf8))
+        try await next.receivePage(scope: next.session.scope, after: "4", data: page([bad,unknown], next: 6, high: 6))
+        try await next.recoverPostings(scope: next.session.scope, seed: seed,
+                                       keys: ["1": transport, "3": SymmetricKey(size: .bits256)])
+        let gap = try await next.inboxSnapshot()
+        XCTAssertEqual(gap.applied, 4)
+        XCTAssertEqual(gap.states[5], .quarantined)
+        XCTAssertEqual(gap.states[6], .requiresUpgrade)
+        XCTAssertThrowsError(try gap.restoredBook())
+    }
+
     func testDurablePage() async throws {
         defer { try? FileManager.default.removeItem(at: url) }
         let service = try open()

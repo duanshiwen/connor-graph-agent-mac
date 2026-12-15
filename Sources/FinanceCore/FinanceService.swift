@@ -218,6 +218,11 @@ actor FinanceService {
         try inboxTransaction(write: true) { try $0.accept(after: after, data: data) }
     }
 
+    func recoverPostings(scope: FinanceSession.Scope, seed: Journal, keys: [String: SymmetricKey]) throws {
+        guard scope == session.scope else { throw FinanceError.denied }
+        try inboxTransaction(write: true) { try $0.restore(seed, keys: keys) }
+    }
+
     func inboxSnapshot() throws -> FinanceInbox {
         try inboxTransaction(write: false) { $0 }
     }

@@ -47,7 +47,7 @@ struct Journal: Codable, Sendable {
         try ledger.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown)
     }
 
-    mutating func apply(_ mutation: Mutation, sync: Bool) throws -> String {
+    mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID()) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil) else { throw FinanceError.denied }
@@ -59,7 +59,7 @@ struct Journal: Codable, Sendable {
         if let check = mutation.reconciliation {
             guard mutation.changes.isEmpty, !sync, check.matches(self) else { throw FinanceError.stale }
         }
-        let op = financeID()
+        let op = operationID
         var changed = Set<String>(), reversals = [Posting]()
         var candidate = ledger
         if let adjustment = mutation.adjustment {

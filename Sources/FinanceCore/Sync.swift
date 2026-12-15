@@ -66,6 +66,7 @@ struct FinanceInbox: Codable, Sendable {
     private(set) var applied: Int64 = 0
     private(set) var items = [Int64: Item]()
     private(set) var states = [Int64: State]()
+    private var recovery: PostingRecovery?
     private var indices = [String: Int64]()
 
     init(owner: String, epoch: String) {
@@ -151,5 +152,65 @@ extension FinanceInbox {
         let previous = received
         try receive(rows, owner: owner, epoch: epoch)
         if next > previous { highWater = high }
+    }
+}
+
+extension FinanceInbox {
+    mutating func restore(_ seed: Journal, keys: [String: SymmetricKey]) throws {
+        guard seed.history.isEmpty, seed.ledger.transactions.isEmpty, seed.pendingSeal.isEmpty else {
+            throw FinanceError.invalid
+        }
+        var projection = recovery ?? PostingRecovery(journal: seed)
+        guard projection.journal.bookID == seed.bookID else { throw FinanceError.denied }
+        var todo = [(Int64, RecoveryPosting)]()
+        for cursor in items.keys.sorted() {
+            guard states[cursor]?.complete == false, let record = items[cursor]?.record else { continue }
+            guard record.envelope.alg == "A256GCM" else {
+                try mark(cursor, as: .requiresUpgrade)
+                continue
+            }
+            guard let key = keys[record.envelope.keyVersion] else {
+                try mark(cursor, as: .missingKey)
+                continue
+            }
+            do {
+                let bytes = try record.open(owner: owner, epoch: epoch, key: key)
+                todo.append((cursor, try RecoveryPosting(bytes)))
+            } catch FinanceError.unsupported {
+                try mark(cursor, as: .requiresUpgrade)
+            } catch {
+                try mark(cursor, as: .quarantined)
+            }
+        }
+        while !todo.isEmpty {
+            var pending = [(Int64, RecoveryPosting)]()
+            for (cursor, posting) in todo {
+                do {
+                    if try projection.consume(posting) {
+                        try mark(cursor, as: .applied)
+                    } else {
+                        try mark(cursor, as: .missingDependencies)
+                        pending.append((cursor, posting))
+                    }
+                } catch FinanceError.unsupported {
+                    try mark(cursor, as: .requiresUpgrade)
+                } catch {
+                    try mark(cursor, as: .quarantined)
+                }
+            }
+            if pending.count == todo.count { break }
+            todo = pending
+        }
+        recovery = projection
+    }
+
+    // Only a complete isolated projection may be inspected for handoff.
+    // This does not replace an active local book or touch unsent operations.
+    func restoredBook() throws -> Journal {
+        guard received > 0, applied == highWater, received == highWater, let book = recovery?.journal else {
+            throw FinanceError.stale
+        }
+        _ = try book.summary()
+        return book
     }
 }
