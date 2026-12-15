@@ -22,6 +22,7 @@ struct Booking: Sendable {
     }
     var extra: [Extra] = []
     var correction: PostingSearch.Match?
+    var merchant = ""
 
     func accepts(_ type: AccountKind, primary: Bool) -> Bool {
         if primary {

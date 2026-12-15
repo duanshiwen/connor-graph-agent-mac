@@ -1,0 +1,9 @@
+{
+  "grain":"week",
+  "rules":[
+    {"id":"80000000-0000-4000-8000-000000000001","merchant":"合成商户","funding":"bank","category":"food","priority":7,"enabled":true},
+    {"id":"80000000-0000-4000-8000-000000000002","merchant":"合成商户","funding":"*","category":"shopping","priority":4,"enabled":true},
+    {"id":"80000000-0000-4000-8000-000000000003","merchant":"合成商户","funding":"*","category":"food","priority":1,"enabled":false}
+  ],
+  "examples":[["合成商户","bank","shopping"],["合成商户 ","bank",null],["合成商户","card","shopping"],["其他","bank",null]]
+}

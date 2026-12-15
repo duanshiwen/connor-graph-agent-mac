@@ -5,9 +5,15 @@ struct TrendWorkspace: View {
     let journal: Journal
     @State private var from = ""
     @State private var until = ""
-    @State private var weekly = true
+    @State private var weekly: Bool
     @State private var report: TrendSnapshot?
     @State private var failed = false
+
+    init(model: FinanceViewModel, journal: Journal) {
+        self.model = model
+        self.journal = journal
+        _weekly = State(initialValue: journal.preferences.grain == .week)
+    }
 
     var body: some View {
         List {

@@ -92,6 +92,20 @@ final class FinanceViewModel {
         }
     }
 
+    func preparePreferences(_ value: BookPreferences, parent: String?, book: String) async {
+        guard !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            let draft = try await service.preparePreferences(value, parent: parent, book: book)
+            guard !locked, !hidden else { await service.cancel(); return }
+            preview = draft
+        } catch {
+            if !locked { message = "请核对商户、账户、分类、优先级及设置版本。" }
+        }
+    }
+
     func reviewWithdrawal(_ batch: String, revision: Int) async {
         guard !busy, !locked, !hidden, walletEnabled, walletSelection == nil else { return }
         busy = true
@@ -251,6 +265,7 @@ struct FinanceWorkspace: View {
         case watch = "自选与投资笔记"
         case budgets = "月度预算"
         case trends = "收支趋势"
+        case preferences = "账本规则与偏好"
         var id: String { rawValue }
     }
 
@@ -300,6 +315,7 @@ struct FinanceWorkspace: View {
                             case .watch: WatchWorkspace(model: model, journal: j)
                             case .budgets: BudgetWorkspace(model: model, journal: j)
                             case .trends: TrendWorkspace(model: model, journal: j)
+                            case .preferences: PreferenceWorkspace(model: model, journal: j)
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
                             }
                         }
@@ -393,6 +409,14 @@ struct FinanceWorkspace: View {
                     Text($0).tag($0)
                 }
             }
+            if model.form.kind == .expense, model.form.correction == nil {
+                TextField("商户（仅用于本账本分类建议）", text: $vm.form.merchant)
+                if let suggestion = j.preferences.suggestion(for: model.form, in: j) {
+                    Button("采用建议分类 · " + suggestion) {
+                        model.form.counterparty = suggestion
+                    }.frame(minHeight: 48)
+                }
+            }
             Picker("分类或对方账户", selection: $vm.form.counterparty) {
                 Text("请选择").tag("")
                 ForEach(available.filter { model.form.accepts($0.value, primary: false) }.keys.sorted(), id: \.self) {
@@ -421,7 +445,12 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
-            if let withdrawal = p.command.withdrawal {
+            if let preferences = p.command.preferences {
+                Section("核对本账本的全部设置") {
+                    Text("确认后保存为新版本，未列出的旧规则将停用。不会更改历史流水。")
+                    PreferenceDetails(value: preferences.snapshot)
+                }
+            } else if let withdrawal = p.command.withdrawal {
                 Section("撤回本机导入批次") {
                     Text(withdrawal.batch)
                     Text("仅处理下列项目。已撤销的项目跳过，旧操作记录保留。")
@@ -519,7 +548,9 @@ struct FinanceWorkspace: View {
                     LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
                 }
             }
-            if p.command.withdrawal != nil {
+            if p.command.preferences != nil {
+                Button("确认保存本账本设置") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.withdrawal != nil {
                 Button("确认撤回以上项目", role: .destructive) { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if let link = p.command.originalLink {
                 Button(link.attaching ? "确认关联" : "确认解除关联") {

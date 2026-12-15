@@ -31,6 +31,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var scenario: CashScenarioRevision? = nil
     var observation: WatchRevision? = nil
     var withdrawal: ImportWithdrawal? = nil
+    var preferences: PreferenceRevision? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -77,13 +78,22 @@ struct Journal: Codable, Sendable {
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil ||
-                 mutation.observation != nil)
+                 mutation.observation != nil || mutation.preferences != nil)
         else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let revision = mutation.preferences {
+            guard !sync, mutation == Mutation(requestID: mutation.requestID, bookID: bookID, currency: ledger.currency,
+                                             changes: [], preferences: revision) else { throw FinanceError.denied }
+            guard revision.parent == preferenceHistory.first?.id else { throw FinanceError.stale }
+            try revision.snapshot.validate(in: self)
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                    reversals: [], sequence: history.count + 1)
+            return operationID
+        }
         if let batch = mutation.withdrawal {
             guard !sync, batch.revision == history.count,
                   try withdrawal(batch.batch, request: mutation.requestID).command == mutation
