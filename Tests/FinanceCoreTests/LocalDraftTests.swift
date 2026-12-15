@@ -76,6 +76,50 @@ final class LocalDraftTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(discarded)
     }
 
+    @MainActor
+    func testContinueCancelRepreviewConfirmDiscard() async throws {
+        let v = try fixture(), service = try open()
+        let model = FinanceViewModel(service: service)
+        await model.refresh()
+        model.form = try v.partial.booking()
+        XCTAssertEqual(model.form.amount, "38.")
+        model.form.note = "not part of the draft"
+        model.form.merchant = "not saved"
+        await model.saveDraft()
+        model.form = Booking()
+        await model.loadDraft()
+        XCTAssertEqual(model.draftText, v.partial)
+        model.draftText = v.updated
+        model.draftText = nil
+        await model.loadDraft()
+        XCTAssertEqual(model.draftText, v.partial)
+        model.draftText = v.updated
+        await model.saveDraft()
+        model.fillDraft()
+        XCTAssertEqual(model.form.merchant, "")
+        XCTAssertEqual(model.form.note, "")
+        XCTAssertNil(model.preview)
+        XCTAssertEqual(model.journal?.history.count, 0)
+        await model.prepare()
+        XCTAssertEqual(model.preview?.after.expense, 3800)
+        await model.confirm()
+        XCTAssertEqual(model.journal?.history.count, 1)
+        XCTAssertEqual(model.statement?.expense, 3800)
+        await model.loadDraft()
+        XCTAssertEqual(model.draftText, v.updated)
+        let version = try XCTUnwrap(model.localDraftVersion)
+        await model.discardDraft(version)
+        XCTAssertNil(model.localDraftVersion)
+        XCTAssertEqual(model.journal?.history.count, 1)
+        var split = v.updated
+        split.lines = "food 38.00, shopping 20.00"
+        XCTAssertEqual(try LocalDraft.capture(split.booking()), split)
+        split.lines = ""
+        XCTAssertEqual(try split.booking().amount, "")
+        model.lock()
+        XCTAssertNil(model.draftText)
+    }
+
     func testTamperWrongKeyAndBounds() async throws {
         let v = try fixture(), service = try open(), book = journal.bookID
         let saved = try await service.localDraft(.save(v.partial, expected: nil), book: book)

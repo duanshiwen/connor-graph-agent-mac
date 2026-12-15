@@ -16,6 +16,8 @@ final class FinanceViewModel {
     private(set) var withdrawalReview: WithdrawalReview?
     private(set) var walletEnabled = false
     var form = Booking()
+    var draftText: LocalDraft?
+    private(set) var localDraftVersion: String?
     var message = ""
     var hidden = false
     var search = ""
@@ -48,9 +50,58 @@ final class FinanceViewModel {
         statement = nil
         preview = nil
         form = Booking()
+        localDraftVersion = nil
+        draftText = nil
         search = ""
         message = ""
         Task { await service.lock() }
+    }
+
+    func loadDraft() async { await actOnDraft(.load) }
+
+    func saveDraft() async {
+        guard !busy, !locked, !hidden, form.correction == nil else { return }
+        do {
+            let value = try draftText ?? LocalDraft.capture(form)
+            await actOnDraft(.save(value, expected: localDraftVersion))
+        } catch { message = "请检查拆分行，再保存本机草稿。" }
+    }
+
+    func discardDraft(_ version: String) async {
+        guard version == localDraftVersion else { return }
+        await actOnDraft(.discard(expected: version))
+    }
+
+    private func actOnDraft(_ action: LocalDraft.Action) async {
+        guard let journal, !busy, !locked, !hidden, preview == nil, form.correction == nil else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await service.localDraft(action, book: journal.bookID)
+            guard !locked, !hidden else { return }
+            localDraftVersion = result?.version
+            switch action {
+            case .load:
+                draftText = result?.form
+                message = result == nil ? "没有本机草稿。" : "回填会替换当前新增表单。请先核对是否已入账。"
+            case .save:
+                message = "已保存本机草稿，尚未入账。"
+            case .discard:
+                draftText = nil
+                message = "已放弃本机草稿。"
+            }
+        } catch {
+            if !locked { message = "草稿可能已变化或无法解锁，请重新读取后核对。" }
+        }
+    }
+
+    func fillDraft() {
+        guard !busy, !locked, !hidden, preview == nil, form.correction == nil, let draftText else { return }
+        do {
+            form = try draftText.booking()
+            self.draftText = nil
+            message = "请核对资金账户与拆分行，再重新预览。"
+        } catch { message = "请核对类型与拆分行，使用半角逗号分隔各行。" }
     }
 
     func prepare(reversing match: PostingSearch.Match? = nil, check: Reconciliation? = nil, adjusting: Bool = false) async {
@@ -256,7 +307,9 @@ final class FinanceViewModel {
             await refresh()
             if !locked {
                 form = Booking()
+                draftText = nil
                 message = preview.command.walletImport == nil ? "已保存在本机。" : "已导入本机，回执 " + receipt
+                if localDraftVersion != nil { message += " 本机草稿仍保留，请核对流水，避免重复入账。" }
             }
         } catch {
             if !locked { message = "未确认入账，请重新预览。" }
@@ -420,52 +473,57 @@ struct FinanceWorkspace: View {
                 Text("更正流水 " + edit.id)
                 if let source = edit.posting.strong_key { Text("保留来源 " + source) }
                 Button("放弃更正，新增流水") { model.form = Booking() }.frame(minHeight: 48)
+            } else {
+                LocalDraftPanel(model: model)
             }
-            Picker("类型", selection: $vm.form.kind) {
-                ForEach(Booking.Kind.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .onChange(of: model.form.kind) {
-                model.form.original = ""
-                model.form.counterparty = ""
-                model.form.extra = []
-            }
-            TextField((model.form.kind == .transfer || model.form.kind == .repayment ? "本金" : "首行金额") + " · " + j.ledger.currency.rawValue, text: $vm.form.amount)
-            TextField("日期 YYYY-MM-DD", text: $vm.form.date)
-            Picker("账户", selection: $vm.form.account) {
-                Text("请选择").tag("")
-                ForEach(available.filter { model.form.accepts($0.value, primary: true) }.keys.sorted(), id: \.self) {
-                    Text(j.accountLabel($0)).tag($0)
+            if model.draftText == nil || model.form.correction != nil {
+                Picker("类型", selection: Binding(get: { model.form.kind }, set: { kind in
+                    guard kind != model.form.kind else { return }
+                    model.form.kind = kind
+                    model.form.original = ""
+                    model.form.counterparty = ""
+                    model.form.extra = []
+                })) {
+                    ForEach(Booking.Kind.allCases) { Text($0.rawValue).tag($0) }
                 }
-            }
-            if model.form.kind == .expense, model.form.correction == nil {
-                TextField("商户（仅用于本账本分类建议）", text: $vm.form.merchant)
-                if let suggestion = j.preferences.suggestion(for: model.form, in: j) {
-                    Button("采用建议分类 · " + suggestion) {
-                        model.form.counterparty = suggestion
-                    }.frame(minHeight: 48)
-                }
-            }
-            Picker("分类或对方账户", selection: $vm.form.counterparty) {
-                Text("请选择").tag("")
-                ForEach(available.filter { model.form.accepts($0.value, primary: false) }.keys.sorted(), id: \.self) {
-                    Text(j.accountLabel($0)).tag($0)
-                }
-            }
-            BookingLines(model: model, available: available)
-            if model.form.kind == .refund {
-                Picker("原消费", selection: $vm.form.original) {
+                TextField((model.form.kind == .transfer || model.form.kind == .repayment ? "本金" : "首行金额") + " · " + j.ledger.currency.rawValue, text: $vm.form.amount)
+                TextField("日期 YYYY-MM-DD", text: $vm.form.date)
+                Picker("账户", selection: $vm.form.account) {
                     Text("请选择").tag("")
-                    ForEach(j.ledger.transactions.filter { t in
-                        t.id != model.form.correction?.id && t.original_tx_id == nil &&
-                        t.entries.contains { $0.account == model.form.counterparty && $0.amount > 0 }
-                    }) { t in
-                        Text(t.business_date + " · " + (t.note ?? t.id)).tag(t.id)
+                    ForEach(available.filter { model.form.accepts($0.value, primary: true) }.keys.sorted(), id: \.self) {
+                        Text(j.accountLabel($0)).tag($0)
                     }
                 }
+                if model.form.kind == .expense, model.form.correction == nil {
+                    TextField("商户（仅用于本账本分类建议）", text: $vm.form.merchant)
+                    if let suggestion = j.preferences.suggestion(for: model.form, in: j) {
+                        Button("采用建议分类 · " + suggestion) {
+                            model.form.counterparty = suggestion
+                        }.frame(minHeight: 48)
+                    }
+                }
+                Picker("分类或对方账户", selection: $vm.form.counterparty) {
+                    Text("请选择").tag("")
+                    ForEach(available.filter { model.form.accepts($0.value, primary: false) }.keys.sorted(), id: \.self) {
+                        Text(j.accountLabel($0)).tag($0)
+                    }
+                }
+                BookingLines(model: model, available: available)
+                if model.form.kind == .refund {
+                    Picker("原消费", selection: $vm.form.original) {
+                        Text("请选择").tag("")
+                        ForEach(j.ledger.transactions.filter { t in
+                            t.id != model.form.correction?.id && t.original_tx_id == nil &&
+                            t.entries.contains { $0.account == model.form.counterparty && $0.amount > 0 }
+                        }) { t in
+                            Text(t.business_date + " · " + (t.note ?? t.id)).tag(t.id)
+                        }
+                    }
+                }
+                TextField("备注", text: $vm.form.note)
+                Button("预览影响") { Task { await model.prepare() } }
+                    .buttonStyle(.borderedProminent).frame(minHeight: 48)
             }
-            TextField("备注", text: $vm.form.note)
-            Button("预览影响") { Task { await model.prepare() } }
-                .buttonStyle(.borderedProminent).frame(minHeight: 48)
         }
         .formStyle(.grouped)
         .onAppear { model.hidden = false }
