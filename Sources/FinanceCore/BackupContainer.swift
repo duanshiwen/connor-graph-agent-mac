@@ -11,14 +11,16 @@ enum BackupContainer {
     }
 
     private static func key(_ material: String) throws -> SymmetricKey {
-        guard material.utf8.count == 44, let bytes = Data(base64Encoded: material), bytes.count == 32,
+        guard material.utf8.count == 44, var bytes = Data(base64Encoded: material), bytes.count == 32,
               bytes.base64EncodedString() == material else { throw FinanceError.invalid }
+        defer { bytes.resetBytes(in: bytes.indices) }
         return SymmetricKey(data: bytes)
     }
 
     static func seal(_ payload: Data, material: String) throws -> Data {
         guard (1...limit).contains(payload.count) else { throw FinanceError.invalid }
-        let body = Data(SHA256.hash(data: payload)) + payload
+        var body = Data(SHA256.hash(data: payload)) + payload
+        defer { body.resetBytes(in: body.indices) }
         let box = try AES.GCM.seal(body, using: key(material), authenticating: magic)
         guard let combined = box.combined else { throw FinanceError.corrupt }
         return magic + combined
@@ -29,7 +31,8 @@ enum BackupContainer {
             throw FinanceError.invalid
         }
         let box = try AES.GCM.SealedBox(combined: archive.dropFirst(magic.count))
-        let body = try AES.GCM.open(box, using: key(material), authenticating: magic)
+        var body = try AES.GCM.open(box, using: key(material), authenticating: magic)
+        defer { body.resetBytes(in: body.indices) }
         let payload = Data(body.dropFirst(32))
         guard body.prefix(32).elementsEqual(SHA256.hash(data: payload)) else { throw FinanceError.corrupt }
         return payload

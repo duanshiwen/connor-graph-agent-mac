@@ -95,25 +95,35 @@ struct ChunkArchive {
         return summary
     }
 
-    func verify(_ input: FileHandle, material: String) throws -> Summary {
-        func length() throws -> Int {
-            try read(input, 4).reduce(0) { ($0 << 8) | Int($1) }
+    func verify(_ input: FileHandle, material: String, expectedCiphertext: String? = nil) throws -> Summary {
+        var ciphertext = SHA256()
+        func take(_ count: Int) throws -> Data {
+            let bytes = try read(input, count)
+            if expectedCiphertext != nil { ciphertext.update(data: bytes) }
+            return bytes
         }
-        guard try input.offset() == 0, try read(input, 8) == Self.magic else { throw FinanceError.invalid }
+        func length() throws -> Int {
+            try take(4).reduce(0) { ($0 << 8) | Int($1) }
+        }
+        guard try input.offset() == 0, try take(8) == Self.magic else { throw FinanceError.invalid }
         var index = Inventory()
         while true {
             let size = try length()
             if size == 0 { break }
             guard (69...(Self.block + 68)).contains(size) else { throw FinanceError.invalid }
-            let frame = try read(input, size)
+            let frame = try take(size)
             try index.append(BackupContainer.open(frame, material: material), frame: frame)
         }
         let (summary, expected) = try index.finish(prefix)
         guard try length() == expected.count + 68 else { throw FinanceError.corrupt }
-        let manifest = try read(input, expected.count + 68)
+        let manifest = try take(expected.count + 68)
         try index.reserveNonce(manifest)
         guard try BackupContainer.open(manifest, material: material) == expected,
               try read(input, 1, exact: false).isEmpty else { throw FinanceError.corrupt }
+        if let expectedCiphertext {
+            let actual = ciphertext.finalize().map { String(format: "%02x", $0) }.joined()
+            guard actual == expectedCiphertext else { throw FinanceError.corrupt }
+        }
         return summary
     }
 }
