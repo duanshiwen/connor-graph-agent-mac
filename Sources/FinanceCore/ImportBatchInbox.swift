@@ -56,7 +56,8 @@ struct ImportBatchInbox: Codable {
             return status
         }
         guard inbox.states[cursor]?.complete == false else { throw FinanceError.stale }
-        let result = try projection.consume(event)
+        guard let record = inbox.items[cursor]?.record else { throw FinanceError.corrupt }
+        let result = try projection.consume(event, recordID: record.recordId)
         accepted[cursor] = batch
         switch event.payload {
         case .part: try inbox.mark(cursor, as: .stagedBlock)

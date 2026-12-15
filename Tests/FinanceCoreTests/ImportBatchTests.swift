@@ -179,5 +179,30 @@ final class ImportBatchTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try event(malformed))
         XCTAssertThrowsError(try ImportBatchEvent(Data(repeating: 32, count: (1 << 20) + 1)))
     }
+
+    func testManifestIDsBindActualOutOfOrderEnvelopes() throws {
+        let v = try Vector(), ids = [financeID(), financeID()]
+        var commit = v.manifest
+        commit["record_ids"] = ids
+        let manifest = try event(commit)
+        for invalid in [[ids[0]], [ids[1], ids[1]], [ids[1], "invalid"]] {
+            var copy = commit
+            copy["record_ids"] = invalid
+            XCTAssertThrowsError(try event(copy))
+        }
+        var missing = v.manifest
+        missing["batch_id"] = financeID()
+        XCTAssertThrowsError(try event(missing))
+        var projection = try ImportBatchProjection(seed: v.seed)
+        XCTAssertEqual(try projection.consume(manifest), .missing([0, 1]))
+        XCTAssertThrowsError(try projection.consume(event(v.b), recordID: ids[0]))
+        XCTAssertEqual(try projection.consume(event(v.b), recordID: ids[1]), .missing([0]))
+        XCTAssertThrowsError(try projection.consume(event(v.a)))
+        XCTAssertEqual(try projection.consume(event(v.a), recordID: ids[0]), .committed)
+        var before = try ImportBatchProjection(seed: v.seed)
+        XCTAssertEqual(try before.consume(event(v.a), recordID: ids[1]), .waiting)
+        XCTAssertThrowsError(try before.consume(manifest))
+        XCTAssertTrue(before.journal.history.isEmpty)
+    }
 }
 #endif

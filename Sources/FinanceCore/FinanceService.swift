@@ -329,6 +329,10 @@ actor FinanceService {
     }
 
     func lock() {
+        #if FINANCE_ISOLATED_TESTS
+        sendApproval = nil
+        approvedBatch = nil
+        #endif
         revokeBookingDraft()
         pendingCSV?.invalidate()
         pendingCSV = nil
@@ -486,6 +490,44 @@ actor FinanceService {
     }
 
     private var approvedBatch: (preview: String, stamp: FileStamp, operation: String)?
+    private var enablingSend: ImportSendAccess?
+    private var sendApproval: (preview: String, access: ImportSendAccess)?
+
+    func reviewWalletForSending(id: String, mapping: WalletMapping, access: ImportSendAccess) throws -> WalletReview {
+        let local = try snapshot()
+        guard lockFD == -1, local.pendingSeal.isEmpty else { throw FinanceError.denied }
+        try access.check(session, book: local.bookID)
+        let review = try reviewWallet(id: id, mapping: mapping)
+        guard let approval = review.approval else { return review }
+        cancel()
+        var command = approval.command
+        let scope = session.scope
+        command.walletImport?.sendBinding = .init(owner: scope.owner, epoch: scope.epoch, device: scope.device,
+                                                   book: local.bookID, batch: financeID(), minimumVersion: access.version)
+        enablingSend = access
+        defer { enablingSend = nil }
+        return try WalletReview(rows: review.rows, approval: prepare(command), previous: review.previous)
+    }
+
+    private func sendSource(_ operation: String, access: ImportSendAccess)
+        throws -> (ImportBatchOutbox.Store, ImportBatchOutbox) {
+        let local = try snapshot()
+        try access.check(session, book: local.bookID)
+        guard lockFD == -1, canImportWallet(), let key, local.pendingSeal.isEmpty,
+              case .present = fileStamp,
+              let op = local.importBatches.first(where: { $0.id == operation }),
+              let binding = op.command.walletImport?.sendBinding else { throw FinanceError.denied }
+        let store = try ImportBatchOutbox.Store(local: file, master: key, binding: binding, operation: operation)
+        guard let saved = try store.read() else { throw FinanceError.stale }
+        let queue = try ImportBatchOutbox.prepare(op, scope: session.scope, journal: local, access: access, existing: saved)
+        try checkCurrentFile()
+        try session.authorized(writing: true) { try access.check(session, book: local.bookID) }
+        return (store, queue)
+    }
+
+    func stagedUpload(_ operation: String, access: ImportSendAccess) throws -> ImportBatchOutbox {
+        try sendSource(operation, access: access).1
+    }
     private var inboxStamp: FileStamp { FileStamp.read(file.appendingPathExtension("inbox")) }
 
     struct ImportReview: Sendable {
@@ -801,6 +843,10 @@ actor FinanceService {
     }
 
     func cancel() {
+        #if FINANCE_ISOLATED_TESTS
+        sendApproval = nil
+        approvedBatch = nil
+        #endif
         revokeBookingDraft()
         pendingCSV?.invalidate()
         pendingCSV = nil
@@ -1450,6 +1496,13 @@ actor FinanceService {
         var operation = financeID()
         #if FINANCE_ISOLATED_TESTS
         approvedBatch = nil
+        sendApproval = nil
+        if mutation.walletImport?.sendBinding != nil {
+            guard let enablingSend, mutation.walletImport?.importBatch == nil else { throw FinanceError.denied }
+            try enablingSend.check(session, book: projected.bookID)
+            _ = try ImportBatchOutbox.payloads(mutation, operation: operation, scope: session.scope, journal: projected)
+            sendApproval = (id, enablingSend)
+        }
         if let batch = mutation.walletImport?.importBatch {
             let stamp = inboxStamp
             let (expected, sourceOperation) = try batchCandidate(batch, scope: session.scope)
@@ -1526,6 +1579,19 @@ actor FinanceService {
         let result = try projection.finalize(draft.command, at: Date(), key: key,
                                              digest: projectionAAD(draft.digest, revision: current.history.count),
                                              binding: binding)
+        #if FINANCE_ISOLATED_TESTS
+        var outgoing: (ImportBatchOutbox.Store, ImportBatchOutbox, ImportSendAccess)?
+        if let binding = draft.command.walletImport?.sendBinding {
+            guard let sendApproval, sendApproval.preview == draft.id, lockFD == -1,
+                  let op = result.journal.history[draft.command.requestID] else { throw FinanceError.denied }
+            let access = sendApproval.access
+            try access.check(session, book: current.bookID)
+            let store = try ImportBatchOutbox.Store(local: file, master: key, binding: binding, operation: result.id)
+            let queue = try ImportBatchOutbox.prepare(op, scope: session.scope, journal: result.journal,
+                                                       access: access, existing: nil)
+            outgoing = (store, queue, access)
+        }
+        #endif
         try Self.publication.withLock {
             try session.authorized(writing: true) {
                 try checkCurrentFile()
@@ -1535,12 +1601,33 @@ actor FinanceService {
                     try Task.checkCancellation()
                     guard approvedBatch?.stamp == inboxStamp, approvedBatch?.operation == result.id else { throw FinanceError.stale }
                 }
+                if let (store, queue, access) = outgoing {
+                    try access.whileEnabled {
+                        try Task.checkCancellation()
+                        guard now() < draft.expires, try store.read() == nil else { throw FinanceError.stale }
+                        try store.write(queue)
+                        do {
+                            try Task.checkCancellation()
+                            guard now() < draft.expires else { throw FinanceError.stale }
+                            try result.bytes.write(to: file, options: .atomic)
+                        } catch {
+                            try? FileManager.default.removeItem(at: store.file)
+                            throw error
+                        }
+                        fileStamp = .read(file)
+                    }
+                    return
+                }
                 #endif
                 try result.bytes.write(to: file, options: .atomic)
                 fileStamp = .read(file)
             }
         }
         state = result.journal
+        #if FINANCE_ISOLATED_TESTS
+        sendApproval = nil
+        approvedBatch = nil
+        #endif
         revokeBookingDraft()
         pendingCSV?.invalidate()
         pendingCSV = nil

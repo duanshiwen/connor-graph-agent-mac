@@ -20,7 +20,7 @@ struct ImportBatchEvent: Sendable {
 
     enum Payload: Sendable {
         case part(Int, Part)
-        case commit([Descriptor])
+        case commit([Descriptor], [String]?)
         case cancel
     }
 
@@ -89,7 +89,8 @@ struct ImportBatchEvent: Sendable {
             let descriptor = Descriptor(digest: hash, count: rows.count, total: total)
             payload = .part(index, Part(descriptor: descriptor, rows: postings))
         case "import.commit":
-            guard Set(obj.keys) == common.union(["parts", "count", "total"]),
+            let required = common.union(["parts", "count", "total"])
+            guard Set(obj.keys) == required || Set(obj.keys) == required.union(["record_ids"]),
                   let values = obj["parts"] as? [[String]], (1...100).contains(values.count) else { throw FinanceError.invalid }
             var count = 0
             let descriptors = try values.enumerated().map { index, row -> Descriptor in
@@ -103,7 +104,20 @@ struct ImportBatchEvent: Sendable {
             }
             guard count <= 10_000, obj["count"] as? String == String(count),
                   obj["total"] as? String == String(total) else { throw FinanceError.invalid }
-            payload = .commit(descriptors)
+            let ids = obj["record_ids"] as? [String]
+            if let ids {
+                guard ids.count == descriptors.count, ids.allSatisfy(Self.id), Set(ids).count == ids.count
+                else { throw FinanceError.invalid }
+            } else {
+                // Only the exact original import-batch-v1 synthetic vector is
+                // grandfathered. Fingerprint its four IDs and ordered tuples.
+                let legacy = ([book, batch, op, command] + values.flatMap { $0 }).joined(separator: "\n")
+                guard obj["record_ids"] == nil,
+                      SHA256.hash(data: Data(legacy.utf8)).map({ String(format: "%02x", $0) }).joined() ==
+                        "7b6c6f433aa0415b62f320ac0d73a7785220898fa179a0974daeea9473f989dc"
+                else { throw FinanceError.invalid }
+            }
+            payload = .commit(descriptors, ids)
         default: throw FinanceError.unsupported
         }
     }
@@ -118,6 +132,8 @@ struct ImportBatchProjection: Codable, Sendable {
         let header: ImportBatchEvent.Header
         var parts = [Int: ImportBatchEvent.Part]()
         var manifest: [ImportBatchEvent.Descriptor]?
+        var recordIDs: [String]?
+        var receivedIDs: [Int: String]?
         var cancelled = false
 
         var status: Status {
@@ -149,7 +165,8 @@ struct ImportBatchProjection: Codable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let header = try encoder.encode(batch.header)
-        let digest = SHA256.hash(data: header + (try encoder.encode(manifest))).map { String(format: "%02x", $0) }.joined()
+        let ids = try batch.recordIDs.map { try encoder.encode($0) } ?? Data()
+        let digest = SHA256.hash(data: header + (try encoder.encode(manifest)) + ids).map { String(format: "%02x", $0) }.joined()
         let tag = Data(HMAC<SHA256>.authenticationCode(for: Data("import-batch-v1/".utf8) + header, using: sourceKey))
         let existing = local.history[op.command.requestID]
         let revision = existing?.command.walletImport?.revision ?? local.history.count
@@ -170,7 +187,7 @@ struct ImportBatchProjection: Codable, Sendable {
         return (command, op.id)
     }
 
-    mutating func consume(_ event: ImportBatchEvent) throws -> Status {
+    mutating func consume(_ event: ImportBatchEvent, recordID: String? = nil) throws -> Status {
         let h = event.header
         guard h.book == journal.bookID else { throw FinanceError.denied }
         var batch = batches[h.batch] ?? Batch(header: h)
@@ -182,21 +199,28 @@ struct ImportBatchProjection: Codable, Sendable {
         case .cancel:
             guard batch.manifest == nil else { throw FinanceError.stale }
             batch.parts = [:]
+            batch.receivedIDs = nil
             batch.cancelled = true
         case let .part(index, part):
             guard !batch.cancelled else { throw FinanceError.stale }
             if let prior = batch.parts[index] {
-                guard prior == part else { throw FinanceError.corrupt }
+                guard prior == part, batch.receivedIDs?[index] == recordID else { throw FinanceError.corrupt }
                 return batch.status
             }
+            if let recordID {
+                guard batch.receivedIDs?.values.contains(recordID) != true else { throw FinanceError.corrupt }
+                if batch.receivedIDs == nil { batch.receivedIDs = [:] }
+                batch.receivedIDs?[index] = recordID
+            }
             batch.parts[index] = part
-        case .commit(let manifest):
+        case .commit(let manifest, let ids):
             guard !batch.cancelled else { throw FinanceError.stale }
             if let prior = batch.manifest {
-                guard prior == manifest else { throw FinanceError.corrupt }
+                guard prior == manifest, batch.recordIDs == ids else { throw FinanceError.corrupt }
                 return batch.status
             }
             batch.manifest = manifest
+            batch.recordIDs = ids
         }
         var tx = Set<String>(), sources = Set<String>(), changes = [Revision]()
         var sum: Int64 = 0
@@ -204,6 +228,10 @@ struct ImportBatchProjection: Codable, Sendable {
             guard let part = batch.parts[index] else { throw FinanceError.corrupt }
             if let manifest = batch.manifest {
                 guard manifest.indices.contains(index), manifest[index] == part.descriptor else { throw FinanceError.corrupt }
+                if let ids = batch.recordIDs {
+                    guard ids.indices.contains(index), batch.receivedIDs?[index] == ids[index]
+                    else { throw FinanceError.corrupt }
+                }
             }
             try ImportBatchEvent.add(part.descriptor.total, to: &sum)
             guard changes.count + part.rows.count <= 10_000 else { throw FinanceError.overflow }

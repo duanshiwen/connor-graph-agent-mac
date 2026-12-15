@@ -181,6 +181,7 @@ struct WalletReceipt: Codable, Sendable, Equatable {
     let added: [Int]
     #if FINANCE_ISOLATED_TESTS
     var importBatch: String? = nil
+    var sendBinding: ImportBatchOutbox.Binding? = nil
     #endif
 
     var supportsWithdrawal: Bool {
