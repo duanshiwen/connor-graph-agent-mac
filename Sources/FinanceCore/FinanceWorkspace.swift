@@ -46,12 +46,12 @@ final class FinanceViewModel {
         statement = nil
         preview = nil
         form = Booking()
-        message = ""
         search = ""
+        message = ""
         Task { await service.lock() }
     }
 
-    func prepare(reversing tx: Posting? = nil, check: Reconciliation? = nil, adjusting: Bool = false) async {
+    func prepare(reversing match: PostingSearch.Match? = nil, check: Reconciliation? = nil, adjusting: Bool = false) async {
         guard let journal, !busy, !hidden, !locked else { return }
         busy = true
         defer { busy = false }
@@ -63,15 +63,14 @@ final class FinanceViewModel {
             } else if let check {
                 command = Mutation(requestID: financeID(), bookID: journal.bookID,
                                    currency: journal.ledger.currency, changes: [], reconciliation: check)
-            } else if let tx {
-                let change = Revision(txID: tx.id, parent: journal.heads[tx.id], replacement: nil)
-                command = Mutation(requestID: financeID(), bookID: journal.bookID,
-                                   currency: journal.ledger.currency, changes: [change])
+            } else if let match {
+                command = try match.reversal(in: journal)
             } else {
                 command = try form.command(in: journal)
             }
             let next = try await service.prepare(command)
-            if !locked { preview = next }
+            guard !locked, !hidden else { await service.cancel(); return }
+            preview = next
         } catch {
             if !locked { message = "请核对日期、金额、账户和关联退款后重试。" }
         }
@@ -273,7 +272,7 @@ struct FinanceWorkspace: View {
                             switch page ?? .summary {
                             case .summary: overview(report)
                             case .accounts: accounts(j, report)
-                            case .transactions: transactions(j)
+                            case .transactions: PostingSearchWorkspace(model: model, journal: j) { page = .new }
                             case .new: editor(j)
                             case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
@@ -348,30 +347,6 @@ struct FinanceWorkspace: View {
                 }
             }
         }
-    }
-
-    private func transactions(_ j: Journal) -> some View {
-        @Bindable var vm = model
-        let filtered = j.ledger.transactions.filter { t in
-            model.search.isEmpty || t.business_date.contains(model.search)
-                || t.entries.contains { $0.account.contains(model.search) }
-        }.sorted { ($0.business_date, $0.id) > ($1.business_date, $1.id) }
-        return List {
-            if filtered.isEmpty {
-                if j.ledger.transactions.isEmpty { Button("记第一笔") { page = .new } }
-                else { Button("重置筛选") { model.search = "" } }
-            }
-            ForEach(filtered) { tx in
-                Section(tx.business_date) {
-                    if !model.hidden, let note = tx.note { Text(note) }
-                    ForEach(tx.entries.indices, id: \.self) { i in
-                        LabeledContent(tx.entries[i].account, value: model.money(tx.entries[i].amount))
-                    }
-                    Button("撤销这笔流水", role: .destructive) { Task { await model.prepare(reversing: tx) } }
-                        .disabled(model.hidden)
-                }
-            }
-        }.searchable(text: $vm.search, prompt: "账户、分类或日期")
     }
 
     private func editor(_ j: Journal) -> some View {
