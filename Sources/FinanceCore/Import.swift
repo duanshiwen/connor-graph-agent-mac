@@ -57,7 +57,7 @@ enum StatementCSV {
         return rows
     }
 
-    private static func isFormula(_ value: String) -> Bool {
+    static func isFormula(_ value: String) -> Bool {
         guard let first = value.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.first else {
             return false
         }

@@ -1,0 +1,107 @@
+import Foundation
+import CryptoKit
+
+extension StatementCSV {
+    enum Wallet: String, CaseIterable, Sendable {
+        case wechat, alipay
+        var version: String { rawValue + "-v1" }
+        var header: [String] {
+            let fields = self == .wechat
+                ? "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注"
+                : "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注"
+            return fields.components(separatedBy: ",")
+        }
+    }
+
+    struct WalletPreview: Sendable {
+        let wallet: Wallet
+        let headerLine: Int
+        let added, excluded: [Int]
+        let preview: Preview
+        var total: Int { preview.total + excluded.count }
+    }
+
+    private static func identifier(_ value: String) -> Bool {
+        (1...128).contains(value.utf8.count) && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    private static func paymentDay(_ timestamp: String) -> String? {
+        let day = String(timestamp.prefix(10))
+        guard timestamp.utf8.count == 19, validDate(day), timestamp.hasPrefix(day + " ") else { return nil }
+        let parts = timestamp.suffix(8).split(separator: ":")
+        guard parts.count == 3, parts.allSatisfy({ $0.utf8.count == 2 && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              parts[0] < "24", parts[1] < "60", parts[2] < "60" else { return nil }
+        return day
+    }
+
+    // sourceAccount identifies the external wallet, not the card used to pay.
+    // The caller supplies the exact channel mapping approved by the user.
+    static func walletPreview(_ bytes: Data, sourceAccount: String, channels: [String: String],
+                              expense: String, journal: Journal, sourceKey: SymmetricKey) throws -> WalletPreview {
+        guard sourceKey.bitCount == 256, identifier(sourceAccount), journal.ledger.currency == .CNY,
+              journal.ledger.accounts[expense] == .expense else { throw FinanceError.invalid }
+        let table = try rows(bytes)
+        func trim(_ row: [String]) -> [String] {
+            row.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        let matches = table.prefix(32).enumerated().compactMap { index, row -> (Int, Wallet)? in
+            let fields = trim(row)
+            return Wallet.allCases.first(where: { $0.header == fields }).map { (index, $0) }
+        }
+        guard matches.count == 1, let (header, wallet) = matches.first else { throw FinanceError.unsupported }
+        guard !table.prefix(header).contains(where: { $0.contains(where: isFormula) }) else { throw FinanceError.invalid }
+        let direction = wallet == .wechat ? 4 : 5
+        let success = wallet == .wechat ? "支付成功" : "交易成功"
+        let columns = wallet.header.count
+        var known = [String: Posting]()
+        for tx in journal.ledger.transactions {
+            if let key = tx.strong_key { known[key] = tx }
+        }
+        var changes = [Revision](), added = [Int](), excluded = [Int]()
+        var duplicates = [Int](), invalid = [Int](), review = [Int]()
+        for (index, raw) in table.enumerated().dropFirst(header + 1) {
+            let line = index + 1
+            let row = trim(raw)
+            guard row.first != "交易时间" else { throw FinanceError.unsupported }
+            guard row.count == columns, !row.contains(where: isFormula), let day = paymentDay(row[0])
+            else { invalid.append(line); continue }
+            var money = row[direction + 1]
+            if money.first == "¥" || money.first == "￥" { money.removeFirst() }
+            guard let amount = try? Currency.CNY.parse(money) else { invalid.append(line); continue }
+            let status = row[direction + 3], order = row[direction + 4]
+            if ["支付失败", "交易失败", "交易关闭", "已关闭"].contains(status) {
+                excluded.append(line)
+                continue
+            }
+            guard status == success, row[direction] == "支出", identifier(order), !row[1].isEmpty,
+                  !["转账", "退款", "还款", "提现", "充值"].contains(where: { row[1].contains($0) }),
+                  !row[direction + 2].isEmpty, let account = channels[row[direction + 2]],
+                  let kind = journal.ledger.accounts[account], kind == .asset || kind == .liability
+            else { review.append(line); continue }
+            let material = Data("wallet:v1:\(wallet.rawValue):\(sourceAccount):payment:\(order)".utf8)
+            let key = HMAC<SHA256>.authenticationCode(for: material, using: sourceKey)
+                .map { String(format: "%02x", $0) }.joined()
+            let tx = try Posting(id: financeID(), business_date: day,
+                                 entries: [Entry(expense, amount), Entry(account, -amount)], strong_key: key)
+            if let old = known[key] {
+                if old.business_date == day && old.entries == tx.entries && old.original_tx_id == nil {
+                    duplicates.append(line)
+                } else { review.append(line) }
+            } else if tx.entries.contains(where: {
+                journal.archived.contains($0.account) || day < (journal.openingDates[$0.account] ?? "0001-01-01")
+            }) {
+                review.append(line)
+            } else {
+                known[key] = tx
+                changes.append(Revision(txID: tx.id, parent: nil, replacement: tx))
+                added.append(line)
+            }
+        }
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let command = Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY, changes: changes)
+        let preview = Preview(fileHash: hash, command: command, duplicates: duplicates, invalid: invalid, review: review)
+        return WalletPreview(wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview)
+    }
+}
