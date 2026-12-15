@@ -209,8 +209,13 @@ struct MonthlyBudget: Codable, Sendable, Equatable {
     let expense: String?
     let cap: Int64
     let carryPositive: Bool
+    var plan: BudgetPlan? = nil
 
     func remaining(in journal: Journal) throws -> [Int64] {
+        if let plan {
+            guard try plan.budget() == self else { throw FinanceError.invalid }
+            return try plan.rows(in: journal.ledger).map(\.remaining)
+        }
         if let expense, journal.ledger.accounts[expense] != .expense { throw FinanceError.invalid }
         guard !id.isEmpty, validDate(firstMonth + "-01"), validDate(lastMonth + "-01"),
               firstMonth <= lastMonth, cap >= 0 else { throw FinanceError.invalid }
@@ -239,11 +244,14 @@ struct BudgetRevision: Codable, Sendable, Equatable {
     let budget: MonthlyBudget
     let previous: String?
     let remaining: [Int64]
+    var ledgerRevision: Int? = nil
 }
 
 extension Journal {
     func budgetRevision(_ budget: MonthlyBudget) throws -> BudgetRevision {
-        try BudgetRevision(budget: budget, previous: budgetRequests?[budget.id], remaining: budget.remaining(in: self))
+        try validateBudgetRange(budget)
+        return try BudgetRevision(budget: budget, previous: budgetRequests?[budget.id], remaining: budget.remaining(in: self),
+                                  ledgerRevision: budget.plan == nil ? nil : history.count)
     }
 
     func currentBudget(_ id: String) throws -> BudgetRevision? {

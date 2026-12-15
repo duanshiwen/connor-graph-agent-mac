@@ -106,6 +106,20 @@ final class FinanceViewModel {
         }
     }
 
+    func prepareBudget(_ plan: BudgetPlan, parent: String?, revision: Int) async {
+        guard !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let draft = try await service.prepareBudgetPlan(plan, expectedParent: parent, ledgerRevision: revision)
+            guard !hidden, !locked else { await service.cancel(); return }
+            message = ""
+            preview = draft
+        } catch {
+            if !locked { message = "请检查预算是否重叠、金额范围、账本版本和保存权限。" }
+        }
+    }
+
     func prepareWatch(_ snapshot: WatchSnapshot, parent: String?) async {
         guard !busy, !locked, !hidden else { return }
         busy = true
@@ -217,6 +231,7 @@ struct FinanceWorkspace: View {
         case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", originals = "凭证原件", reports = "月报", backup = "备份与恢复"
         case scenarios = "现金情景"
         case watch = "自选与投资笔记"
+        case budgets = "月度预算"
         var id: String { rawValue }
     }
 
@@ -264,6 +279,7 @@ struct FinanceWorkspace: View {
                             case .reports: ReportsView(model: model, journal: j)
                             case .scenarios: CashScenarioView(model: model, journal: j)
                             case .watch: WatchWorkspace(model: model, journal: j)
+                            case .budgets: BudgetWorkspace(model: model, journal: j)
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
                             }
                         }
@@ -404,7 +420,12 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
-            if let revision = p.command.observation {
+            if let plan = p.command.budget?.budget.plan {
+                Section("核对各月预算") {
+                    BudgetDetails(model: model, journal: journal, plan: plan)
+                    Text("保存预算不会修改实际余额。")
+                }
+            } else if let revision = p.command.observation {
                 Section(revision.parent == nil ? "新增标的" : "保存标的新版本") {
                     WatchDetail(value: revision.snapshot)
                     Text("仅保存自选、笔记和报价，持仓与实际余额保持不变。")
@@ -475,6 +496,8 @@ struct FinanceWorkspace: View {
                 }.frame(minHeight: 48)
             } else if p.command.bankEvidence != nil {
                 Button("确认核对变更") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.budget != nil {
+                Button("确认保存预算") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.observation != nil {
                 Button("确认保存标的") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.scenario != nil {

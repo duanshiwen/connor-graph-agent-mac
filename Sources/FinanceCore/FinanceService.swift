@@ -951,6 +951,7 @@ actor FinanceService {
     }
 
     func prepareBudget(_ budget: MonthlyBudget) throws -> Preview {
+        guard budget.plan == nil else { throw FinanceError.denied }
         cancel()
         try session.authorized(writing: true) {}
         let journal = try snapshot()
