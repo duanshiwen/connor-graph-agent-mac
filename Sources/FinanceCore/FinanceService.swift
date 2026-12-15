@@ -62,6 +62,8 @@ actor FinanceService {
     private var state: Journal?
     private var sourceKey: SymmetricKey?
     private var walletFile: (WalletSelection, Data)?
+    private var summaryGrant: SummaryGrant?
+    private var cards = [String: SummaryCard]()
     private var pending: Preview?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -175,6 +177,7 @@ actor FinanceService {
     func lock() {
         pending = nil
         session.revoke()
+        revokeSummaryAccess()
         sourceKey = nil
         walletFile = nil
         key = nil
@@ -232,6 +235,92 @@ actor FinanceService {
 
     func inboxSnapshot() throws -> FinanceInbox {
         try inboxTransaction(write: false) { $0 }
+    }
+
+    // Only a native host with explicit read consent may obtain this local
+    // capability. Neither grants nor cards are Codable or transportable.
+    final class SummaryGrant: Sendable {
+        fileprivate let book: String
+        fileprivate init(book: String) { self.book = book }
+    }
+
+    private struct SummaryCard {
+        let revision: Int
+        let expires: ContinuousClock.Instant
+        let report: Statement
+    }
+
+    // This is the only ordinary-channel payload. No dynamic text, raw errors,
+    // account identifiers or data-derived values can be encoded into it.
+    struct SummaryStatus: Encodable, Sendable {
+        enum Status: String, Encodable, Sendable { case READY, LOCKED, SCOPE_DENIED, UNAVAILABLE }
+        let status: Status
+        let action: String?
+        let card_ref: String?
+
+        fileprivate init(_ status: Status) {
+            self.status = status
+            action = status == .READY ? "finance.summary" : nil
+            card_ref = status == .READY ? financeID() : nil
+        }
+    }
+
+    func authorizeSummaryFromNativeView(scope: FinanceSession.Scope, book: String) throws -> SummaryGrant {
+        try session.authorized {
+            guard scope == session.scope, state?.bookID == book else { throw FinanceError.denied }
+            revokeSummaryAccess()
+            let grant = SummaryGrant(book: book)
+            summaryGrant = grant
+            return grant
+        }
+    }
+
+    func revokeSummaryAccess() {
+        cards.removeAll()
+        summaryGrant = nil
+    }
+
+    #if FINANCE_ISOLATED_TESTS
+    private(set) var summaryReads = 0
+    private var injectedError: String?
+    func failSummaryForTesting(_ text: String) { injectedError = text }
+    #endif
+
+    func requestSummary(scope: FinanceSession.Scope, book: String, grant: SummaryGrant?) -> SummaryStatus {
+        do {
+            try session.authorized {}
+            guard let grant, grant === summaryGrant, scope == session.scope, grant.book == book,
+                  let state, state.bookID == book else { return SummaryStatus(.SCOPE_DENIED) }
+            let start = now()
+            cards = cards.filter { $0.value.expires > start }
+            guard !Task.isCancelled, cards.count < 128 else { return SummaryStatus(.UNAVAILABLE) }
+            #if FINANCE_ISOLATED_TESTS
+            summaryReads += 1
+            if let injectedError {
+                throw NSError(domain: injectedError, code: 1, userInfo: [NSLocalizedDescriptionKey: injectedError])
+            }
+            #endif
+            let result = try report()
+            return try session.authorized {
+                let expires = start.advanced(by: .seconds(300))
+                guard !Task.isCancelled, now() < expires else { return SummaryStatus(.UNAVAILABLE) }
+                let reply = SummaryStatus(.READY)
+                guard let ref = reply.card_ref else { return SummaryStatus(.UNAVAILABLE) }
+                cards[ref] = SummaryCard(revision: state.history.count, expires: expires, report: result)
+                return reply
+            }
+        } catch FinanceError.locked { return SummaryStatus(.LOCKED) }
+        catch { return SummaryStatus(.UNAVAILABLE) }
+    }
+
+    func summaryForNativeView(_ ref: String, scope: FinanceSession.Scope, book: String,
+                              grant: SummaryGrant) throws -> Statement {
+        try session.authorized {
+            guard grant === summaryGrant, grant.book == book, scope == session.scope,
+                  let state, state.bookID == book, let card = cards[ref], card.revision == state.history.count,
+                  card.expires > now() else { throw FinanceError.denied }
+            return card.report
+        }
     }
 
     func report() throws -> Statement { try snapshot().summary() }
@@ -349,6 +438,7 @@ actor FinanceService {
             try Self.persist(next, key: key, binding: binding, file: file)
         }
         state = next
+        cards.removeAll()
         pending = nil
         return op
     }

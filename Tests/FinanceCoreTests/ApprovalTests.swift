@@ -32,6 +32,78 @@ final class ApprovalTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testProtectedSummaryChannel() async throws {
+        let marker = "PRIVATE_finance_123456"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: file) }
+        var journal = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                              accounts: ["bank": .asset, marker: .expense], liquid: ["bank"])
+        let book = journal.bookID
+        let entry = try Posting(id: "tx", business_date: "2024-02-29",
+                                entries: [Entry(marker, 98071), Entry("bank", -98071)], note: marker)
+        let first = Mutation(requestID: financeID(), bookID: book, currency: .CNY,
+                             changes: [Revision(txID: "tx", parent: nil, replacement: entry)])
+        let head = try journal.apply(first, sync: false)
+        let clock = TestClock()
+        let scope = FinanceSession.Scope(owner: marker, device: "d", session: "s", epoch: "1", generation: 1)
+        let other = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: journal, file: file, session: session, now: { clock.read() })
+        func check(_ response: FinanceService.SummaryStatus, _ expected: String) throws {
+            let data = try JSONEncoder().encode(response)
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+            XCTAssertEqual(obj["status"], expected)
+            let raw = String(decoding: data, as: UTF8.self)
+            for secret in [marker, "98071", book] { XCTAssertFalse(raw.contains(secret)) }
+            if expected == "READY" {
+                XCTAssertEqual(Set(obj.keys), ["status","action","card_ref"])
+                XCTAssertEqual(obj["action"], "finance.summary")
+                let id = try XCTUnwrap(UUID(uuidString: obj["card_ref"] ?? ""))
+                XCTAssertEqual(id.uuidString.lowercased(), obj["card_ref"])
+                XCTAssertEqual(id.uuid.6 >> 4, 4)
+            } else { XCTAssertEqual(obj.count, 1) }
+        }
+        try check(await service.requestSummary(scope: scope, book: book, grant: nil), "SCOPE_DENIED")
+        let grant = try await service.authorizeSummaryFromNativeView(scope: scope, book: book)
+        try check(await service.requestSummary(scope: other, book: book, grant: grant), "SCOPE_DENIED")
+        try check(await service.requestSummary(scope: scope, book: marker, grant: grant), "SCOPE_DENIED")
+        let reads = await service.summaryReads
+        XCTAssertEqual(reads, 0)
+        async let a = service.requestSummary(scope: scope, book: book, grant: grant)
+        async let b = service.requestSummary(scope: scope, book: book, grant: grant)
+        let pair = await (a, b)
+        try check(pair.0, "READY")
+        try check(pair.1, "READY")
+        XCTAssertNotEqual(pair.0.card_ref, pair.1.card_ref)
+        let ref = try XCTUnwrap(pair.0.card_ref)
+        let report = try await service.summaryForNativeView(ref, scope: scope, book: book, grant: grant)
+        XCTAssertEqual(report.categories[marker], 98071)
+        do { _ = try await service.summaryForNativeView(ref, scope: other, book: book, grant: grant); XCTFail() }
+        catch FinanceError.denied {}
+        clock.advance()
+        do { _ = try await service.summaryForNativeView(ref, scope: scope, book: book, grant: grant); XCTFail() }
+        catch FinanceError.denied {}
+        let issued = await service.requestSummary(scope: scope, book: book, grant: grant)
+        let id = try XCTUnwrap(issued.card_ref)
+        let undo = Mutation(requestID: financeID(), bookID: book, currency: .CNY,
+                            changes: [Revision(txID: "tx", parent: head, replacement: nil)])
+        let preview = try await service.prepare(undo)
+        _ = try await service.confirmFromNativeView(preview)
+        do { _ = try await service.summaryForNativeView(id, scope: scope, book: book, grant: grant); XCTFail() }
+        catch FinanceError.denied {}
+        let last = await service.requestSummary(scope: scope, book: book, grant: grant)
+        let revoked = try XCTUnwrap(last.card_ref)
+        await service.revokeSummaryAccess()
+        do { _ = try await service.summaryForNativeView(revoked, scope: scope, book: book, grant: grant); XCTFail() }
+        catch FinanceError.denied {}
+        try check(await service.requestSummary(scope: scope, book: book, grant: grant), "SCOPE_DENIED")
+        let replacement = try await service.authorizeSummaryFromNativeView(scope: scope, book: book)
+        await service.failSummaryForTesting(marker)
+        try check(await service.requestSummary(scope: scope, book: book, grant: replacement), "UNAVAILABLE")
+        session.revoke()
+        try check(await service.requestSummary(scope: scope, book: book, grant: replacement), "LOCKED")
+    }
+
     func testNativeConfirmation() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: file) }
