@@ -19,6 +19,7 @@ final class FinanceSession: @unchecked Sendable {
     let bookingDraftEnabled: Bool
     private let mutex = NSLock()
     private var active = true
+    private let host: FinanceSession?
 
     init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool, csvExportEnabled: Bool = false,
          bookingDraftEnabled: Bool = false) throws {
@@ -26,6 +27,7 @@ final class FinanceSession: @unchecked Sendable {
                [scope.owner, scope.device, scope.session, scope.epoch].allSatisfy({ !$0.isEmpty })
         else { throw FinanceError.denied }
         self.scope = scope
+        self.host = nil
         self.writable = writable
         self.csvExportEnabled = csvExportEnabled
         self.bookingDraftEnabled = bookingDraftEnabled
@@ -41,7 +43,26 @@ final class FinanceSession: @unchecked Sendable {
 
     func revoke() { mutex.withLock { active = false } }
 
+    private init(host: FinanceSession) {
+        self.host = host
+        scope = host.scope
+        writable = host.writable
+        csvExportEnabled = host.csvExportEnabled
+        bookingDraftEnabled = host.bookingDraftEnabled
+    }
+
+    func bookSession() throws -> FinanceSession {
+        try authorized { FinanceSession(host: self) }
+    }
+
     func authorized<T>(writing: Bool = false, _ action: () throws -> T) throws -> T {
+        if let host {
+            return try host.authorized(writing: writing) { try checked(writing, action) }
+        }
+        return try checked(writing, action)
+    }
+
+    private func checked<T>(_ writing: Bool, _ action: () throws -> T) throws -> T {
         try mutex.withLock {
             guard active else { throw FinanceError.locked }
             guard !writing || writable else { throw FinanceError.denied }
@@ -136,7 +157,7 @@ actor FinanceService {
         guard fileStamp != .unavailable, FileStamp.read(file) == fileStamp else { throw FinanceError.stale }
     }
     private let binding: Data
-    private let lockFD: Int32
+    private var lockFD: Int32
     private var key: SymmetricKey?
     private var state: Journal?
     // Set only when publishing the corresponding state under this actor's file lock.
@@ -236,7 +257,37 @@ actor FinanceService {
         retainFD = true
     }
 
+    init(book: LocalBooks.Opening) {
+        session = book.session
+        file = book.file
+        binding = book.binding
+        key = book.key
+        state = book.journal
+        fileStamp = .read(book.file)
+        lockFD = book.fd
+        now = { .now }
+    }
+
     deinit { if lockFD >= 0 { Darwin.close(lockFD) } }
+
+    struct BookProtection {
+        let session: FinanceSession
+        let root: URL
+        let credential: SymmetricKey
+        fileprivate let unlocked: Bool
+    }
+
+    static func unlockBooks(session: FinanceSession) throws -> LocalBooks {
+        try session.authorized {}
+        let namespace = try LocalBooks.namespace(session)
+        let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+            .appendingPathComponent("ConnorFinanceBooks").appendingPathComponent(namespace)
+        let create = !FileManager.default.fileExists(atPath: folder.path)
+        try session.authorized(writing: create) {}
+        let key = try authorizedKey("books-v1-" + namespace, create: create)
+        return try LocalBooks(BookProtection(session: session, root: folder, credential: key, unlocked: true))
+    }
 
     private static func authorizedKey(_ account: String, create: Bool) throws -> SymmetricKey {
         let query: [CFString: Any] = [
@@ -295,6 +346,7 @@ actor FinanceService {
         key = nil
         confirmedStatement = nil
         state = nil
+        if lockFD >= 0 { Darwin.close(lockFD); lockFD = -1 }
     }
 
     func snapshot() throws -> Journal {

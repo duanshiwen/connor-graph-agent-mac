@@ -67,10 +67,10 @@ struct Journal: Codable, Sendable {
     private(set) var history = [String: Operation]()
     private(set) var pendingSeal = [String]()
 
-    init(currency: Currency, timezone: String, accounts: [String: AccountKind], liquid: Set<String>) {
+    init(currency: Currency, timezone: String, accounts: [String: AccountKind], liquid: Set<String>, bookID: String = financeID()) {
         schemaVersion = "1"
         initialAccounts = accounts
-        bookID = financeID()
+        self.bookID = bookID
         ledger = Ledger(currency: currency, timezone: timezone, accounts: accounts, transactions: [])
         self.liquid = liquid
     }

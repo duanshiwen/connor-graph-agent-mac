@@ -1,0 +1,4 @@
+[
+ {"id":"90000000-0000-4000-8000-000000000001","name":"日常明细","zone":"Asia/Shanghai","currency":"CNY","first":{"id":"90000000-0000-4000-8000-000000000011","kind":"asset","alias":"日常钱包","suffix":"","day":"2024-02-01","balance":"100000","liquid":true}},
+ {"id":"90000000-0000-4000-8000-000000000002","name":"旅途账本","zone":"Asia/Tokyo","currency":"JPY","first":{"id":"90000000-0000-4000-8000-000000000012","kind":"asset","alias":"旅费现金","suffix":"","day":"2024-02-29","balance":"5000","liquid":true}}
+]
