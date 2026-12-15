@@ -26,11 +26,15 @@ package struct FinanceWorkspaceGrant: Equatable, Sendable {
 @Observable
 package final class FinanceWorkspaceHost {
     private(set) var model: FinanceViewModel?
-    package var isOpen: Bool { model?.locked == false }
+    private(set) var catalogue: LocalBooks?
+    package var isOpen: Bool { catalogue != nil || model?.locked == false }
     private var grant: FinanceWorkspaceGrant?
     private var session: FinanceSession?
     private var mail: FinanceSelectedMail?
     private let open: @Sendable (FinanceSession) async throws -> FinanceService
+    private var openBooks: @Sendable (FinanceSession) async throws -> LocalBooks = { session in
+        try await Task.detached { try FinanceService.unlockBooks(session: session) }.value
+    }
 
     package init() {
         // Open only an existing encrypted local book. The service owns the
@@ -41,6 +45,10 @@ package final class FinanceWorkspaceHost {
     }
 
 #if FINANCE_ISOLATED_TESTS
+    func injectBooks(_ loader: @escaping @Sendable (FinanceSession) async throws -> LocalBooks) {
+        openBooks = loader
+    }
+
     init(open: @escaping @Sendable (FinanceSession) async throws -> FinanceService) {
         self.open = open
     }
@@ -54,6 +62,8 @@ package final class FinanceWorkspaceHost {
         session?.revoke()
         mail?.revoke()
         model?.lock()
+        if let catalogue { Task { await catalogue.close() } }
+        catalogue = nil
         mail = nil
         model = nil
         session = nil
@@ -84,9 +94,50 @@ package final class FinanceWorkspaceHost {
         }
     }
 
+    package func unlockLocalBooks(_ access: FinanceWorkspaceGrant, active: Bool, unlocked: Bool) async throws {
+        revoke()
+        guard let owner = Int64(access.scope.owner), owner > 0, !Task.isCancelled else { throw FinanceError.denied }
+        let attempt = try FinanceSession(scope: access.scope, foreground: active, unlocked: unlocked, writable: access.writable,
+                                         csvExportEnabled: access.csvExportEnabled, bookingDraftEnabled: access.bookingDraftEnabled)
+        grant = access
+        session = attempt
+        do {
+            let books = try await openBooks(attempt)
+            guard !Task.isCancelled, session === attempt else {
+                await books.close()
+                throw FinanceError.locked
+            }
+            try attempt.authorized {}
+            catalogue = books
+        } catch {
+            if session === attempt { revoke() }
+            throw error
+        }
+    }
+
+    func choose(_ id: String, from books: LocalBooks) async throws {
+        guard catalogue === books, model == nil, let session else { throw FinanceError.stale }
+        let service = try await books.select(id)
+        guard catalogue === books, self.session === session, !Task.isCancelled else {
+            await service.lock()
+            throw FinanceError.locked
+        }
+        try service.session.authorized {}
+        model = FinanceViewModel(service: service)
+    }
+
+    func backToBooks(_ books: LocalBooks) {
+        guard catalogue === books else { return }
+        model?.lock()
+        model = nil
+    }
+
     @ViewBuilder
     package func content(for access: FinanceWorkspaceGrant?) -> some View {
-        if let model, access == grant, !model.locked {
+        if let catalogue, let access, access == grant {
+            LocalBookWorkspace(host: self, books: catalogue, writable: access.writable)
+                .id(ObjectIdentifier(catalogue))
+        } else if let model, access == grant, !model.locked {
             FinanceWorkspace(model: model, selectedMail: mail)
                 .id(ObjectIdentifier(model))
         } else {

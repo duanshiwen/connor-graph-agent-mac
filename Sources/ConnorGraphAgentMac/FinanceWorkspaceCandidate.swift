@@ -36,22 +36,35 @@ struct FinanceWorkspaceCandidate: View {
         selectedMail?.revoke()
     }
 
+    private func unlock(_ access: FinanceWorkspaceGrant, catalogue: Bool) {
+        guard attempt == nil else { return }
+        failed = false
+        let ticket = revision
+        attempt = Task { @MainActor in
+            defer { if ticket == revision { attempt = nil } }
+            guard !Task.isCancelled, ticket == revision, access == self.access else { return }
+            do {
+                if catalogue {
+                    selectedMail?.revoke()
+                    try await host.unlockLocalBooks(access, active: phase == .active, unlocked: unlocked)
+                } else {
+                    try await host.unlock(access, active: phase == .active, unlocked: unlocked, selection: selectedMail)
+                }
+            } catch {
+                if ticket == revision { failed = true }
+            }
+        }
+    }
+
     var body: some View {
         VStack {
             if let access, !host.isOpen {
-                Button("解锁本机账本") {
-                    let ticket = revision
-                    attempt = Task { @MainActor in
-                        guard !Task.isCancelled, ticket == revision, access == self.access else { return }
-                        do {
-                            try await host.unlock(access, active: phase == .active, unlocked: unlocked, selection: selectedMail)
-                        } catch {
-                            if ticket == revision { failed = true }
-                        }
-                        if ticket == revision { attempt = nil }
-                    }
-                }
-                .disabled(attempt != nil)
+                Button { unlock(access, catalogue: true) } label: {
+                    Text("解锁或新建本机账本").frame(minHeight: 48)
+                }.disabled(attempt != nil)
+                Button { unlock(access, catalogue: false) } label: {
+                    Text("打开原有单账本").frame(minHeight: 48)
+                }.disabled(attempt != nil)
                 if failed { Text("无法解锁，请核对当前账户和设备权限。") }
             }
             host.content(for: access)

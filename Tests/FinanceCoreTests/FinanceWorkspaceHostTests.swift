@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import XCTest
+import CryptoKit
 @testable import FinanceCore
 
 @MainActor
@@ -48,6 +49,49 @@ final class FinanceWorkspaceHostTests: XCTestCase {
             await model.refresh()
             XCTAssertNil(model.journal)
         }
+    }
+
+    func testCatalogueLifecycle() async throws {
+        let host = FinanceWorkspaceHost()
+        let key = SymmetricKey(size: .bits256)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: path) }
+        host.injectBooks { try LocalBooks(session: $0, root: path, credential: key) }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "local-books-v1", withExtension: "json"))
+        let values = try JSONDecoder().decode([LocalBooks.Profile].self, from: Data(contentsOf: url))
+        try await host.unlockLocalBooks(grant(), active: true, unlocked: true)
+        let books = try XCTUnwrap(host.catalogue)
+        let cancelled = try await books.preview(values[0])
+        await books.cancel()
+        do { try await books.confirm(cancelled, localLossAndBackupAcknowledged: true); XCTFail() } catch {}
+        let first = try await books.preview(values[0])
+        try await books.confirm(first, localLossAndBackupAcknowledged: true)
+        try await host.choose(values[0].id, from: books)
+        let prior = try XCTUnwrap(host.model)
+        await prior.refresh()
+        prior.form = Booking(account: values[0].first.id, counterparty: "food", amount: "5", date: "2024-03-01")
+        await prior.prepare()
+        XCTAssertNotNil(prior.preview)
+        host.backToBooks(books)
+        XCTAssertTrue(prior.locked)
+        XCTAssertNil(prior.preview)
+        XCTAssertNil(prior.journal)
+        try await host.choose(values[0].id, from: books)
+        XCTAssertFalse(host.model === prior)
+        host.backToBooks(books)
+        let pending = try await books.preview(values[1])
+        host.reconcile(grant(), active: false, unlocked: true)
+        XCTAssertFalse(host.isOpen)
+        do { try await books.confirm(pending, localLossAndBackupAcknowledged: true); XCTFail() } catch {}
+        try await host.unlockLocalBooks(grant(), active: true, unlocked: true)
+        let next = try XCTUnwrap(host.catalogue)
+        let saved = try await next.list()
+        XCTAssertEqual(saved, [values[0]])
+        do { try await host.choose(values[0].id, from: books); XCTFail() } catch {}
+        try await host.choose(values[0].id, from: next)
+        host.reconcile(grant(writable: false), active: true, unlocked: true)
+        XCTAssertFalse(host.isOpen)
+        XCTAssertNil(host.catalogue)
     }
 
     func testLateUnlockCannotReplaceAnotherAccount() async throws {

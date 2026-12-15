@@ -1,5 +1,31 @@
 import SwiftUI
 
+struct AccountFields: View {
+    @Binding var profile: AccountProfile
+    let currency: Currency
+    let creating: Bool
+
+    var body: some View {
+        TextField("账户别名", text: $profile.alias)
+        TextField("四位尾号（可选）", text: $profile.suffix)
+        if creating {
+            Picker("类型", selection: $profile.kind) {
+                Text("资产").tag(AccountKind.asset)
+                Text("负债").tag(AccountKind.liability)
+            }.onChange(of: profile.kind) { if profile.kind == .liability { profile.liquid = false } }
+            TextField("启用日期 YYYY-MM-DD", text: $profile.day)
+            Toggle("已知期初余额", isOn: Binding(get: { profile.balance != nil },
+                             set: { profile.balance = $0 ? "0" : nil }))
+            if profile.balance != nil {
+                TextField("期初金额 · " + currency.rawValue + " 最小单位",
+                  text: Binding(get: { profile.balance ?? "" }, set: { profile.balance = $0 }))
+                Text(profile.kind == .asset ? "正数表示资产余额，负数表示透支。" : "正数表示欠款，负数表示溢缴。")
+            } else { Text("期初余额未知时不会给出完整净资产。") }
+            if profile.kind == .asset { Toggle("计入流动资金", isOn: $profile.liquid) }
+        }
+    }
+}
+
 struct AccountProfileView: View {
     let model: FinanceViewModel
     let journal: Journal
@@ -24,23 +50,8 @@ struct AccountProfileView: View {
             if model.hidden {
                 Text("显示金额后可管理账户。")
             } else {
-                TextField("账户别名", text: $profile.alias)
-                TextField("四位尾号（可选）", text: $profile.suffix)
-                if parent == nil {
-                    Picker("类型", selection: $profile.kind) {
-                        Text("资产").tag(AccountKind.asset)
-                        Text("负债").tag(AccountKind.liability)
-                    }.onChange(of: profile.kind) { if profile.kind == .liability { profile.liquid = false } }
-                    TextField("启用日期 YYYY-MM-DD", text: $profile.day)
-                    Toggle("已知期初余额", isOn: Binding(get: { profile.balance != nil },
-                                                     set: { profile.balance = $0 ? "0" : nil }))
-                    if profile.balance != nil {
-                        TextField("期初金额 · " + journal.ledger.currency.rawValue + " 最小单位",
-                                  text: Binding(get: { profile.balance ?? "" }, set: { profile.balance = $0 }))
-                        Text(profile.kind == .asset ? "正数表示资产余额，负数表示透支。" : "正数表示欠款，负数表示溢缴。")
-                    } else { Text("期初余额未知时不会给出完整净资产。") }
-                    if profile.kind == .asset { Toggle("计入流动资金", isOn: $profile.liquid) }
-                } else {
+                AccountFields(profile: $profile, currency: journal.ledger.currency, creating: parent == nil)
+                if parent != nil {
                     Toggle("归档账户", isOn: $archived)
                     Text("归档后保留已入账记录，并停止向此账户记账。")
                 }
