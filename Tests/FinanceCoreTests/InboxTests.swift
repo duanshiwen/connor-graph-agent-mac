@@ -118,6 +118,42 @@ final class InboxTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testSixPlatformPostingPages() async throws {
+        defer { try? FileManager.default.removeItem(at: url) }
+        func json(_ name: String) throws -> Any {
+            let file = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json"))
+            return try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+        }
+        let vectors = try XCTUnwrap(json("operation-digests-v1") as? [String: [String: Any]])
+        let original = try XCTUnwrap(vectors["original"]?["input"] as? [String: Any])
+        let empty = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                            accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(empty)) as? [String: Any])
+        obj["bookID"] = original["book_id"]
+        let seed = try JSONDecoder().decode(Journal.self, from: JSONSerialization.data(withJSONObject: obj))
+        let pages = try XCTUnwrap(json("posting-pages-v1") as? [[String: Any]])
+        XCTAssertEqual(pages.count, 3)
+        let keys = ["2": SymmetricKey(data: Data(0..<32))]
+        for (index, page) in pages.enumerated() {
+            let receiver = try open(generation: UInt64(index + 1))
+            try await receiver.receivePage(scope: receiver.session.scope, after: String(index * 2),
+                                           data: JSONSerialization.data(withJSONObject: page))
+            try await receiver.recoverPostings(scope: receiver.session.scope, seed: seed, keys: keys)
+            let stream = try await receiver.inboxSnapshot()
+            XCTAssertEqual(stream.received, Int64((index + 1) * 2))
+            XCTAssertEqual(stream.highWater, 6)
+            if index < 2 { XCTAssertThrowsError(try stream.restoredBook()) }
+            await receiver.lock()
+        }
+        let restored = try await open(generation: 4).inboxSnapshot()
+        XCTAssertEqual(restored.applied, 6)
+        XCTAssertEqual(restored.items.count, 6)
+        let book = try restored.restoredBook()
+        XCTAssertEqual(book.ledger.transactions.count, 1)
+        XCTAssertEqual(try book.summary().expense, 3800)
+        XCTAssertEqual(try book.summary().balances["bank"], -3800)
+    }
+
     func testDurablePage() async throws {
         defer { try? FileManager.default.removeItem(at: url) }
         let service = try open()
