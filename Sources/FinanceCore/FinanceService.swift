@@ -64,6 +64,7 @@ actor FinanceService {
     private var walletFile: (WalletSelection, Data)?
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
+    private var backupDraft: BackupDraft?
     private var pending: Preview?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -175,6 +176,7 @@ actor FinanceService {
     }
 
     func lock() {
+        backupDraft = nil
         pending = nil
         session.revoke()
         revokeSummaryAccess()
@@ -326,6 +328,7 @@ actor FinanceService {
     func report() throws -> Statement { try snapshot().summary() }
 
     func cancel() {
+        backupDraft = nil
         pending = nil
         walletFile = nil
     }
@@ -374,6 +377,49 @@ actor FinanceService {
         return WalletReview(rows: rows, approval: approval, previous: previous)
     }
 
+    struct BackupDraft: Sendable {
+        let id, material: String
+        let preview: BackupSummary
+        fileprivate let expires: ContinuousClock.Instant
+    }
+
+    func beginLocalBackup() throws -> BackupDraft {
+        cancel()
+        try session.authorized(writing: true) {}
+        let journal = try snapshot().verifiedReplay()
+        let info = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
+                                     epoch: session.scope.epoch, olderEpoch: false)
+        let draft = BackupDraft(id: financeID(), material: BackupContainer.newRecoveryMaterial(),
+                                preview: info, expires: now().advanced(by: .seconds(300)))
+        try session.authorized(writing: true) { backupDraft = draft }
+        return draft
+    }
+
+    func confirmLocalBackup(id: String, reentered: String) throws -> Data {
+        try session.authorized(writing: true) {}
+        guard let draft = backupDraft, draft.id == id, draft.expires > now(), draft.material == reentered,
+              let state, state.history.count == draft.preview.operationCount else { throw FinanceError.stale }
+        backupDraft = nil
+        let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey)
+        let archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
+        try session.authorized(writing: true) {
+            guard now() < draft.expires else { throw FinanceError.stale }
+        }
+        return archive
+    }
+
+    // Preview only. A backup cannot install a database, authorize a session,
+    // activate synchronization or enqueue any of the archived operations.
+    func previewLocalBackup(_ archive: Data, material: String) throws -> BackupSummary {
+        cancel()
+        try session.authorized {}
+        let bytes = try BackupContainer.open(archive, material: material)
+        let payload = try JSONDecoder().decode(AppleBackup.self, from: bytes)
+        let result = try payload.inspect(scope: session.scope)
+        try session.authorized {}
+        return result
+    }
+
     func prepareMonthReport(_ inputs: MonthReport.Inputs) throws -> Preview {
         cancel()
         try session.authorized(writing: true) {}
@@ -410,6 +456,7 @@ actor FinanceService {
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
+        backupDraft = nil
         pending = nil
         try session.authorized(writing: true) {}
         var projected = try snapshot()
@@ -465,6 +512,7 @@ actor FinanceService {
         }
         state = next
         cards.removeAll()
+        backupDraft = nil
         pending = nil
         return op
     }
