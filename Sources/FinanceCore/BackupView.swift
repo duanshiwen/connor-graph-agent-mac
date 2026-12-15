@@ -14,7 +14,7 @@ private struct EncryptedJournalFile: FileDocument {
 }
 
 extension FinanceService {
-    func inspectPickedBackup(_ url: URL, material: String) throws -> BackupSummary {
+    func inspectPickedBackup(_ url: URL, material: String) throws -> RestoreDraft {
         try session.authorized {}
         guard url.isFileURL, url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
         defer { url.stopAccessingSecurityScopedResource() }
@@ -25,7 +25,7 @@ extension FinanceService {
         defer { try? handle.close() }
         guard let data = try handle.read(upToCount: BackupContainer.maximumFileBytes + 1), data.count == size
         else { throw FinanceError.corrupt }
-        return try previewLocalBackup(data, material: material)
+        return try prepareReadOnlyRestore(data, material: material)
     }
 }
 
@@ -34,7 +34,9 @@ struct BackupView: View {
     let hidden: Bool
     @State private var draft: FinanceService.BackupDraft?
     @State private var file: EncryptedJournalFile?
-    @State private var inspection: BackupSummary?
+    @State private var inspection: FinanceService.RestoreDraft?
+     @State private var copies: [String] = []
+     @State private var opened: ReadOnlyRestore?
     @State private var material = ""
     @State private var message = ""
     @State private var saving = false
@@ -58,17 +60,48 @@ struct BackupView: View {
                         Button("确认并选择保存位置") { save(draft) }
                             .disabled(material.isEmpty).frame(minHeight: 48)
                         Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
-                    } else {
+                    } else if inspection == nil && opened == nil {
                         Button("准备加密备份") { begin() }.frame(minHeight: 48)
                     }
                 }
                 if draft == nil {
-                    Section("隔离恢复预览") {
-                        Text("只校验并重放当前账号的 Apple 备份，不覆盖本机账本，不上传。")
-                        SecureField("输入独立恢复码", text: $material)
-                        Button("选择备份并核对") { choosing = true }
-                            .disabled(material.isEmpty).frame(minHeight: 48)
-                        if let inspection { summary(inspection) }
+                    if let inspection {
+                        Section("隔离恢复预览") {
+                            summary(inspection.preview)
+                            Text("确认后会新建只读副本，保留业务日志，不复制授权和来源密钥，不覆盖原账本，也不会同步。重开时仍需原恢复码。")
+                            Button("确认恢复到新只读副本") { restore(inspection.id) }.frame(minHeight: 48)
+                            Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
+                        }
+                    } else if let opened {
+                        Section("只读副本 · " + String(opened.id.prefix(8))) {
+                            summary(opened.summary)
+                            Button("关闭副本") { clear() }.frame(minHeight: 48)
+                        }
+                        Section("账户余额") {
+                            ForEach(opened.statement.balances.keys.sorted(), id: \.self) { name in
+                                if let amount = opened.statement.balances[name] {
+                                    LabeledContent(name, value: opened.summary.currency.display(amount))
+                                }
+                            }
+                            ForEach(opened.statement.missingOpenings.sorted(), id: \.self) { name in
+                                LabeledContent(name, value: "期初未知")
+                            }
+                        }
+                    } else {
+                        Section("核对与恢复") {
+                            Text("输入恢复码，选择 Apple 备份文件进行预览，或重新打开下方的本机只读副本。")
+                            SecureField("输入独立恢复码", text: $material)
+                            Button("选择备份并核对") { choosing = true }
+                                .disabled(material.isEmpty).frame(minHeight: 48)
+                        }
+                        if !copies.isEmpty {
+                            Section("本机只读副本") {
+                                ForEach(copies, id: \.self) { id in
+                                    Button("打开副本 · " + String(id.prefix(8))) { reopen(id) }
+                                        .disabled(material.isEmpty).frame(minHeight: 48)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -86,12 +119,18 @@ struct BackupView: View {
             case .failure: message = "未保存，请检查空间和权限。"
             }
         }
-        .onChange(of: hidden) { if hidden { clear() } }
+        .task(id: hidden) {
+             guard !hidden else { return }
+             let ids = try? await service.readOnlyCopies()
+             guard !Task.isCancelled else { return }
+             copies = ids ?? []
+         }
+         .onChange(of: hidden) { if hidden { clear() } }
         .onDisappear { clear() }
     }
 
     @ViewBuilder private func summary(_ value: BackupSummary) -> some View {
-        if value.olderEpoch { Text("此文件来自旧代账本，仅限隔离预览。") }
+        if value.olderEpoch { Text("来自旧代账本，仅限本机隔离只读。") }
         Text("流水 \(value.postingCount) 笔 · 操作 \(value.operationCount) 条 · 待封装 \(value.pendingCount) 条")
         if let net = value.netAssets {
             LabeledContent("账面净资产", value: value.currency.rawValue + " " + value.currency.display(net))
@@ -103,6 +142,7 @@ struct BackupView: View {
 
     private func clear() {
         generation = UUID()
+        opened = nil
         material = ""
         file = nil
         draft = nil
@@ -110,6 +150,37 @@ struct BackupView: View {
         message = ""
         busy = false
         Task { await service.cancel() }
+    }
+
+    private func restore(_ id: String) {
+        let token = generation
+        busy = true
+        Task {
+            do {
+                try await service.confirmReadOnlyRestore(id: id)
+                guard token == generation else { return }
+                copies.append(id)
+                message = "已新建只读副本 · " + String(id.prefix(8)) + "。可输入原恢复码再次打开。"
+            } catch {
+                guard token == generation else { return }
+                message = "未能恢复，请检查可用空间、授权和预览有效期。原账本未改动。"
+            }
+            inspection = nil
+            busy = false
+        }
+    }
+
+    private func reopen(_ id: String) {
+        let token = generation
+        busy = true
+        Task {
+            let result = try? await service.openReadOnlyCopy(id: id, material: material)
+            guard token == generation else { return }
+            material = ""
+            busy = false
+            opened = result
+            message = result == nil ? "无法验证副本或恢复码。" : ""
+        }
     }
 
     private func begin() {
