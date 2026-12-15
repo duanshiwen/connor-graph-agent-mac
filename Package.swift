@@ -23,6 +23,8 @@ let package = Package(
         .package(url: "https://github.com/scinfu/SwiftSoup.git", from: "2.7.5")
     ],
     targets: [
+        .target(name: "FinanceCore"),
+        .testTarget(name: "FinanceCoreTests", dependencies: ["FinanceCore"], resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("interop")]),
         .target(name: "ConnorGraphCore"),
         .target(name: "ConnorGraphMemory", dependencies: ["ConnorGraphCore"]),
         .target(
@@ -41,6 +43,7 @@ let package = Package(
                 "ConnorGraphSearch",
                 "ConnorGraphAgent",
                 "ConnorGraphBase",
+                "FinanceCore",
                 .product(name: "MailCore", package: "MailCoreSPM")
             ],
             resources: [

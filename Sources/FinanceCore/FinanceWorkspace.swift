@@ -1,0 +1,275 @@
+#if canImport(SwiftUI) && canImport(Security)
+import Foundation
+import SwiftUI
+
+@MainActor
+@Observable
+final class FinanceViewModel {
+    private let service: FinanceService
+    private(set) var journal: Journal?
+    private(set) var statement: Statement?
+    private(set) var preview: FinanceService.Preview?
+    private(set) var busy = false
+    private(set) var locked = false
+    var form = Booking()
+    var message = ""
+    var hidden = false
+    var search = ""
+
+    init(service: FinanceService) { self.service = service }
+
+    func refresh() async {
+        do {
+            let loaded = try await service.snapshot()
+            let report = try await service.report()
+            guard !locked else { return }
+            journal = loaded
+            statement = report
+        } catch { lock() }
+    }
+
+    func lock() {
+        locked = true
+        journal = nil
+        statement = nil
+        preview = nil
+        form = Booking()
+        message = ""
+        search = ""
+        Task { await service.lock() }
+    }
+
+    func prepare(reversing tx: Posting? = nil) async {
+        guard let journal, !busy, !hidden, !locked else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            let command: Mutation
+            if let tx {
+                let change = Revision(txID: tx.id, parent: journal.heads[tx.id], replacement: nil)
+                command = Mutation(requestID: financeID(), bookID: journal.bookID,
+                                   currency: journal.ledger.currency, changes: [change])
+            } else {
+                command = try form.command(in: journal)
+            }
+            let next = try await service.prepare(command)
+            if !locked { preview = next }
+        } catch {
+            if !locked { message = "请核对日期、金额、账户和关联退款后重试。" }
+        }
+    }
+
+    func cancel() async {
+        preview = nil
+        await service.cancel()
+    }
+
+    func confirm() async {
+        guard !busy, !locked, !hidden, let preview else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await service.confirmFromNativeView(id: preview.id, digest: preview.digest)
+            await refresh()
+            if !locked {
+                form = Booking()
+                message = "已保存在本机。"
+            }
+        } catch {
+            if !locked { message = "未确认入账，请重新预览。" }
+        }
+        self.preview = nil
+    }
+
+    func money(_ minor: Int64?) -> String {
+        guard !hidden else { return "金额已隐藏" }
+        guard let minor, let currency = journal?.ledger.currency else { return "期初未知" }
+        return currency.rawValue + " " + currency.display(minor)
+    }
+}
+
+// Internal candidate only. The app must not link an entry until all release gates pass.
+struct FinanceWorkspace: View {
+    private enum Page: String, CaseIterable, Identifiable {
+        case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔"
+        var id: String { rawValue }
+    }
+
+    @Environment(\.scenePhase) private var phase
+    @State private var model: FinanceViewModel
+    @State private var page: Page? = .summary
+
+    init(service: FinanceService) {
+        _model = State(initialValue: FinanceViewModel(service: service))
+    }
+
+    var body: some View {
+        Group {
+            if model.locked || phase != .active {
+                ContentUnavailableView("财务已锁定", systemImage: "lock.fill")
+            } else if let j = model.journal, let report = model.statement {
+                NavigationSplitView {
+                    List(Page.allCases, selection: $page) { p in
+                        NavigationLink(value: p) { Text(p.rawValue).frame(minHeight: 48) }
+                    }
+                    .navigationTitle("财务")
+                } detail: {
+                    VStack {
+                        if !model.message.isEmpty { Text(model.message).padding() }
+                        if let preview = model.preview {
+                            confirmation(preview, journal: j)
+                        } else {
+                            switch page ?? .summary {
+                            case .summary: overview(report)
+                            case .accounts: accounts(j, report)
+                            case .transactions: transactions(j)
+                            case .new: editor(j)
+                            }
+                        }
+                    }
+                    .disabled(model.busy)
+                    .navigationTitle(page?.rawValue ?? "财务")
+                    .toolbar {
+                        Button(model.hidden ? "显示金额" : "隐藏金额") { model.hidden.toggle() }
+                            .disabled(model.preview != nil || page == .new)
+                        Button("锁定") { model.lock() }
+                    }
+                }
+            } else {
+                ProgressView("正在读取账本")
+            }
+        }
+        .privacySensitive()
+        .task { await model.refresh() }
+        .onChange(of: phase) { _, next in if next != .active { model.lock() } }
+        .onDisappear { model.lock() }
+    }
+
+    private func overview(_ s: Statement) -> some View {
+        List {
+            Section("本机账本 · 所有已入账记录") {
+                LabeledContent("账面净资产", value: model.money(s.netAssets))
+                if !s.missingOpenings.isEmpty {
+                    LabeledContent("已知账户小计", value: model.money(s.knownAssets))
+                    Text("期初未知：" + s.missingOpenings.sorted().joined(separator: "、"))
+                }
+                LabeledContent("收入", value: model.money(s.income))
+                LabeledContent("净消费", value: model.money(s.expense))
+                LabeledContent("收支结余", value: model.money(s.surplus))
+                LabeledContent("现金流", value: model.money(s.cashFlow))
+            }
+            Section("分类净消费") {
+                ForEach(s.categories.keys.sorted(), id: \.self) { category in
+                    LabeledContent(category, value: model.money(s.categories[category]))
+                }
+            }
+        }
+    }
+
+    private func accounts(_ j: Journal, _ s: Statement) -> some View {
+        List {
+            ForEach([AccountKind.asset, .liability], id: \.self) { kind in
+                Section(kind == .asset ? "资产" : "负债 · 欠款") {
+                    ForEach(j.ledger.accounts.filter { $0.value == kind }.keys.sorted(), id: \.self) { id in
+                        LabeledContent(id, value: model.money(s.balances[id].map { kind == .asset ? $0 : -$0 }))
+                    }
+                }
+            }
+        }
+    }
+
+    private func transactions(_ j: Journal) -> some View {
+        @Bindable var vm = model
+        let filtered = j.ledger.transactions.filter { t in
+            model.search.isEmpty || t.business_date.contains(model.search)
+                || t.entries.contains { $0.account.contains(model.search) }
+        }.sorted { ($0.business_date, $0.id) > ($1.business_date, $1.id) }
+        return List {
+            if filtered.isEmpty {
+                if j.ledger.transactions.isEmpty { Button("记第一笔") { page = .new } }
+                else { Button("重置筛选") { model.search = "" } }
+            }
+            ForEach(filtered) { tx in
+                Section(tx.business_date) {
+                    if !model.hidden, let note = tx.note { Text(note) }
+                    ForEach(tx.entries.indices, id: \.self) { i in
+                        LabeledContent(tx.entries[i].account, value: model.money(tx.entries[i].amount))
+                    }
+                    Button("撤销这笔流水", role: .destructive) { Task { await model.prepare(reversing: tx) } }
+                        .disabled(model.hidden)
+                }
+            }
+        }.searchable(text: $vm.search, prompt: "账户、分类或日期")
+    }
+
+    private func editor(_ j: Journal) -> some View {
+        @Bindable var vm = model
+        let available = j.ledger.accounts.filter { !j.archived.contains($0.key) }
+        return Form {
+            Picker("类型", selection: $vm.form.kind) {
+                ForEach(Booking.Kind.allCases) { Text($0.rawValue).tag($0) }
+            }
+            TextField("金额 · " + j.ledger.currency.rawValue, text: $vm.form.amount)
+            TextField("日期 YYYY-MM-DD", text: $vm.form.date)
+            Picker("账户", selection: $vm.form.account) {
+                Text("请选择").tag("")
+                ForEach(available.filter { model.form.accepts($0.value, primary: true) }.keys.sorted(), id: \.self) {
+                    Text($0).tag($0)
+                }
+            }
+            Picker("分类或对方账户", selection: $vm.form.counterparty) {
+                Text("请选择").tag("")
+                ForEach(available.filter { model.form.accepts($0.value, primary: false) }.keys.sorted(), id: \.self) {
+                    Text($0).tag($0)
+                }
+            }
+            if model.form.kind == .repayment {
+                TextField("其中利息（可选）", text: $vm.form.interest)
+                Picker("利息分类", selection: $vm.form.interestCategory) {
+                    Text("请选择").tag("")
+                    ForEach(available.filter { $0.value == .expense }.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                }
+            }
+            if model.form.kind == .refund {
+                Picker("原消费", selection: $vm.form.original) {
+                    Text("请选择").tag("")
+                    ForEach(j.ledger.transactions.filter { t in
+                        t.entries.contains { $0.account == model.form.counterparty && $0.amount > 0 }
+                    }) { t in
+                        Text(t.business_date + " · " + (t.note ?? t.id)).tag(t.id)
+                    }
+                }
+            }
+            TextField("备注", text: $vm.form.note)
+            Button("预览影响") { Task { await model.prepare() } }
+                .buttonStyle(.borderedProminent)
+        }
+        .formStyle(.grouped)
+        .onAppear { model.hidden = false }
+    }
+
+    private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
+        List {
+            Section("确认变动") {
+                ForEach(p.command.changes, id: \.txID) { change in
+                    if let t = change.replacement { Text(t.business_date + " " + (t.note ?? "")) }
+                    else if let old = journal.ledger.transactions.first(where: { $0.id == change.txID }) {
+                        Text("撤销 " + old.business_date + " " + (old.note ?? ""))
+                    }
+                }
+                ForEach(journal.ledger.accounts.keys.sorted(), id: \.self) { account in
+                    let before = p.before.balances[account]
+                    let after = p.after.balances[account]
+                    if before != after {
+                        LabeledContent(account, value: model.money(before) + " → " + model.money(after))
+                    }
+                }
+                LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
+            }
+            Button("确认入账") { Task { await model.confirm() } }
+            Button("取消", role: .cancel) { Task { await model.cancel() } }
+        }
+    }
+}
+#endif

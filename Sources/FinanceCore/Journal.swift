@@ -1,0 +1,86 @@
+import Foundation
+
+func financeID() -> String { UUID().uuidString.lowercased() }
+
+struct Revision: Codable, Sendable, Equatable {
+    let txID: String
+    let parent: String?
+    let replacement: Posting?
+}
+
+struct Mutation: Codable, Sendable, Equatable {
+    let requestID: String
+    let bookID: String
+    let currency: Currency
+    let changes: [Revision]
+}
+
+struct Journal: Codable, Sendable {
+    struct Operation: Codable, Sendable {
+        let id: String
+        let time: Date
+        let command: Mutation
+        let reversals: [Posting]
+    }
+
+    let schemaVersion: String
+    let bookID: String
+    var ledger: Ledger
+    var liquid: Set<String>
+    var unknown: Set<String> = []
+    var openingDates: [String: String] = [:]
+    var archived: Set<String> = []
+    private(set) var heads = [String: String]()
+    private(set) var history = [String: Operation]()
+    private(set) var pendingSeal = [String]()
+
+    init(currency: Currency, timezone: String, accounts: [String: AccountKind], liquid: Set<String>) {
+        schemaVersion = "1"
+        bookID = financeID()
+        ledger = Ledger(currency: currency, timezone: timezone, accounts: accounts, transactions: [])
+        self.liquid = liquid
+    }
+
+    func summary() throws -> Statement {
+        try ledger.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown)
+    }
+
+    mutating func apply(_ mutation: Mutation, sync: Bool) throws -> String {
+        guard schemaVersion == "1" else { throw FinanceError.unsupported }
+        guard mutation.bookID == bookID, mutation.currency == ledger.currency,
+              !mutation.requestID.isEmpty, !mutation.changes.isEmpty else { throw FinanceError.denied }
+        if let existing = history[mutation.requestID] {
+            guard existing.command == mutation else { throw FinanceError.duplicate }
+            return existing.id
+        }
+
+        let op = financeID()
+        var changed = Set<String>(), reversals = [Posting]()
+        var candidate = ledger
+        let current = Dictionary(uniqueKeysWithValues: ledger.transactions.map { ($0.id, $0) })
+        for change in mutation.changes {
+            guard changed.insert(change.txID).inserted, heads[change.txID] == change.parent else {
+                throw FinanceError.stale
+            }
+            if let old = current[change.txID] {
+                let lines = try old.entries.map { try Entry($0.account, -$0.amount) }
+                reversals.append(Posting(id: old.id, business_date: old.business_date, entries: lines))
+            } else if change.replacement == nil { throw FinanceError.stale }
+            if let new = change.replacement {
+                guard new.id == change.txID, new.business_date < "9999-12-31",
+                      new.entries.allSatisfy({ !archived.contains($0.account) &&
+                          new.business_date >= (openingDates[$0.account] ?? "0001-01-01") }) else {
+                    throw FinanceError.invalid
+                }
+            }
+        }
+        candidate.transactions.removeAll { changed.contains($0.id) }
+        candidate.transactions += mutation.changes.compactMap(\.replacement)
+        _ = try candidate.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown)
+        ledger = candidate
+        for id in changed { heads[id] = op }
+        history[mutation.requestID] = Operation(id: op, time: Date(), command: mutation, reversals: reversals)
+        if sync { pendingSeal.append(op) }
+        return op
+    }
+}

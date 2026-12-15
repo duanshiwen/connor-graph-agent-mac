@@ -1,0 +1,101 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+
+struct FinanceRecord: Codable, Equatable, Sendable {
+    struct Envelope: Codable, Equatable, Sendable {
+        let alg, keyVersion, nonce, ciphertext: String
+    }
+
+    let recordId: String
+    let envelope: Envelope
+
+    static func aad(owner: String, epoch: String, record: String, version: String) throws -> Data {
+        guard let account = UInt64(owner), account > 0, String(account) == owner,
+              let e = Int64(epoch), e > 0, String(e) == epoch,
+              let v = Int64(version), v > 0, String(v) == version,
+              let id = UUID(uuidString: record), record == id.uuidString.lowercased(),
+              id.uuid.6 >> 4 == 4, id.uuid.8 >> 6 == 2 else { throw FinanceError.invalid }
+        return try JSONEncoder().encode(["finance_v1", owner, epoch, record, version])
+    }
+
+    #if canImport(CryptoKit)
+    static func seal(_ data: Data, owner: String, epoch: String, version: String, key: SymmetricKey) throws -> Self {
+        guard key.bitCount == 256, !data.isEmpty, data.count <= 1_048_576 else { throw FinanceError.invalid }
+        let id = financeID()
+        let auth = try aad(owner: owner, epoch: epoch, record: id, version: version)
+        let box = try AES.GCM.seal(data, using: key, authenticating: auth)
+        let envelope = Envelope(alg: "A256GCM", keyVersion: version,
+                                nonce: Data(box.nonce).base64EncodedString(),
+                                ciphertext: (box.ciphertext + box.tag).base64EncodedString())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard try encoder.encode(envelope).count <= 1_048_576 else { throw FinanceError.overflow }
+        return Self(recordId: id, envelope: envelope)
+    }
+
+    func open(owner: String, epoch: String, key: SymmetricKey) throws -> Data {
+        guard key.bitCount == 256, envelope.alg == "A256GCM", envelope.ciphertext.count <= 1_048_576,
+              let nonce = Data(base64Encoded: envelope.nonce), nonce.count == 12,
+              let ct = Data(base64Encoded: envelope.ciphertext), ct.count > 16,
+              nonce.base64EncodedString() == envelope.nonce, ct.base64EncodedString() == envelope.ciphertext
+        else { throw FinanceError.corrupt }
+        let auth = try Self.aad(owner: owner, epoch: epoch, record: recordId, version: envelope.keyVersion)
+        let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: nonce), ciphertext: ct.dropLast(16), tag: ct.suffix(16))
+        return try AES.GCM.open(box, using: key, authenticating: auth)
+    }
+    #endif
+}
+
+// The caller persists the whole next value together with ciphertext before acknowledging a page.
+// Business activation is separate and belongs in the projection transaction.
+struct FinanceInbox: Codable, Sendable {
+    struct Item: Sendable, Codable, Equatable {
+        let cursor: String
+        let record: FinanceRecord
+    }
+    enum State: String, Codable, Sendable {
+        case received, missingKey, missingDependencies, quarantined, requiresUpgrade, stagedBlock, applied, conflict
+        var complete: Bool { self == .applied || self == .conflict || self == .stagedBlock }
+    }
+    let owner, epoch: String
+    private(set) var received: Int64 = 0
+    private(set) var applied: Int64 = 0
+    private(set) var items = [Int64: Item]()
+    private(set) var states = [Int64: State]()
+    private var indices = [String: Int64]()
+
+    init(owner: String, epoch: String) {
+        self.owner = owner
+        self.epoch = epoch
+    }
+
+    mutating func receive(_ page: [Item], owner: String, epoch: String) throws {
+        guard owner == self.owner, epoch == self.epoch else { throw FinanceError.denied }
+        var candidate = self
+        for item in page {
+            guard let cursor = Int64(item.cursor), cursor > 0, String(cursor) == item.cursor else {
+                throw FinanceError.invalid
+            }
+            if let old = candidate.items[cursor] {
+                guard old == item else { throw FinanceError.corrupt }
+                continue
+            }
+            guard cursor - 1 == candidate.received, candidate.indices[item.record.recordId] == nil else {
+                throw FinanceError.stale
+            }
+            candidate.items[cursor] = item
+            candidate.indices[item.record.recordId] = cursor
+            candidate.states[cursor] = .received
+            candidate.received = cursor
+        }
+        self = candidate
+    }
+
+    mutating func mark(_ cursor: Int64, as next: State) throws {
+        guard let old = states[cursor], !old.complete || old == next else { throw FinanceError.stale }
+        states[cursor] = next
+        while applied < received && states[applied + 1]?.complete == true { applied += 1 }
+    }
+}

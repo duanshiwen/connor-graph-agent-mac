@@ -1,0 +1,32 @@
+#!/bin/bash
+# Isolate FinanceCore from app dependencies. Run from either Apple repository on a Mac with Xcode.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -d Sources/FinanceCore
+test -d Tests/FinanceCoreTests
+workspace="$(mktemp -d "${TMPDIR:-/tmp}/connor-finance.XXXXXXXX")"
+trap 'rm -rf -- "$workspace"' EXIT
+mkdir -p "$workspace/Sources" "$workspace/Tests"
+cp -R Sources/FinanceCore "$workspace/Sources/"
+cp -R Tests/FinanceCoreTests "$workspace/Tests/"
+cd "$workspace"
+cat > Package.swift <<'SWIFT'
+// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(
+    name: "FinanceCore", platforms: [.macOS(.v14), .iOS(.v17)],
+    targets: [
+        .target(name: "FinanceCore"),
+        .testTarget(name: "FinanceCoreTests", dependencies: ["FinanceCore"],
+                    resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("interop")])
+    ]
+)
+SWIFT
+swift test
+for sdk in iphoneos iphonesimulator; do
+    target=arm64-apple-ios17.0
+    if [[ $sdk = iphonesimulator ]]; then target=$target-simulator; fi
+    xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -emit-library -module-name FinanceCore \
+        -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" Sources/FinanceCore/*.swift -o "$sdk.dylib"
+    xcrun vtool -show-build "$sdk.dylib"
+done
