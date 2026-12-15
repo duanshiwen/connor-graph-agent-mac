@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
+import CryptoKit
 import XCTest
 @testable import FinanceCore
 
@@ -11,6 +12,26 @@ private final class TestClock: @unchecked Sendable {
 }
 
 final class ApprovalTests: XCTestCase, @unchecked Sendable {
+    func testStorageGenerationIsolation() throws {
+        func binding(_ owner: String, _ epoch: String) throws -> Data {
+            let scope = FinanceSession.Scope(owner: owner, device: "d", session: "s", epoch: epoch, generation: 1)
+            return try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true).storageBinding
+        }
+        let old = try binding("42", "1")
+        XCTAssertEqual(old, Data(SHA256.hash(data: Data("finance_v1/local/42".utf8))))
+        let next = try binding("42", "2")
+        XCTAssertNotEqual(next, old)
+        XCTAssertNotEqual(next, try binding("2/42", "1"))
+        XCTAssertNotEqual(next, try binding("43", "2"))
+        XCTAssertNotEqual(next, try binding("42", "3"))
+        let key = SymmetricKey(size: .bits256)
+        let box = try AES.GCM.seal(Data("test".utf8), using: key, authenticating: old)
+        XCTAssertThrowsError(try AES.GCM.open(box, using: key, authenticating: next))
+        for invalid in ["", "0", "-1", "01", "+1", " 1", "1.0", "9223372036854775808"] {
+            XCTAssertThrowsError(try binding("42", invalid))
+        }
+    }
+
     func testNativeConfirmation() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: file) }

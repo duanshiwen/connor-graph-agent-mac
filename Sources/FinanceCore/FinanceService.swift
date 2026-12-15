@@ -19,11 +19,19 @@ final class FinanceSession: @unchecked Sendable {
     private var active = true
 
     init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool) throws {
-        guard foreground, unlocked,
+        guard foreground, unlocked, let epoch = Int64(scope.epoch), epoch > 0, String(epoch) == scope.epoch,
                [scope.owner, scope.device, scope.session, scope.epoch].allSatisfy({ !$0.isEmpty })
         else { throw FinanceError.denied }
         self.scope = scope
         self.writable = writable
+    }
+
+    // One binding selects the file, file lock, Keychain item and AES-GCM AAD.
+    // Preserve the original first generation. A separate prefix prevents any
+    // legacy owner string colliding with a later generation's path.
+    var storageBinding: Data {
+        let prefix = scope.epoch == "1" ? "finance_v1/local/" : "finance_v1/local-epoch/" + scope.epoch + "/"
+        return Data(SHA256.hash(data: Data((prefix + scope.owner).utf8)))
     }
 
     func revoke() { mutex.withLock { active = false } }
@@ -62,7 +70,7 @@ actor FinanceService {
         self.session = session
         self.now = now
         self.file = file
-        binding = Data()
+        binding = session.storageBinding
         lockFD = -1
         state = isolated
         key = SymmetricKey(size: .bits256)
@@ -73,9 +81,7 @@ actor FinanceService {
         self.session = session
         self.now = { .now }
         try session.authorized(writing: create != nil) {}
-        let owner = session.scope.owner
-        guard !owner.isEmpty else { throw FinanceError.denied }
-        let binding = Data(SHA256.hash(data: Data(("finance_v1/local/" + owner).utf8)))
+        let binding = session.storageBinding
         let name = binding.map { String(format: "%02x", $0) }.joined()
         let fm = FileManager.default
         let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
