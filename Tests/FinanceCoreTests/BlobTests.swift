@@ -1,6 +1,9 @@
 #if FINANCE_ISOLATED_TESTS
 import CryptoKit
 import XCTest
+import CoreText
+import ImageIO
+import UniformTypeIdentifiers
 @testable import FinanceCore
 
 final class BlobTests: XCTestCase, @unchecked Sendable {
@@ -64,6 +67,66 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try state.summary().expense, 0)
         let retained = try await last.readOriginal(doc.id)
         XCTAssertEqual(retained, bytes)
+    }
+
+    func testPrivateTextAndScannedOriginalPreview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: financeID(), epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let empty = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset], liquid: ["bank"])
+        let service = FinanceService(isolated: empty, file: root.appendingPathComponent("ledger"), session: session)
+        var rect = CGRect(x: 0, y: 0, width: 900, height: 250)
+        func draw(_ context: CGContext) {
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(rect)
+            context.setFillColor(gray: 0, alpha: 1)
+            let font = CTFontCreateWithName("Helvetica" as CFString, 80, nil)
+            let marker = NSAttributedString(string: "TOTAL 123456", attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font
+            ])
+            context.textPosition = CGPoint(x: 70, y: 95)
+            CTLineDraw(CTLineCreateWithAttributedString(marker), context)
+        }
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 900, height: 250, bitsPerComponent: 8,
+                                             bytesPerRow: 3600, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        draw(bitmap)
+        let image = try XCTUnwrap(bitmap.makeImage())
+        let png = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        func pdf(_ count: Int, scanned: Bool) throws -> Data {
+            let data = NSMutableData()
+            let sink = try XCTUnwrap(CGDataConsumer(data: data))
+            let context = try XCTUnwrap(CGContext(consumer: sink, mediaBox: &rect, nil))
+            for _ in 0..<count {
+                context.beginPDFPage(nil)
+                if scanned { context.draw(image, in: rect) } else { draw(context) }
+                context.endPDFPage()
+            }
+            context.closePDF()
+            return data as Data
+        }
+        var id = ""
+        for bytes in [try pdf(1, scanned: false), png as Data, try pdf(1, scanned: true)] {
+            let draft = try await service.prepareOriginal(bytes)
+            id = draft.id
+            do { _ = try await service.previewOriginalText(id); XCTFail() } catch {}
+            try await service.confirmOriginal(id)
+            let text = try await service.previewOriginalText(id)
+            XCTAssertTrue(text.contains("123456"))
+        }
+        for bad in [Data("not a document".utf8), try pdf(9, scanned: false)] {
+            let draft = try await service.prepareOriginal(bad)
+            try await service.confirmOriginal(draft.id)
+            do { _ = try await service.previewOriginalText(draft.id); XCTFail() } catch {}
+        }
+        let state = try await service.snapshot()
+        XCTAssertTrue(state.history.isEmpty)
+        await service.lock()
+        do { _ = try await service.previewOriginalText(id); XCTFail() } catch {}
     }
 
     func testSharedOriginalArchive() async throws {

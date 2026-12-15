@@ -166,3 +166,124 @@ enum FinanceBlob {
         }
     }
 }
+
+#if canImport(PDFKit) && canImport(Vision)
+import PDFKit
+import Vision
+import CoreML
+import ImageIO
+import UniformTypeIdentifiers
+
+extension FinanceService {
+    // No OCR cache, model request or journal event. Keep extracted text scoped
+    // to the original library and check the live session after each page.
+    func previewOriginalText(_ id: String) throws -> String {
+        let bytes = try readOriginal(id)
+        let current = session
+        let result = try OriginalText.extract(bytes) {
+            try Task.checkCancellation()
+            try current.authorized {}
+        }
+        try current.authorized {}
+        return result
+    }
+}
+
+private enum OriginalText {
+    static func extract(_ bytes: Data, authorize: () throws -> Void) throws -> String {
+        guard (1...(16 << 20)).contains(bytes.count) else { throw FinanceError.invalid }
+        try authorize()
+        var result = ""
+        if bytes.starts(with: "%PDF-".utf8) {
+            guard let document = PDFDocument(data: bytes), !document.isEncrypted,
+                  document.allowsCopying, (1...8).contains(document.pageCount) else { throw FinanceError.denied }
+            for i in 0..<document.pageCount {
+                try authorize()
+                let text = try autoreleasepool {
+                    guard let page = document.page(at: i) else { throw FinanceError.corrupt }
+                    let box = page.bounds(for: .mediaBox)
+                    guard [box.minX, box.minY, box.maxX, box.maxY].allSatisfy({ $0.isFinite }),
+                          (1...4096).contains(box.width), (1...4096).contains(box.height)
+                    else { throw FinanceError.invalid }
+                    let content = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !content.isEmpty { return content }
+                    return try recognize(render(page, box: box))
+                }
+                if !text.isEmpty {
+                    result += "第 " + String(i + 1) + " 页\n" + text + "\n"
+                    guard result.utf8.count <= 65536 else { throw FinanceError.invalid }
+                }
+            }
+        } else {
+            result = try recognize(image(bytes))
+        }
+        guard !result.isEmpty, result.utf8.count <= 65536 else { throw FinanceError.invalid }
+        return result
+    }
+
+    private static func render(_ page: PDFPage, box: CGRect) throws -> CGImage {
+        guard let source = page.pageRef else { throw FinanceError.corrupt }
+        let rotated = page.rotation % 180 != 0
+        let scale = min(3, 2048 / max(box.width, box.height))
+        let width = Int(ceil((rotated ? box.height : box.width) * scale))
+        let height = Int(ceil((rotated ? box.width : box.height) * scale))
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { throw FinanceError.corrupt }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(target)
+        context.concatenate(source.getDrawingTransform(.mediaBox, rect: target, rotate: 0, preserveAspectRatio: true))
+        context.drawPDFPage(source)
+        guard let output = context.makeImage() else { throw FinanceError.corrupt }
+        return output
+    }
+
+    private static func image(_ bytes: Data) throws -> CGImage {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              CGImageSourceGetCount(source) == 1, let type = CGImageSourceGetType(source),
+              [UTType.jpeg.identifier, UTType.png.identifier, UTType.heic.identifier].contains(type as String),
+              let meta = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = meta[kCGImagePropertyPixelWidth] as? Int,
+              let height = meta[kCGImagePropertyPixelHeight] as? Int,
+              (1...8192).contains(width), (1...8192).contains(height), width * height <= 16_000_000
+        else { throw FinanceError.invalid }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: 2048]
+        guard let output = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              output.width <= 2048, output.height <= 2048 else { throw FinanceError.corrupt }
+        return output
+    }
+
+    private static func recognize(_ image: CGImage) throws -> String {
+        do { return try recognize(image, level: .accurate) }
+        catch {
+            try Task.checkCancellation()
+            return try recognize(image, level: .fast)
+        }
+    }
+
+    private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.revision = VNRecognizeTextRequestRevision3
+        request.recognitionLevel = level
+        // Use the CPU on headless Macs and avoid depending on GPU availability.
+        for (stage, devices) in try request.supportedComputeStageDevices {
+            for device in devices {
+                if case .cpu = device {
+                    request.setComputeDevice(device, for: stage)
+                    break
+                }
+            }
+        }
+        let available = try request.supportedRecognitionLanguages()
+        request.recognitionLanguages = ["zh-Hans", "en-US"].filter { available.contains($0) }
+        guard !request.recognitionLanguages.isEmpty else { throw FinanceError.unsupported }
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+}
+#endif

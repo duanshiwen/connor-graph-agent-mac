@@ -154,6 +154,7 @@ struct OriginalLibrary: View {
     @Bindable var model: FinanceViewModel
     let journal: Journal
     @State private var selected = ""
+    @State private var recognized = ""
     @State private var draft: FinanceService.OriginalPreview?
     @State private var ids = [String]()
     @State private var picking = false
@@ -172,7 +173,7 @@ struct OriginalLibrary: View {
                 Text("请先显示金额再管理原件。")
             } else {
                 Section("本机加密原件") {
-                    Text("支持 PDF、图片、CSV 和 XLSX，每份最多 16 MiB。只保存原件，不解析或入账，不含在当前账本备份中。")
+                    Text("支持 PDF、图片、CSV 和 XLSX，每份最多 16 MiB。保存时不解析或入账，不含在当前账本备份中。")
                     if let export {
                         Text("备份单份原件 " + String(export.originalID.prefix(12)) + "。请分开保管文件和恢复码，丢失后无法找回。")
                         Text(export.material).font(.system(.body, design: .monospaced))
@@ -212,8 +213,23 @@ struct OriginalLibrary: View {
                     if !ids.isEmpty || !journal.originalLinks.isEmpty {
                         linkSection
                     }
+                    Section("本机文字预览") {
+                        Text("仅在点击后读取文字，不自动入账。支持最多 8 页未加密 PDF，或 1600 万像素以内的单张 PNG、JPEG、HEIC。识别结果请对照原件核实。")
+                        if !recognized.isEmpty {
+                            Text(verbatim: recognized).privacySensitive()
+                            Button("关闭预览") { recognized = "" }.frame(minHeight: 48)
+                        }
+                    }
                     Section("原件完整性") {
                         ForEach(ids, id: \.self) { id in
+                            Button("本机识别文字 · " + String(id.prefix(12))) {
+                                let generation = token
+                                run {
+                                    let value = try await service.previewOriginalText(id)
+                                    guard generation == token, !model.locked, !model.hidden else { return }
+                                    recognized = String(id.prefix(12)) + "\n" + value
+                                }
+                            }.frame(minHeight: 48)
                             Button("备份 " + String(id.prefix(12))) {
                                 run {
                                     material = ""
@@ -307,6 +323,7 @@ struct OriginalLibrary: View {
         guard !busy, !hidden else { return }
         busy = true
         status = ""
+        recognized = ""
         let current = token
         Task { @MainActor in
             defer { busy = false }
@@ -318,6 +335,7 @@ struct OriginalLibrary: View {
 
     private func discard() {
         token = UUID()
+        recognized = ""
         if let draft { Task { await service.cancelOriginal(draft.id) } }
         if export != nil { Task { await service.cancel() } }
         file = nil
