@@ -52,7 +52,8 @@ final class BankTests: XCTestCase, @unchecked Sendable {
         let sample = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
         let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
         let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
-        let service = FinanceService(isolated: sample, file: file, session: session, sourceKey: SymmetricKey(size: .bits256))
+        let key = SymmetricKey(size: .bits256), source = SymmetricKey(size: .bits256)
+        let service = FinanceService(isolated: sample, file: file, session: session, sourceKey: source, testKey: key)
         let map = WalletMapping(sourceAccount: "wallet01", expense: "food", channels: ["银行": "bank"])
         let selected = try await service.syntheticWallet(bytes)
         XCTAssertEqual(selected.channels, ["银行"])
@@ -65,6 +66,36 @@ final class BankTests: XCTestCase, @unchecked Sendable {
         let result = try await service.reviewWallet(id: retry.id, mapping: map)
         XCTAssertEqual(result.previous, receipt)
         XCTAssertNil(result.approval)
+        XCTAssertEqual(state.bankRecords.count, 2)
+        let bank = try XCTUnwrap(state.bankRecords.values.first { $0.line == 2 }).bank
+        XCTAssertThrowsError(try state.bankDecision(bank))
+        let wallet = try await service.syntheticWallet(fixture("wechat-v1"))
+        let walletReview = try await service.reviewWallet(id: wallet.id, mapping: WalletMapping(
+            sourceAccount: "wallet01", expense: "food", channels: ["绑定卡": "bank"]))
+        _ = try await service.confirmFromNativeView(XCTUnwrap(walletReview.approval))
+        let current = try await service.snapshot()
+        let link = try current.bankDecision(bank)
+        let draft = try await service.prepare(link)
+        _ = try await service.confirmFromNativeView(draft)
+        func reopen() throws -> Journal {
+            let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+            let raw = try AES.GCM.open(box, using: key, authenticating: session.storageBinding)
+            return try JSONDecoder().decode(Journal.self, from: raw).verifiedReplay()
+        }
+        let linked = try reopen()
+        XCTAssertNotNil(linked.bankRecords[bank]?.target)
+        XCTAssertEqual(try linked.summary().expense, 9200)
+        let revoke = try await service.prepare(linked.bankDecision(bank))
+        _ = try await service.confirmFromNativeView(revoke)
+        var revoked = try reopen()
+        XCTAssertNil(revoked.bankRecords[bank]?.target)
+        XCTAssertEqual(try revoked.summary().expense, 9200)
+        let again = try await service.syntheticWallet(bytes)
+        let checked = try await service.reviewWallet(id: again.id, mapping: map)
+        XCTAssertNil(checked.approval)
+        var stale = try revoked.bankDecision(bank)
+        stale.bankEvidence?[0].revision = 0
+        XCTAssertThrowsError(try revoked.apply(stale, sync: false))
     }
     #endif
 }

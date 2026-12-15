@@ -26,6 +26,7 @@ extension StatementCSV {
         let headerLine: Int
         let added, excluded: [Int]
         let preview: Preview
+        let evidence: [BankEvidence]
         var total: Int { preview.total + excluded.count }
     }
 
@@ -64,7 +65,10 @@ extension StatementCSV {
              guard header == 0, table.first == wallet.header, !bytes.starts(with: [80, 75, 3, 4]),
                    channels.count == 1, let account = channels["银行"], identifier(account) else { throw FinanceError.invalid }
          }
-         var seenBank = [String: [String]]()
+        var evidence = [BankEvidence]()
+        let saved = journal.bankRecords
+        var claimed = Set(saved.values.compactMap { $0.target == nil ? nil : $0.wallet })
+        var seenBank = [String: [String]]()
          let direction = wallet == .bank ? 2 : (wallet == .wechat ? 4 : 5)
         let success = wallet == .wechat ? "支付成功" : "交易成功"
         let columns = wallet.header.count
@@ -123,6 +127,31 @@ extension StatementCSV {
                 .map { String(format: "%02x", $0) }.joined()
             let tx = try Posting(id: financeID(), business_date: day,
                                  entries: [Entry(expense, amount), Entry(account, -amount)], strong_key: key)
+            if wallet == .bank {
+                let bank = HMAC<SHA256>.authenticationCode(
+                    for: Data("bank:v1:\(sourceAccount):\(account):payment:\(row[1])".utf8), using: sourceKey
+                ).map { String(format: "%02x", $0) }.joined()
+                if matchOnly {
+                    let rowEvidence = BankEvidence(bank: bank, wallet: key, account: account, day: day,
+                                                   amount: amount, line: line, revision: journal.history.count)
+                    if let prior = saved[bank] {
+                        if prior.sameSource(rowEvidence), let target = prior.target, target == known[key]?.id,
+                           prior.matches(known[key], in: journal) { duplicates.append(line) }
+                        else { review.append(line) }
+                    } else if known[bank] != nil {
+                        review.append(line)
+                    } else {
+                        var item = rowEvidence
+                        if item.matches(known[key], in: journal), claimed.insert(key).inserted {
+                            item.target = known[key]?.id
+                            duplicates.append(line)
+                        } else { review.append(line) }
+                        evidence.append(item)
+                    }
+                    continue
+                }
+                if saved[bank] != nil { review.append(line); continue }
+            }
             if let old = known[key] {
                 if old.business_date == day && old.entries == tx.entries && old.original_tx_id == nil {
                     duplicates.append(line)
@@ -140,7 +169,7 @@ extension StatementCSV {
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let command = Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY, changes: changes)
         let preview = Preview(fileHash: hash, command: command, duplicates: duplicates, invalid: invalid, review: review)
-        return WalletPreview(wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview)
+        return WalletPreview(wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview, evidence: evidence)
     }
 }
 
@@ -215,5 +244,86 @@ extension StatementCSV {
             }
         }
         return WalletSelection(id: financeID(), wallet: wallet, channels: channels.sorted())
+    }
+}
+
+// Evidence is local to the encrypted journal. Reconstruct the most recent
+// decision from the append-only history, including revoked links.
+struct BankEvidence: Codable, Sendable, Equatable {
+    let bank, wallet, account, day: String
+    let amount: Int64
+    let line: Int
+    var revision: Int
+    var target: String?
+
+    func sameSource(_ other: Self) -> Bool {
+        bank == other.bank && wallet == other.wallet && account == other.account &&
+        day == other.day && amount == other.amount
+    }
+
+    func matches(_ posting: Posting?, in journal: Journal) -> Bool {
+        guard let posting, posting.strong_key == wallet, posting.business_date == day,
+              posting.original_tx_id == nil, posting.entries.count == 2, amount > 0 else { return false }
+        return posting.entries.contains { $0.account == account && $0.amount == -amount } &&
+            posting.entries.contains { journal.ledger.accounts[$0.account] == .expense && $0.amount == amount }
+    }
+}
+
+extension Journal {
+    var bankRecords: [String: BankEvidence] {
+        var records = [String: BankEvidence]()
+        for op in history.values {
+            for row in op.command.bankEvidence ?? [] where (records[row.bank]?.revision ?? -1) < row.revision {
+                records[row.bank] = row
+            }
+        }
+        return records
+    }
+
+    func bankDecision(_ bank: String) throws -> Mutation {
+        guard var row = bankRecords[bank] else { throw FinanceError.stale }
+        if row.target != nil { row.target = nil }
+        else {
+            guard let match = ledger.transactions.first(where: { row.matches($0, in: self) }) else {
+                throw FinanceError.stale
+            }
+            row.target = match.id
+        }
+        row.revision = history.count
+        return Mutation(requestID: financeID(), bookID: bookID, currency: .CNY, changes: [], bankEvidence: [row])
+    }
+
+    func validateBankEvidence(_ rows: [BankEvidence], for command: Mutation) throws {
+        let records = bankRecords
+        var used = Set(records.values.compactMap(\.target))
+        var seen = Set<String>()
+        var postings = [String: Posting]()
+        for tx in ledger.transactions { if let key = tx.strong_key { postings[key] = tx } }
+        let direct = Set(command.changes.compactMap { $0.replacement?.strong_key })
+        if let receipt = command.walletImport {
+            guard receipt.version == "bank-v1", receipt.revision == history.count,
+                  receipt.added.count == command.changes.count,
+                  command.changes.allSatisfy({ $0.parent == nil && $0.replacement != nil })
+            else { throw FinanceError.stale }
+        }
+        for row in rows {
+            guard seen.insert(row.bank).inserted, row.revision == history.count, row.line >= 2,
+                  row.amount > 0, validDate(row.day), row.wallet != row.bank,
+                  [row.bank, row.wallet].allSatisfy({ $0.utf8.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }),
+                  ledger.accounts[row.account] == .asset || ledger.accounts[row.account] == .liability,
+                  postings[row.bank] == nil, !direct.contains(row.bank) else { throw FinanceError.stale }
+            if let prior = records[row.bank] {
+                guard command.walletImport == nil, rows.count == 1, command.changes.isEmpty,
+                      prior.sameSource(row), prior.line == row.line, (prior.target == nil) != (row.target == nil)
+                else { throw FinanceError.stale }
+            } else {
+                guard command.walletImport != nil
+                else { throw FinanceError.stale }
+            }
+            if let id = row.target {
+                guard used.insert(id).inserted, postings[row.wallet]?.id == id,
+                      row.matches(postings[row.wallet], in: self) else { throw FinanceError.stale }
+            }
+        }
     }
 }

@@ -376,9 +376,10 @@ actor FinanceService {
             $0.command.walletImport?.fileHash == rows.preview.fileHash && $0.command.walletImport?.mapping == digest
         }?.id
         var command = rows.preview.command
+        command.bankEvidence = rows.evidence.isEmpty ? nil : rows.evidence
         command.walletImport = WalletReceipt(fileHash: rows.preview.fileHash, version: selection.wallet.version,
                                             mapping: digest, revision: journal.history.count, added: rows.added)
-        let approval = try rows.added.isEmpty ? nil : prepare(command)
+        let approval = try rows.added.isEmpty && command.bankEvidence == nil ? nil : prepare(command)
         try session.authorized(writing: true) {}
         walletFile = nil
         return WalletReview(rows: rows, approval: approval, previous: previous)

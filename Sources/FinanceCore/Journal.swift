@@ -13,6 +13,7 @@ struct Mutation: Codable, Sendable, Equatable {
     let bookID: String
     let currency: Currency
     let changes: [Revision]
+    var bankEvidence: [BankEvidence]? = nil
     var report: MonthReport? = nil
     var schedule: ScheduleRevision? = nil
     var budget: BudgetRevision? = nil
@@ -62,13 +63,19 @@ struct Journal: Codable, Sendable {
     mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID()) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
+              !mutation.requestID.isEmpty, (mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil) else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let rows = mutation.bankEvidence {
+            guard !sync, mutation.report == nil, mutation.claims == nil, mutation.schedule == nil,
+                  mutation.budget == nil, mutation.reconciliation == nil, mutation.adjustment == nil,
+                  mutation.currency == .CNY, !rows.isEmpty else { throw FinanceError.denied }
+            try validateBankEvidence(rows, for: mutation)
+        }
         if let report = mutation.report {
             guard !sync, mutation.changes.isEmpty, mutation.claims == nil, mutation.reconciliation == nil,
                   mutation.walletImport == nil, mutation.adjustment == nil, mutation.schedule == nil, mutation.budget == nil,

@@ -83,7 +83,12 @@ struct WalletReviewView: View {
                 if let prior = review.previous { Text("此前导入回执 " + prior) }
             }
             if let draft = review.approval {
-                Section("只导入新增流水") {
+                Section("导入预览") {
+                    ForEach(draft.command.bankEvidence ?? [], id: \.bank) { row in
+                        LabeledContent("第 " + String(row.line) + " 行 · " + (row.target == nil ? "保存待核对记录" : "关联已有流水"),
+                                       value: row.account + " · " + model.money(row.amount))
+                    }
+                    if draft.command.bankEvidence != nil { Text("银行核对记录只保存凭据，不重复入账。") }
                     LabeledContent("净消费", value: model.money(draft.before.expense) + " → " + model.money(draft.after.expense))
                     ForEach(draft.command.changes.indices, id: \.self) { index in
                         if let tx = draft.command.changes[index].replacement {
@@ -94,7 +99,7 @@ struct WalletReviewView: View {
                         }
                     }
                 }
-                Button("确认导入新增流水") { Task { await model.confirm() } }.frame(minHeight: 48)
+                Button("确认导入") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else {
                 Text("没有新增流水，账本未修改。")
             }
