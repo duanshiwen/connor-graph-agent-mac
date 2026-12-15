@@ -158,6 +158,7 @@ struct OriginalLibrary: View {
     @State private var mailAvailable = false
     @State private var selected = ""
     @State private var recognized = ""
+    @State private var previewID = ""
     @State private var draft: FinanceService.OriginalPreview?
     @State private var ids = [String]()
     @State private var picking = false
@@ -246,7 +247,7 @@ struct OriginalLibrary: View {
                     Section("本机文字预览") {
                         Text("仅在点击后读取文字，不自动入账。支持最多 8 页未加密 PDF，或 1600 万像素以内的单张 PNG、JPEG、HEIC。识别结果请对照原件核实。")
                         if !recognized.isEmpty {
-                            Text(verbatim: recognized).privacySensitive()
+                            ReceiptTextPreview(id: previewID, text: recognized).privacySensitive()
                             Button("关闭预览") { recognized = "" }.frame(minHeight: 48)
                         }
                     }
@@ -257,7 +258,8 @@ struct OriginalLibrary: View {
                                 run {
                                     let value = try await service.previewOriginalText(id)
                                     guard generation == token, !model.locked, !model.hidden else { return }
-                                    recognized = String(id.prefix(12)) + "\n" + value
+                                    previewID = String(id.prefix(12))
+                                    recognized = value
                                 }
                             }.frame(minHeight: 48)
                             Button("备份 " + String(id.prefix(12))) {
@@ -381,5 +383,25 @@ struct OriginalLibrary: View {
         material = ""
         draft = nil
         status = ""
+    }
+}
+
+private struct ReceiptTextPreview: View {
+    let id, text: String
+
+    var body: some View {
+        let candidates = ReceiptFields(text)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("原件 " + id + " · 候选字段").font(.headline)
+            Text("行号对应下方识别原文。金额按人民币显示，未识别的字段保持未知。")
+            ForEach(candidates.fields, id: \.line) { field in
+                LabeledContent("第 " + String(field.line) + " 行 · " + field.label, value: field.value)
+            }
+            if candidates.fields.isEmpty { Text("未找到符合格式的候选字段。") }
+            if candidates.truncated { Text("候选超过 20 条，仅显示前 20 条。") }
+            Divider()
+            Text("识别原文").font(.headline)
+            Text(verbatim: text)
+        }
     }
 }

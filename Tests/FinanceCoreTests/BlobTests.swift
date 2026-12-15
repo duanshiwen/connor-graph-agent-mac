@@ -116,6 +116,25 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         do { try await service.confirmSelectedMail(last, id: draft.id); XCTFail() } catch {}
     }
 
+    func testReceiptCandidatesPreserveOrderAndLiteralValues() throws {
+        struct Fixture: Decodable {
+            let text: String
+            let expected: [ReceiptFields.Field]
+        }
+        let resource = try XCTUnwrap(Bundle.module.url(forResource: "receipt-fields-v1", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: resource))
+        let fields = ReceiptFields(fixture.text)
+        XCTAssertEqual(fields.fields, fixture.expected)
+        XCTAssertFalse(fields.truncated)
+        let lines = String(repeating: "金额：38.00\n", count: 20)
+        XCTAssertFalse(ReceiptFields(lines).truncated)
+        let more = ReceiptFields(lines + "\n方向:收入")
+        XCTAssertTrue(more.truncated)
+        XCTAssertEqual(more.fields.map(\.line), Array(1...20))
+        XCTAssertTrue(ReceiptFields("\u{3000}金额：1.00\n日期：1900-02-29\n方向:支出:收入\n金额:0.01\r\r\n金额:1.00\u{00a0}").fields.isEmpty)
+        XCTAssertEqual(ReceiptFields("\n日期:9999-12-31\r\n日期:2000-02-29").fields.map(\.line), [2, 3])
+    }
+
     func testPrivateTextAndScannedOriginalPreview() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: root) }

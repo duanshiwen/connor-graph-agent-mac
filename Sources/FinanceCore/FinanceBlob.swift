@@ -287,3 +287,43 @@ private enum OriginalText {
     }
 }
 #endif
+
+// Display-only candidates. Never infer an account, combine lines, or convert
+// recognized values into a mutation or a tool request.
+struct ReceiptFields: Sendable {
+    struct Field: Decodable, Sendable, Equatable {
+        let line: Int
+        let label, value: String
+    }
+
+    let fields: [Field]
+    let truncated: Bool
+
+    init(_ text: String) {
+        let spaces = CharacterSet(charactersIn: " \t")
+        var accepted = [Field]()
+        // Split bytes so that a CRLF grapheme counts as one LF boundary.
+        for (index, raw) in text.utf8.split(separator: 10, omittingEmptySubsequences: false).enumerated() {
+            let line = String(decoding: raw.last == 13 ? raw.dropLast() : raw, as: UTF8.self)
+            let parts = line.split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "：" }
+            guard parts.count == 2 else { continue }
+            let label = parts[0].trimmingCharacters(in: spaces)
+            let value = parts[1].trimmingCharacters(in: spaces)
+            switch label {
+            case "日期": guard value.utf8.count == 10, validDate(value) else { continue }
+            case "方向": guard value == "支出" || value == "收入" else { continue }
+            case "金额":
+                let amount = value.split(separator: ".", omittingEmptySubsequences: false)
+                guard amount.count == 2, (1...12).contains(amount[0].utf8.count),
+                      amount[0].utf8.count == 1 || amount[0].first != "0",
+                      amount[1].utf8.count == 2, value != "0.00",
+                      amount.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }) else { continue }
+            default: continue
+            }
+            accepted.append(Field(line: index + 1, label: label, value: value))
+            if accepted.count == 21 { break }
+        }
+        fields = Array(accepted.prefix(20))
+        truncated = accepted.count > 20
+    }
+}
