@@ -1,0 +1,18 @@
+{
+  "user": "42",
+  "epoch": "1",
+  "version": "3",
+  "sender": "318dcee2-93f3-4525-9958-62e2e7e40114",
+  "recipient": "d2ab5dc6-ed1c-477d-bf39-526548918a42",
+  "signerPublic": "eNhLYjOmwFkn2bn/OHq2IHqELSlnY7bX/tvQn73ZaFo=",
+  "signerPrivate": "mQe+7S10sDjYZS/CRjgJQfKlADO55XAqORHqPP51Cl8=",
+  "recipientPublic": "SnC0TvlIetbYhQ4JnF4CoyTegjqKyFEMZ012+vfNBgU=",
+  "recipientPrivate": "yHLhZlhzFFiE/nRlbTsOlTRoWC5/HtRLL626GbYvhVY=",
+  "sourceKey": "ddnIzG5lC9YcsmzPINC77XUkLBZFq6B8yhhsk/OKea0=",
+  "keys": [
+    "gDkeVglGW2rhQhhcwDwnM2EvfTJEklWAZBiOy85kEbU=",
+    "cvPN0V/219SwXQWuyNoJwTv9iTRDq8/Lrr1zHETYIms=",
+    "ufTYnHrvZofMr8JaBtj2YhheP/msn1cnyIVN7ldsZlg="
+  ],
+  "archive": "Q05GRDAwMDHOf2NpMqbhhJH1boIE5UJ7dmLc1S34nMWEQBapATY3FDO2c/TpGKnBvzLW0WO/UbwP063gEm0eFtrZ1W4BrZPZOn9JQ3eYw+RI4UA7QC6p7kIcgrtQAl5bXXxv9FQXoAlXiiubAhwfL+lX7ARp+OdbGRX3CYbMhNA2ibjkg0C21awJgiQCeeJJcAzaXH7ow/adbxKO0Djttks6fZ2IPZeJCNKYpRjht4tlgbbC2FfztSUB1sUUwO4EiXDRmSrjfBpl2EmrCh6v2fv3IcjORrrX9NVok/icev79DEr4lXoaonjMKtKLQvxOqN36TslTKzyzDQRppxAVFG//JYexqH1m0n6X25EBGDt2q1b8oejd8u8luF6MHC6athF6Cg=="
+}
