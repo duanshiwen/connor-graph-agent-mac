@@ -1,0 +1,4 @@
+{
+ "partial":{"kind":"expense","day":"2026-12-13","funding":"","lines":"food 38.","original":""},
+ "updated":{"kind":"expense","day":"2026-12-13","funding":"bank","lines":"food 38.00","original":""}
+}

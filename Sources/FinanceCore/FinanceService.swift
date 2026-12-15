@@ -356,6 +356,19 @@ actor FinanceService {
         return state
     }
 
+    func localDraft(_ action: LocalDraft.Action, book: String) throws -> LocalDraft.Saved? {
+        let writing: Bool
+        if case .load = action { writing = false } else { writing = true }
+        return try Self.publication.withLock {
+            try session.authorized(writing: writing) {
+                try checkCurrentFile()
+                try Task.checkCancellation()
+                guard let key, state?.bookID == book else { throw FinanceError.denied }
+                return try LocalDraft.Store(ledger: file, scope: session.scope, book: book, key: key).apply(action)
+            }
+        }
+    }
+
     // Serialized by this actor and the account/epoch file lock, independently
     // from any book journal. Never expose transport records to ordinary sync.
     private func inboxTransaction<T>(write: Bool, requireExisting: Bool = false,
