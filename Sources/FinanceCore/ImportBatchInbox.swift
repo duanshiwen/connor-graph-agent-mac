@@ -8,15 +8,23 @@ struct ImportBatchInbox: Codable {
         private let key: SymmetricKey
 
         init(scope: FinanceSession.Scope, seed: Journal, key: SymmetricKey) throws {
-            guard key.bitCount == 256, seed.history.isEmpty, seed.ledger.transactions.isEmpty,
-                  seed.pendingSeal.isEmpty, seed.ledger.currency == .CNY else { throw FinanceError.denied }
+            guard key.bitCount == 256, seed.pendingSeal.isEmpty, seed.ledger.currency == .CNY else { throw FinanceError.denied }
             aad = try JSONEncoder().encode(["finance_import_batches_v1", scope.owner, scope.epoch, seed.bookID])
             self.key = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(SHA256.hash(data: aad)),
                                               info: aad, outputByteCount: 32)
         }
 
         func open(_ encrypted: Data?, seed: Journal) throws -> ImportBatchInbox {
-            guard let encrypted else { return try ImportBatchInbox(projection: ImportBatchProjection(seed: seed)) }
+            guard let encrypted else {
+                // Stage only the remote subset. Local history is considered
+                // independently at native preview, never copied or replaced.
+                var chart = Journal(currency: seed.ledger.currency, timezone: seed.ledger.timezone,
+                                    accounts: seed.ledger.accounts, liquid: seed.liquid, bookID: seed.bookID)
+                chart.unknown = seed.unknown
+                chart.openingDates = seed.openingDates
+                chart.archived = seed.archived
+                return try ImportBatchInbox(projection: ImportBatchProjection(seed: chart))
+            }
             var plain = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key, authenticating: aad)
             defer { plain.resetBytes(in: plain.indices) }
             let result = try JSONDecoder().decode(ImportBatchInbox.self, from: plain)

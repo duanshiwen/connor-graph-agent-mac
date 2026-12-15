@@ -21,10 +21,10 @@ extension Journal {
         guard let op = importBatches.first(where: { $0.id == batch }),
               let receipt = op.command.walletImport, (0..<history.count).contains(receipt.revision),
               op.sequence == receipt.revision + 1,
-              StatementCSV.Wallet.allCases.contains(where: { $0.version == receipt.version }),
+              receipt.supportsWithdrawal,
               receipt.mapping.count == 32, receipt.fileHash.utf8.count == 64,
               receipt.added.count == op.command.changes.count,
-              Set(receipt.added).count == receipt.added.count, receipt.added.allSatisfy({ $0 >= 2 })
+              Set(receipt.added).count == receipt.added.count
         else { throw FinanceError.denied }
         let active = Dictionary(uniqueKeysWithValues: ledger.transactions.map { ($0.id, $0) })
         let records = bankRecords

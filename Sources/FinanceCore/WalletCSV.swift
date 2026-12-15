@@ -179,6 +179,18 @@ struct WalletReceipt: Codable, Sendable, Equatable {
     let mapping: Data
     let revision: Int
     let added: [Int]
+    #if FINANCE_ISOLATED_TESTS
+    var importBatch: String? = nil
+    #endif
+
+    var supportsWithdrawal: Bool {
+        #if FINANCE_ISOLATED_TESTS
+        if importBatch != nil {
+            return version == "import-batch-v1" && added == Array(1...max(1, added.count))
+        }
+        #endif
+        return StatementCSV.Wallet.allCases.contains { $0.version == version } && added.allSatisfy { $0 >= 2 }
+    }
 }
 
 struct WalletSelection: Sendable {

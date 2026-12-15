@@ -139,6 +139,37 @@ struct ImportBatchProjection: Codable, Sendable {
 
     func status(_ id: String) -> Status? { batches[id]?.status }
 
+    // Reconstruct the only admissible local command from the authenticated
+    // committed projection. Never accept rows or a revision from a caller.
+    func candidate(_ id: String, local: Journal, sourceKey: SymmetricKey) throws -> (Mutation, String) {
+        guard sourceKey.bitCount == 256, let batch = batches[id], batch.status == .committed,
+              let manifest = batch.manifest, batch.header.book == local.bookID,
+              let op = journal.history[batch.header.command], op.id == batch.header.operation,
+              !op.command.changes.isEmpty, local.pendingSeal.isEmpty else { throw FinanceError.denied }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let header = try encoder.encode(batch.header)
+        let digest = SHA256.hash(data: header + (try encoder.encode(manifest))).map { String(format: "%02x", $0) }.joined()
+        let tag = Data(HMAC<SHA256>.authenticationCode(for: Data("import-batch-v1/".utf8) + header, using: sourceKey))
+        let existing = local.history[op.command.requestID]
+        let revision = existing?.command.walletImport?.revision ?? local.history.count
+        var command = op.command
+        command.walletImport = WalletReceipt(fileHash: digest, version: "import-batch-v1", mapping: tag, revision: revision,
+                                             added: Array(1...command.changes.count), importBatch: id)
+        if let existing {
+            guard existing.id == op.id, existing.command == command else { throw FinanceError.duplicate }
+        } else {
+            let keys = Set(command.changes.compactMap { $0.replacement?.strong_key })
+            guard keys.count == command.changes.count,
+                  command.changes.allSatisfy({ local.heads[$0.txID] == nil }),
+                  !local.history.values.contains(where: { previous in
+                      previous.id == op.id || previous.command.walletImport?.importBatch == id ||
+                          previous.command.changes.contains(where: { $0.replacement?.strong_key.map(keys.contains) == true })
+                  }) else { throw FinanceError.duplicate }
+        }
+        return (command, op.id)
+    }
+
     mutating func consume(_ event: ImportBatchEvent) throws -> Status {
         let h = event.header
         guard h.book == journal.bookID else { throw FinanceError.denied }

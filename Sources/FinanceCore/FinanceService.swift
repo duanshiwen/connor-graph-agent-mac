@@ -449,7 +449,7 @@ actor FinanceService {
     func stageImportRecord(scope: FinanceSession.Scope, cursor: Int64,
                            keys: [String: SymmetricKey]) throws -> ImportBatchProjection.Status {
         let seed = try snapshot()
-        guard scope == session.scope, let key, cursor > 0 else { throw FinanceError.denied }
+        guard lockFD == -1, scope == session.scope, let key, cursor > 0 else { throw FinanceError.denied }
         let codec = try ImportBatchInbox.Codec(scope: scope, seed: seed, key: key)
         return try Self.publication.withLock {
             try inboxTransaction(write: true, requireExisting: true) { inbox in
@@ -475,7 +475,7 @@ actor FinanceService {
 
     func importProjection(scope: FinanceSession.Scope) throws -> ImportBatchProjection {
         let seed = try snapshot()
-        guard scope == session.scope, let key else { throw FinanceError.denied }
+        guard lockFD == -1, scope == session.scope, let key else { throw FinanceError.denied }
         let codec = try ImportBatchInbox.Codec(scope: scope, seed: seed, key: key)
         return try inboxTransaction(write: false, requireExisting: true) { inbox in
             guard let bytes = inbox.isolatedBatches?[seed.bookID] else { throw FinanceError.stale }
@@ -483,6 +483,28 @@ actor FinanceService {
             _ = try projection.journal.verifiedReplay()
             return projection
         }
+    }
+
+    private var approvedBatch: (preview: String, stamp: FileStamp, operation: String)?
+    private var inboxStamp: FileStamp { FileStamp.read(file.appendingPathExtension("inbox")) }
+
+    struct ImportReview: Sendable {
+        let approval: Preview?
+        let previous: String?
+    }
+
+    private func batchCandidate(_ batch: String, scope: FinanceSession.Scope) throws -> (Mutation, String) {
+        try Task.checkCancellation()
+        guard canImportWallet(), let sourceKey else { throw FinanceError.denied }
+        let projected = try importProjection(scope: scope)
+        return try projected.candidate(batch, local: snapshot(), sourceKey: sourceKey)
+    }
+
+    func reviewImportBatch(_ batch: String, scope: FinanceSession.Scope) throws -> ImportReview {
+        cancel()
+        let (command, _) = try batchCandidate(batch, scope: scope)
+        if let previous = try receipt(for: command) { return ImportReview(approval: nil, previous: previous) }
+        return try ImportReview(approval: prepare(command), previous: nil)
     }
 
     func markSyntheticInbox(_ cursor: Int64, as state: FinanceInbox.State) throws {
@@ -1424,8 +1446,19 @@ actor FinanceService {
             before = try projected.summary()
         }
         var after = before
-        _ = try projected.apply(mutation, sync: false) { after = $0 }
         let id = financeID()
+        var operation = financeID()
+        #if FINANCE_ISOLATED_TESTS
+        approvedBatch = nil
+        if let batch = mutation.walletImport?.importBatch {
+            let stamp = inboxStamp
+            let (expected, sourceOperation) = try batchCandidate(batch, scope: session.scope)
+            guard case .present = stamp, stamp == inboxStamp, expected == mutation else { throw FinanceError.stale }
+            operation = sourceOperation
+            approvedBatch = (id, stamp, operation)
+        }
+        #endif
+        _ = try projected.apply(mutation, sync: false, operationID: operation) { after = $0 }
         let digest = try fingerprint(mutation, revision: id)
         // An already committed request has a durable receipt and needs no candidate.
         let projection = try projected.history.count == revision ? nil :
@@ -1480,6 +1513,14 @@ actor FinanceService {
         }
         if let receipt = draft.command.walletImport {
             guard canImportWallet(), receipt.revision == current.history.count else { throw FinanceError.stale }
+            #if FINANCE_ISOLATED_TESTS
+            if let batch = receipt.importBatch {
+                guard let approvedBatch, approvedBatch.preview == preview.id, approvedBatch.stamp == inboxStamp
+                else { throw FinanceError.stale }
+                let (expected, operation) = try batchCandidate(batch, scope: session.scope)
+                guard expected == draft.command, operation == approvedBatch.operation else { throw FinanceError.stale }
+            }
+            #endif
         }
         if let link = draft.command.originalLink, link.attaching { _ = try readOriginal(link.document) }
         let result = try projection.finalize(draft.command, at: Date(), key: key,
@@ -1489,6 +1530,12 @@ actor FinanceService {
             try session.authorized(writing: true) {
                 try checkCurrentFile()
                 guard draft.expires > now() else { throw FinanceError.stale }
+                #if FINANCE_ISOLATED_TESTS
+                if draft.command.walletImport?.importBatch != nil {
+                    try Task.checkCancellation()
+                    guard approvedBatch?.stamp == inboxStamp, approvedBatch?.operation == result.id else { throw FinanceError.stale }
+                }
+                #endif
                 try result.bytes.write(to: file, options: .atomic)
                 fileStamp = .read(file)
             }
