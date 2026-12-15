@@ -13,6 +13,7 @@ struct Mutation: Codable, Sendable, Equatable {
     let bookID: String
     let currency: Currency
     let changes: [Revision]
+    var reconciliation: Reconciliation? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -48,12 +49,15 @@ struct Journal: Codable, Sendable {
     mutating func apply(_ mutation: Mutation, sync: Bool) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, !mutation.changes.isEmpty else { throw FinanceError.denied }
+              !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil) else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let check = mutation.reconciliation {
+            guard mutation.changes.isEmpty, !sync, check.matches(self) else { throw FinanceError.stale }
+        }
         let op = financeID()
         var changed = Set<String>(), reversals = [Posting]()
         var candidate = ledger

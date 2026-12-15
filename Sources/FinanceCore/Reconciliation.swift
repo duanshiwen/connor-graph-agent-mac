@@ -1,4 +1,34 @@
 import SwiftUI
+import CryptoKit
+
+// Include reversals so an insertion followed by a void still retires a
+// previously checked period. Later periods and unrelated accounts are independent.
+struct Reconciliation: Codable, Equatable, Sendable {
+    let account, through, balance: String
+    let basis: Data
+
+    init(_ journal: Journal, account: String, through: String, balance: String) throws {
+        let comparison = try BalanceComparison(journal, account: account, through: through, balance: balance)
+        guard comparison.difference == 0 else { throw FinanceError.unbalanced }
+        self.account = account
+        self.through = through
+        self.balance = balance
+        func relevant(_ tx: Posting) -> Bool {
+            tx.business_date <= through && tx.entries.contains { $0.account == account }
+        }
+        let ids = journal.history.values.compactMap { op -> String? in
+            if op.reversals.contains(where: relevant) ||
+               op.command.changes.contains(where: { $0.replacement.map(relevant) == true }) { return op.id }
+            return nil
+        }.sorted()
+        let inputs = [journal.bookID, journal.openingDates[account] ?? ""] + ids
+        basis = Data(SHA256.hash(data: try JSONEncoder().encode(inputs)))
+    }
+
+    func matches(_ journal: Journal) -> Bool {
+        (try? Reconciliation(journal, account: account, through: through, balance: balance)) == self
+    }
+}
 
 struct BalanceComparison: Sendable {
     let book, reported, difference: Int64
@@ -34,6 +64,8 @@ struct AccountComparisonView: View {
     let journal: Journal
     let account: String
     let hidden: Bool
+    let prepare: (Reconciliation) -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var through = ""
     @State private var balance = ""
     @State private var comparison: BalanceComparison?
@@ -62,7 +94,16 @@ struct AccountComparisonView: View {
                     if let comparison {
                         LabeledContent("账面余额", value: money(comparison.book))
                         LabeledContent("账单减账面", value: money(comparison.difference))
-                        Text("仅供比对，未修改余额或保存核对状态。")
+                        if comparison.difference == 0 {
+                            Button("预览保存核对记录") {
+                                guard let check = try? Reconciliation(journal, account: account,
+                                                                     through: through, balance: balance) else { return }
+                                dismiss()
+                                prepare(check)
+                            }.frame(minHeight: 48)
+                        } else {
+                            Text("差额尚未解决，请先检查流水。账面余额不会自动调整。")
+                        }
                     }
                 }
                 if let comparison {

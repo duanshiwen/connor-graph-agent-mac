@@ -40,14 +40,17 @@ final class FinanceViewModel {
         Task { await service.lock() }
     }
 
-    func prepare(reversing tx: Posting? = nil) async {
+    func prepare(reversing tx: Posting? = nil, check: Reconciliation? = nil) async {
         guard let journal, !busy, !hidden, !locked else { return }
         busy = true
         defer { busy = false }
         message = ""
         do {
             let command: Mutation
-            if let tx {
+            if let check {
+                command = Mutation(requestID: financeID(), bookID: journal.bookID,
+                                   currency: journal.ledger.currency, changes: [], reconciliation: check)
+            } else if let tx {
                 let change = Revision(txID: tx.id, parent: journal.heads[tx.id], replacement: nil)
                 command = Mutation(requestID: financeID(), bookID: journal.bookID,
                                    currency: journal.ledger.currency, changes: [change])
@@ -174,10 +177,18 @@ struct FinanceWorkspace: View {
                 Section(kind == .asset ? "资产" : "负债 · 欠款") {
                     ForEach(j.ledger.accounts.filter { $0.value == kind }.keys.sorted(), id: \.self) { id in
                         NavigationLink {
-                            AccountComparisonView(journal: j, account: id, hidden: model.hidden)
+                            AccountComparisonView(journal: j, account: id, hidden: model.hidden) { check in
+                                Task { await model.prepare(check: check) }
+                            }
                         } label: {
                             let value = j.unknown.contains(id) ? nil : s.balances[id].map { kind == .asset ? $0 : -$0 }
-                            LabeledContent(id, value: model.money(value)).frame(minHeight: 48)
+                            VStack(alignment: .leading) {
+                                LabeledContent(id, value: model.money(value))
+                                if !model.hidden, let last = j.history.values.compactMap({ $0.command.reconciliation })
+                                    .filter({ $0.account == id }).max(by: { ($0.through, $0.matches(j) ? 1 : 0) < ($1.through, $1.matches(j) ? 1 : 0) }) {
+                                    Text(last.through + (last.matches(j) ? " 已核对" : " 需重新核对")).font(.caption)
+                                }
+                            }.frame(minHeight: 48)
                         }
                     }
                 }
@@ -258,6 +269,11 @@ struct FinanceWorkspace: View {
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
             Section("确认变动") {
+                if let check = p.command.reconciliation {
+                    Text(check.account + " · " + check.through)
+                    LabeledContent("账单与账面一致", value: journal.ledger.currency.rawValue + " " + check.balance)
+                    Text("仅保存核对记录，不修改余额。")
+                }
                 ForEach(p.command.changes, id: \.txID) { change in
                     if let t = change.replacement { Text(t.business_date + " " + (t.note ?? "")) }
                     else if let old = journal.ledger.transactions.first(where: { $0.id == change.txID }) {
@@ -273,7 +289,7 @@ struct FinanceWorkspace: View {
                 }
                 LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
             }
-            Button("确认入账") { Task { await model.confirm() } }
+            Button(p.command.reconciliation == nil ? "确认入账" : "确认核对") { Task { await model.confirm() } }
             Button("取消", role: .cancel) { Task { await model.cancel() } }
         }
     }

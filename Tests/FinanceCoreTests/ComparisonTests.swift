@@ -16,4 +16,32 @@ final class ComparisonTests: XCTestCase {
         j.unknown.insert("card")
         XCTAssertThrowsError(try BalanceComparison(j, account: "card", through: "2024-02-29", balance: "0"))
     }
+    func testCheckedPeriodHistory() throws {
+        var j = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                        accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+        let through = "2024-02-29"
+        XCTAssertThrowsError(try Reconciliation(j, account: "bank", through: through, balance: "1"))
+        let check = try Reconciliation(j, account: "bank", through: through, balance: "0")
+        let confirm = Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                               changes: [], reconciliation: check)
+        let first = try j.apply(confirm, sync: false)
+        j = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(j))
+        XCTAssertEqual(j.history[confirm.requestID]?.command.reconciliation, check)
+        let tx = try Posting(id: "a", business_date: "2024-03-01", entries: [Entry("bank", -1), Entry("food", 1)])
+        let create = Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                              changes: [Revision(txID: "a", parent: nil, replacement: tx)])
+        let head = try j.apply(create, sync: false)
+        XCTAssertTrue(check.matches(j))
+        let earlier = Posting(id: "a", business_date: through, entries: tx.entries)
+        let edit = Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                            changes: [Revision(txID: "a", parent: head, replacement: earlier)])
+        let updated = try j.apply(edit, sync: false)
+        XCTAssertFalse(check.matches(j))
+        _ = try j.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                                 changes: [Revision(txID: "a", parent: updated, replacement: nil)]), sync: false)
+        XCTAssertFalse(check.matches(j))
+        XCTAssertEqual(try j.apply(confirm, sync: false), first)
+        XCTAssertThrowsError(try j.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                                                   changes: [], reconciliation: check), sync: false))
+    }
 }
