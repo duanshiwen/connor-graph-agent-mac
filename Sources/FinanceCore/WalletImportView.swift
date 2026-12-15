@@ -16,13 +16,16 @@ struct WalletImportView: View {
             } else if model.hidden {
                 Text("请先显示金额再导入。")
             } else {
-                Section("微信或支付宝 · UTF-8 CSV 或单表 XLSX") {
+                Section("微信、支付宝（CSV 或单表 XLSX）或合成银行模板（CSV）") {
                     Button("选择账单文件") { picking = true }.frame(minHeight: 48)
                     Text("最多 16 MiB。只读取本次选择的文件，确认前不会入账。")
                 }
                 if let selection = model.walletSelection {
                     Section(selection.wallet.version) {
-                        TextField("稳定的钱包标识，例如 wallet01", text: $source)
+                        if selection.wallet == .bank {
+                             Text("仅支持合成模板。请使用原钱包标识。渠道订单只与已有分录核对，未匹配的订单不会入账。")
+                         }
+                         TextField("稳定的钱包标识，例如 wallet01", text: $source)
                             .autocorrectionDisabled()
                         Text("同一钱包每次使用相同标识，不同钱包分开填写。限 1–128 位英文字母、数字、下划线或连字符，区分大小写。")
                         Picker("费用分类", selection: $expense) {
@@ -42,7 +45,7 @@ struct WalletImportView: View {
                         let map = WalletMapping(sourceAccount: source, expense: expense,
                                                 channels: mappings.filter { !$0.value.isEmpty })
                         Task { await model.review(map) }
-                    }.disabled(source.isEmpty || expense.isEmpty).frame(minHeight: 48)
+                    }.disabled(source.isEmpty || expense.isEmpty || (selection.wallet == .bank && (mappings["银行"] ?? "").isEmpty)).frame(minHeight: 48)
                     Button("取消", role: .cancel) { Task { await model.cancel() } }.frame(minHeight: 48)
                 }
             }
@@ -74,7 +77,7 @@ struct WalletReviewView: View {
             Section(rows.wallet.version + " · 共 " + String(rows.total) + " 行") {
                 count("新增", rows.added)
                 count("异常", rows.preview.invalid)
-                count("重复", rows.preview.duplicates)
+                count(rows.wallet == .bank ? "重复或已匹配" : "重复", rows.preview.duplicates)
                 count("待核对", rows.preview.review)
                 count("跳过", rows.excluded)
                 if let prior = review.previous { Text("此前导入回执 " + prior) }

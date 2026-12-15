@@ -99,7 +99,7 @@ final class FinanceViewModel {
             guard !locked, !hidden else { await service.cancel(); return }
             walletSelection = selection
         } catch {
-            if !locked { message = "无法读取，请选择不超过 16 MiB 的微信或支付宝 UTF-8 CSV 或单表 XLSX 账单。" }
+            if !locked { message = "无法读取，请选择不超过 16 MiB 的微信或支付宝账单（UTF-8 CSV 或单表 XLSX），或合成银行模板（UTF-8 CSV）。" }
         }
     }
 

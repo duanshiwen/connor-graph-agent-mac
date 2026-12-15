@@ -1,0 +1,70 @@
+import XCTest
+import CryptoKit
+@testable import FinanceCore
+
+final class BankTests: XCTestCase, @unchecked Sendable {
+    private func fixture(_ name: String) throws -> Data {
+        try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "csv")))
+    }
+
+    func testBankRequiresExactActiveWalletMatch() throws {
+        let bytes = try fixture("bank-v1")
+        let key = SymmetricKey(data: Data(0..<32))
+        var journal = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                              accounts: ["bank": .asset, "other": .asset, "food": .expense], liquid: ["bank"])
+        func preview(_ account: String = "bank", source: String = "wallet01", date: String = "2024-02-29") throws -> StatementCSV.WalletPreview {
+            let data = Data(String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "2024-02-29", with: date).utf8)
+            return try StatementCSV.walletPreview(data, sourceAccount: source, channels: ["银行": account],
+                                                 expense: "food", journal: journal, sourceKey: key)
+        }
+        let first = try preview()
+        XCTAssertEqual(first.added, [7])
+        XCTAssertEqual(first.preview.review.prefix(2), [2,3])
+        XCTAssertThrowsError(try preview("bad:id"))
+        let wallet = try StatementCSV.walletPreview(fixture("wechat-v1"), sourceAccount: "wallet01", channels: ["绑定卡": "bank"],
+                                                    expense: "food", journal: journal, sourceKey: key)
+        _ = try journal.apply(wallet.preview.command, sync: false)
+        XCTAssertEqual(try preview(source: "wallet02").preview.review.prefix(2), [2,3])
+        XCTAssertEqual(try preview("other").preview.review.prefix(2), [2,3])
+        XCTAssertEqual(try preview(date: "2024-02-28").preview.review.prefix(2), [2,3])
+        let p = try preview()
+        XCTAssertEqual(p.added, [7])
+        XCTAssertEqual(p.preview.duplicates, [2,3,4])
+        XCTAssertEqual(p.preview.review, [5,6,8,9,12])
+        XCTAssertEqual(p.preview.invalid, [10,11])
+        XCTAssertEqual(p.excluded, [13])
+        _ = try journal.apply(p.preview.command, sync: false)
+        XCTAssertEqual(try journal.summary().expense, 9200)
+        XCTAssertTrue(try preview().added.isEmpty)
+        XCTAssertEqual(try preview("other").added, [7])
+        let id = try XCTUnwrap(wallet.preview.command.changes.first?.txID)
+        let undo = Revision(txID: id, parent: journal.heads[id], replacement: nil)
+        _ = try journal.apply(Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY, changes: [undo]), sync: false)
+        XCTAssertEqual(try preview().preview.review.first, 2)
+        XCTAssertTrue(try preview().added.isEmpty)
+    }
+
+    #if FINANCE_ISOLATED_TESTS
+    func testBankReceipt() async throws {
+        let bytes = try fixture("bank-v1")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let sample = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: sample, file: file, session: session, sourceKey: SymmetricKey(size: .bits256))
+        let map = WalletMapping(sourceAccount: "wallet01", expense: "food", channels: ["银行": "bank"])
+        let selected = try await service.syntheticWallet(bytes)
+        XCTAssertEqual(selected.channels, ["银行"])
+        let review = try await service.reviewWallet(id: selected.id, mapping: map)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let receipt = try await service.confirmFromNativeView(XCTUnwrap(review.approval))
+        let state = try await service.snapshot()
+        XCTAssertEqual(try state.summary().expense, 1600)
+        let retry = try await service.syntheticWallet(bytes)
+        let result = try await service.reviewWallet(id: retry.id, mapping: map)
+        XCTAssertEqual(result.previous, receipt)
+        XCTAssertNil(result.approval)
+    }
+    #endif
+}

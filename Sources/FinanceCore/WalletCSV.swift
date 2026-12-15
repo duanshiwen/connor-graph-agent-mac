@@ -8,10 +8,13 @@ extension StatementCSV {
     }
 
     enum Wallet: String, CaseIterable, Sendable {
-        case wechat, alipay
+        case wechat, alipay, bank
         var version: String { rawValue + "-v1" }
         var header: [String] {
-            let fields = self == .wechat
+            if self == .bank {
+                 return "交易时间,银行流水号,收支,金额,币种,商户,支付渠道,渠道订单号,状态".components(separatedBy: ",")
+             }
+             let fields = self == .wechat
                 ? "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注"
                 : "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注"
             return fields.components(separatedBy: ",")
@@ -57,7 +60,12 @@ extension StatementCSV {
         }
         guard matches.count == 1, let (header, wallet) = matches.first else { throw FinanceError.unsupported }
         guard !table.prefix(header).contains(where: { $0.contains(where: isFormula) }) else { throw FinanceError.invalid }
-        let direction = wallet == .wechat ? 4 : 5
+        if wallet == .bank {
+             guard header == 0, table.first == wallet.header, !bytes.starts(with: [80, 75, 3, 4]),
+                   channels.count == 1, let account = channels["银行"], identifier(account) else { throw FinanceError.invalid }
+         }
+         var seenBank = [String: [String]]()
+         let direction = wallet == .bank ? 2 : (wallet == .wechat ? 4 : 5)
         let success = wallet == .wechat ? "支付成功" : "交易成功"
         let columns = wallet.header.count
         var known = [String: Posting]()
@@ -73,19 +81,44 @@ extension StatementCSV {
             guard row.count == columns, !row.contains(where: isFormula), let day = paymentDay(row[0])
             else { invalid.append(line); continue }
             var money = row[direction + 1]
-            if money.first == "¥" || money.first == "￥" { money.removeFirst() }
+            if wallet != .bank && (money.first == "¥" || money.first == "￥") { money.removeFirst() }
             guard let amount = try? Currency.CNY.parse(money) else { invalid.append(line); continue }
-            let status = row[direction + 3], order = row[direction + 4]
-            if ["支付失败", "交易失败", "交易关闭", "已关闭"].contains(status) {
-                excluded.append(line)
-                continue
+            let material: Data, account: String
+            var matchOnly = false
+            if wallet == .bank {
+                let number = row[1], channel = row[6], order = row[7]
+                if identifier(number) {
+                    if let prior = seenBank[number] {
+                        if prior == raw { duplicates.append(line) } else { review.append(line) }
+                        continue
+                    }
+                    seenBank[number] = raw
+                }
+                if row[8] == "失败" { excluded.append(line); continue }
+                guard row[8] == "成功", row[2] == "支出", row[4] == "CNY",
+                      identifier(number), let funding = channels["银行"] else { review.append(line); continue }
+                account = funding
+                if channel == "bank", order.isEmpty {
+                    material = Data("bank:v1:\(sourceAccount):\(account):payment:\(number)".utf8)
+                } else if ["wechat", "alipay"].contains(channel), identifier(order) {
+                    matchOnly = true
+                    material = Data("wallet:v1:\(channel):\(sourceAccount):payment:\(order)".utf8)
+                } else { review.append(line); continue }
+            } else {
+                let status = row[direction + 3], order = row[direction + 4]
+                if ["支付失败", "交易失败", "交易关闭", "已关闭"].contains(status) {
+                    excluded.append(line)
+                    continue
+                }
+                guard status == success, row[direction] == "支出", identifier(order), !row[1].isEmpty,
+                      !["转账", "退款", "还款", "提现", "充值"].contains(where: { row[1].contains($0) }),
+                      !row[direction + 2].isEmpty, let funding = channels[row[direction + 2]]
+                else { review.append(line); continue }
+                account = funding
+                material = Data("wallet:v1:\(wallet.rawValue):\(sourceAccount):payment:\(order)".utf8)
             }
-            guard status == success, row[direction] == "支出", identifier(order), !row[1].isEmpty,
-                  !["转账", "退款", "还款", "提现", "充值"].contains(where: { row[1].contains($0) }),
-                  !row[direction + 2].isEmpty, let account = channels[row[direction + 2]],
-                  let kind = journal.ledger.accounts[account], kind == .asset || kind == .liability
+            guard let kind = journal.ledger.accounts[account], kind == .asset || kind == .liability
             else { review.append(line); continue }
-            let material = Data("wallet:v1:\(wallet.rawValue):\(sourceAccount):payment:\(order)".utf8)
             let key = HMAC<SHA256>.authenticationCode(for: material, using: sourceKey)
                 .map { String(format: "%02x", $0) }.joined()
             let tx = try Posting(id: financeID(), business_date: day,
@@ -94,7 +127,7 @@ extension StatementCSV {
                 if old.business_date == day && old.entries == tx.entries && old.original_tx_id == nil {
                     duplicates.append(line)
                 } else { review.append(line) }
-            } else if tx.entries.contains(where: {
+            } else if matchOnly || tx.entries.contains(where: {
                 journal.archived.contains($0.account) || day < (journal.openingDates[$0.account] ?? "0001-01-01")
             }) {
                 review.append(line)
@@ -165,7 +198,13 @@ extension StatementCSV {
             selected = (i, wallet)
         }
         guard let (header, wallet) = selected else { throw FinanceError.unsupported }
-        var channels = Set<String>()
+        if wallet == .bank {
+             guard header == 0, table.first == wallet.header, !bytes.starts(with: [80, 75, 3, 4]) else {
+                 throw FinanceError.unsupported
+             }
+             return WalletSelection(id: financeID(), wallet: wallet, channels: ["银行"])
+         }
+         var channels = Set<String>()
         let column = wallet == .wechat ? 6 : 7
         let count = wallet.header.count
         for row in table.dropFirst(header + 1) where row.count == count && !row.contains(where: isFormula) {
