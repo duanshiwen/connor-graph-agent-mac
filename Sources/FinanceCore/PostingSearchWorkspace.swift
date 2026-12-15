@@ -34,7 +34,9 @@ struct PostingSearchWorkspace: View {
                                         }
                                     }
                                 }
-                                if !match.revoked {
+                                if journal.protectedOpenings?.contains(match.id) == true {
+                                    Text("开户期初记录，不能单独更正或撤销。")
+                                } else if !match.revoked {
                                     Button("更正这笔流水") {
                                         do {
                                             model.form = try Booking.edit(match, in: journal)

@@ -24,7 +24,8 @@ struct PostingSearch: Sendable {
         var revoked: Bool { versions.last?.replacement == nil }
 
         func reversal(in journal: Journal) throws -> Mutation {
-            guard journal.bookID == bookID, !revoked, let head = versions.last?.id, journal.heads[id] == head,
+            guard journal.bookID == bookID, journal.protectedOpenings?.contains(id) != true,
+                  !revoked, let head = versions.last?.id, journal.heads[id] == head,
                   journal.ledger.transactions.first(where: { $0.id == id }) == posting else { throw FinanceError.stale }
             return Mutation(requestID: financeID(), bookID: bookID, currency: journal.ledger.currency,
                             changes: [Revision(txID: id, parent: head, replacement: nil)])

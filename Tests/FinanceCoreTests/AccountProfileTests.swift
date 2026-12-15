@@ -119,5 +119,75 @@ final class AccountProfileTests: XCTestCase, @unchecked Sendable {
         profile = f.asset
         for name in ["   ", "a\u{7f}", String(repeating: "😀", count: 81)] { profile.alias = name; reject(profile) }
     }
+
+    func testSharedOpeningBoundaryVectors() throws {
+        let f = try fixture()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "account-boundaries-v1", withExtension: "json"))
+        struct Boundaries: Decodable {
+            let invalid: [[String: String]]
+            let negativeAsset, positiveDebt, negativeDebt: [Entry]
+        }
+        let values = try JSONDecoder().decode(Boundaries.self, from: Data(contentsOf: url))
+        let asset = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(f.asset)) as? [String: Any])
+        func create(_ profile: AccountProfile, in book: Journal) throws -> Mutation {
+            try book.accountMutation(.init(profile: profile, archived: false, parent: nil, revision: book.history.count),
+                                     request: financeID())
+        }
+        for invalid in values.invalid {
+            var object = asset
+            for (key, value) in invalid { object[key] = value }
+            let profile = try JSONDecoder().decode(AccountProfile.self, from: JSONSerialization.data(withJSONObject: object))
+            XCTAssertThrowsError(try create(profile, in: empty))
+        }
+        var negative = f.asset
+        negative.balance = "-100000"
+        negative.day = "0001-01-01"
+        var credit = f.card
+        credit.balance = "-20000"
+        credit.day = "9999-12-30"
+        for (profile, expected) in [(negative, values.negativeAsset), (f.card, values.positiveDebt), (credit, values.negativeDebt)] {
+            let change = try XCTUnwrap(create(profile, in: empty).changes.first)
+            XCTAssertEqual(change.txID, profile.id)
+            XCTAssertEqual(change.replacement?.id, profile.id)
+            XCTAssertEqual(change.replacement?.entries, expected)
+        }
+        var zero = f.asset
+        zero.balance = "0"
+        for profile in [zero, f.unknown] {
+            XCTAssertTrue(try create(profile, in: empty).changes.isEmpty)
+            var invalid = empty
+            invalid.archived.insert("opening")
+            XCTAssertThrowsError(try create(profile, in: invalid))
+        }
+    }
+
+    func testRequestIDOpeningReplaysWithoutRewritingHistory() throws {
+        let profile = try fixture().asset
+        let id = profile.id, request = financeID()
+        var book = empty
+        let input = AccountRevision(profile: profile, archived: false, parent: nil, revision: 0)
+        let command = try book.accountMutation(input, request: request)
+        let head = try book.apply(command, sync: false)
+        // Model the prior on-disk form without accepting its convention for a new posting.
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(book)) as? [String: Any])
+        let oldEntry = try profile.opening(request, in: empty, legacy: true)
+        var history = try XCTUnwrap(old["history"] as? [String: [String: Any]])
+        var previous = AccountRevision(profile: profile, archived: false, parent: nil, revision: 0)
+        previous.openingRule = nil
+        let priorCommand = Mutation(requestID: request, bookID: book.bookID, currency: .CNY, changes: oldEntry, account: previous)
+        history[request]?["command"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(priorCommand))
+        old["history"] = history
+        old["heads"] = [request: head]
+        old["protectedOpenings"] = [request]
+        var ledger = book.ledger
+        ledger.transactions = oldEntry.compactMap(\.replacement)
+        old["ledger"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ledger))
+        let saved = try JSONDecoder().decode(Journal.self, from: JSONSerialization.data(withJSONObject: old)).verifiedReplay()
+        XCTAssertEqual(saved.ledger.transactions.first?.id, request)
+        XCTAssertEqual(saved.protectedOpenings, [request])
+        XCTAssertEqual(try saved.summary().balances[id], 100000)
+        var blank = empty
+        XCTAssertThrowsError(try blank.apply(priorCommand, sync: false))
+    }
 }
 #endif

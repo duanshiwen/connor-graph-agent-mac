@@ -81,6 +81,12 @@ struct Journal: Codable, Sendable {
 
     mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID(),
                         validatedStatement: (Statement) -> Void = { _ in }) throws -> String {
+        try applyOperation(mutation, sync: sync, operationID: operationID, replaying: false,
+                           validatedStatement: validatedStatement)
+    }
+
+    private mutating func applyOperation(_ mutation: Mutation, sync: Bool, operationID: String, replaying: Bool,
+                                         validatedStatement: (Statement) -> Void = { _ in }) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
@@ -93,7 +99,8 @@ struct Journal: Codable, Sendable {
         }
 
         if let revision = mutation.account {
-            guard !sync, try accountMutation(revision, request: mutation.requestID) == mutation else { throw FinanceError.denied }
+            guard !sync, try accountMutation(revision, request: mutation.requestID, replaying: replaying) == mutation
+            else { throw FinanceError.denied }
             var next = self
             let profile = revision.profile
             if revision.parent == nil {
@@ -240,7 +247,7 @@ struct Journal: Codable, Sendable {
            }) { throw FinanceError.denied }
         let current = Dictionary(uniqueKeysWithValues: ledger.transactions.map { ($0.id, $0) })
         for change in mutation.changes {
-            guard protectedOpenings?.contains(change.txID) != true,
+            guard protectedOpenings?.contains(change.txID) != true, accountRequests?[change.txID] == nil,
                   accountRequests == nil || change.replacement?.entries.contains(where: { $0.account == "opening" }) != true
             else { throw FinanceError.denied }
             guard changed.insert(change.txID).inserted, heads[change.txID] == change.parent else {
@@ -363,7 +370,8 @@ extension Journal {
             let request = entry.command.requestID
             guard !entry.id.isEmpty, history[request]?.id == entry.id,
                   entry.sequence == nil || entry.sequence == i + 1 else { throw FinanceError.corrupt }
-            let op = try result.apply(entry.command, sync: queued.contains(entry.id), operationID: entry.id)
+            let op = try result.applyOperation(entry.command, sync: queued.contains(entry.id), operationID: entry.id,
+                                               replaying: true)
             guard op == entry.id, result.history[request]?.reversals == entry.reversals else { throw FinanceError.corrupt }
             result.history[request] = entry
         }
