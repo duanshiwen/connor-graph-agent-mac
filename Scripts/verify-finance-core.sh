@@ -18,7 +18,7 @@ let package = Package(
     targets: [
         .target(name: "FinanceCore"),
         .testTarget(name: "FinanceCoreTests", dependencies: ["FinanceCore"],
-                    resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("interop")])
+                    resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("operation-digests-v1.json"), .copy("interop")])
     ]
 )
 SWIFT
