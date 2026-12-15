@@ -111,6 +111,16 @@ struct RecoveryKeyring: CustomDebugStringConvertible, CustomStringConvertible {
     }
     #endif
 
+    mutating func verifyParts(session: FinanceSession, directory: URL, document: String,
+                              stage: FileHandle? = nil, check: () throws -> Void) throws -> [Int] {
+        guard let expected = originals[document] else { throw FinanceError.denied }
+        let reader = try ChunkArchive.OfflineRepair(session: session, owner: owner, epoch: epoch, book: book,
+            document: document, expected: expected, material: Self.encoded(archiveKey), directory: directory, readOnly: true)
+        let status = try reader.inspect(stage: stage, validate: check)
+        verified[document] = status.verified
+        return status.missing
+    }
+
     mutating func verify(_ file: FileHandle, document: String, stage: FileHandle? = nil,
                          check: () throws -> Void = {}) throws {
         guard let expected = originals[document] else { throw FinanceError.invalid }

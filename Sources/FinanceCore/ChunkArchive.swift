@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 // The caller owns both file handles. Write only to fresh staging storage and
 // discard the staged file on error. Verification never exports plaintext.
@@ -140,7 +141,6 @@ struct ChunkArchive {
     }
 }
 
-#if FINANCE_ISOLATED_TESTS
 extension ChunkArchive {
     // Each file is already a CNFB0001 frame. Progress is never trusted across reads.
     struct OfflineRepair: CustomStringConvertible, CustomDebugStringConvertible {
@@ -156,6 +156,7 @@ extension ChunkArchive {
         private let manifest: Data
         private let total: Int
         private let hashes: [String]
+        private let readOnly: Bool
         var description: String { "OfflineRepair(redacted)" }
         var debugDescription: String { description }
 
@@ -168,18 +169,29 @@ extension ChunkArchive {
                 let info = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
                 guard info.isRegularFile == true, info.isSymbolicLink != true else { throw FinanceError.denied }
                 guard let count = info.fileSize, count <= limit else { return nil }
-                let file = try FileHandle(forReadingFrom: url)
+                let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { throw FinanceError.denied }
+                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
                 defer { try? file.close() }
+                var actual = stat()
+                guard fstat(fd, &actual) == 0, actual.st_mode & S_IFMT == S_IFREG else { throw FinanceError.denied }
                 guard let bytes = try file.read(upToCount: limit + 1), bytes.count == count else { return nil }
                 return bytes
             } catch CocoaError.fileReadNoSuchFile { return nil }
         }
 
         init(session: FinanceSession, owner: String, epoch: String, book: String, document: String,
-             expected: String, material: String, directory: URL, manifest supplied: Data? = nil) throws {
+             expected: String, material: String, directory: URL, manifest supplied: Data? = nil,
+             readOnly: Bool = false) throws {
             try session.authorized(writing: supplied != nil) {}
-            guard session.scope.owner == owner, session.scope.epoch == epoch, Self.isDigest(expected), directory.isFileURL
+            #if !FINANCE_ISOLATED_TESTS
+            guard readOnly else { throw FinanceError.denied }
+            #endif
+            guard session.scope.owner == owner, let source = Int64(epoch), let current = Int64(session.scope.epoch),
+                  readOnly ? (supplied == nil && source <= current) : (session.scope.epoch == epoch),
+                  Self.isDigest(expected), directory.isFileURL
             else { throw FinanceError.denied }
+            self.readOnly = readOnly
             let codec = try ChunkArchive(owner: owner, epoch: epoch, book: book, document: document)
             let root = directory.appendingPathComponent(expected, isDirectory: true)
             let location = root.appendingPathComponent("manifest")
@@ -232,7 +244,9 @@ extension ChunkArchive {
             return try BackupContainer.open(bytes, material: material)
         }
 
+        #if FINANCE_ISOLATED_TESTS
         func receive(_ frame: Data, index: Int) throws {
+            guard !readOnly else { throw FinanceError.denied }
             try check()
             var clear = try open(frame, index: index)
             defer { clear.resetBytes(in: clear.indices) }
@@ -243,18 +257,27 @@ extension ChunkArchive {
             }
         }
 
-        func inspect() throws -> Status {
+        #endif
+
+        func inspect(stage: FileHandle? = nil, validate: () throws -> Void = {}) throws -> Status {
             try check()
+            try validate()
             var missing = [Int](), inventory = Inventory(), ciphertext = SHA256()
             var nonces = Set([Data(manifest.dropFirst(8).prefix(12))])
             ciphertext.update(data: magic)
+            try stage?.write(contentsOf: magic)
             // Reconstruct the exact length-prefixed container into a streaming hash.
-            func emit(_ frame: Data) {
+            func emit(_ frame: Data) throws {
                 var length = UInt32(frame.count).bigEndian
                 withUnsafeBytes(of: &length) { ciphertext.update(bufferPointer: $0) }
                 ciphertext.update(data: frame)
+                if let stage {
+                    try stage.write(contentsOf: withUnsafeBytes(of: &length) { Data($0) })
+                    try stage.write(contentsOf: frame)
+                }
             }
             for index in hashes.indices {
+                try validate()
                 try session.authorized {}
                 let url = root.appendingPathComponent(String(index))
                 guard let frame = try Self.read(url, limit: block + 68) else { missing.append(index); continue }
@@ -263,18 +286,18 @@ extension ChunkArchive {
                 guard var clear = try? open(frame, index: index) else { missing.append(index); continue }
                 defer { clear.resetBytes(in: clear.indices) }
                 try inventory.append(clear, frame: frame)
-                emit(frame)
+                try emit(frame)
             }
             try check()
+            try validate()
             if !missing.isEmpty { return Status(missing: missing, verified: nil) }
             let (summary, bytes) = try inventory.finish(codec.prefix)
             try inventory.reserveNonce(manifest)
-            emit(Data())
-            emit(manifest)
+            try emit(Data())
+            try emit(manifest)
             guard summary.size == total, try BackupContainer.open(manifest, material: material) == bytes,
                   ciphertext.finalize().map({ String(format: "%02x", $0) }).joined() == expected else { throw FinanceError.corrupt }
             return try session.authorized { Status(missing: [], verified: summary) }
         }
     }
 }
-#endif

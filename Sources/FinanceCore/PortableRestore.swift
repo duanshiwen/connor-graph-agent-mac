@@ -11,9 +11,19 @@ struct PortableReview: Equatable, Sendable {
     let verified: Int
 }
 
+struct PortableInspection: Sendable {
+    let review: PortableReview
+    let gaps: [String: [Int]]
+    var ready: Bool { review.missing.isEmpty && gaps.isEmpty }
+}
+
 /// All disk files are ciphertext. A locally sealed ring binds the immutable
 /// CNFR and CNFC digests to this account, generation, book and random slot.
 struct PortableRestore {
+    enum Source {
+        case files([String: URL])
+        case parts(URL)
+    }
     let local: URL
     let session: FinanceSession
     let book: String
@@ -61,6 +71,48 @@ struct PortableRestore {
         try summary(inspect(ring, ledger, material, epoch), id, epoch)
     }
 
+    private func verify(_ document: String, in view: inout RecoveryKeyring, from source: Source,
+                        stage: FileHandle? = nil, check: () throws -> Void) throws -> [Int] {
+        try check()
+        switch source {
+        case .files(let urls):
+            guard let url = urls[document] else { throw FinanceError.invalid }
+            let file = try input(url)
+            defer { try? file.close() }
+            try view.verify(file, document: document, stage: stage, check: check)
+            return []
+        case .parts(let folder):
+            return try view.verifyParts(session: session, directory: folder, document: document,
+                                        stage: stage, check: check)
+        }
+    }
+
+    private func scan(_ view: inout RecoveryKeyring, source: Source, check: () throws -> Void) throws -> [String: [Int]] {
+        switch source {
+        case .files(let urls):
+            guard Set(urls.keys) == Set(view.originals.keys) else { throw FinanceError.invalid }
+        case .parts(let folder):
+            guard folder.isFileURL else { throw FinanceError.invalid }
+            try checkDirectory(folder)
+            let entries = try fm.contentsOfDirectory(atPath: folder.path)
+            guard Set(entries) == Set(view.originals.values) else { throw FinanceError.corrupt }
+        }
+        var gaps = [String: [Int]]()
+        for document in view.originals.keys.sorted() {
+            let missing = try verify(document, in: &view, from: source, check: check)
+            if !missing.isEmpty { gaps[document] = missing }
+        }
+        try check()
+        return gaps
+    }
+
+    func previewParts(_ id: String, epoch: String, ring: Data, ledger: Data, material: String,
+                      directory: URL, check: () throws -> Void) throws -> PortableInspection {
+        var view = try inspect(ring, ledger, material, epoch)
+        let gaps = try scan(&view, source: .parts(directory), check: check)
+        return PortableInspection(review: summary(view, id, epoch), gaps: gaps)
+    }
+
     private func input(_ url: URL) throws -> FileHandle {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw FinanceError.invalid }
@@ -103,9 +155,13 @@ struct PortableRestore {
     }
 
     func commit(_ id: String, epoch: String, ring: Data, ledger: Data, material: String,
-                originals: [String: URL], capacity: Int, check: () throws -> Void) throws -> PortableReview {
+                source: Source, capacity: Int, check: () throws -> Void) throws -> PortableReview {
         var view = try inspect(ring, ledger, material, epoch)
-        guard valid(id), Set(originals.keys) == Set(view.missing),
+        // Authenticate the entire group before creating even a staging directory.
+        guard valid(id), try scan(&view, source: source, check: {
+                  try session.authorized(writing: true) {}
+                  try check()
+              }).isEmpty, view.missing.isEmpty,
               let sealed = try AES.GCM.seal(ring, using: key, authenticating: aad(id, epoch)).combined
         else { throw FinanceError.invalid }
         try check()
@@ -128,15 +184,14 @@ struct PortableRestore {
         }
         try write("ring") { try $0.write(contentsOf: sealed) }
         try write("ledger") { try $0.write(contentsOf: ledger) }
-        for (document, source) in originals {
+        for document in view.originals.keys.sorted() {
             try check()
-            let file = try input(source)
-            defer { try? file.close() }
             try write(document) { output in
-                try view.verify(file, document: document, stage: output) {
+                let missing = try verify(document, in: &view, from: source, stage: output) {
                     try session.authorized(writing: true) {}
                     try check()
                 }
+                guard missing.isEmpty else { throw FinanceError.corrupt }
             }
         }
         let review = try reopen(stage, id: id, epoch: epoch, material: material)

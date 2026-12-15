@@ -168,7 +168,7 @@ actor FinanceService {
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
     private var backupDraft: BackupDraft?
-    private var portableDraft: (id: String, epoch: String, ring: Data, expires: ContinuousClock.Instant)?
+    private var portableDraft: (id: String, epoch: String, ring: Data, parts: Bool, expires: ContinuousClock.Instant)?
      private var restoreDraft: (id: String, sealed: Data, expires: ContinuousClock.Instant)?
      private var restoreCapacity = Int.max
      #if FINANCE_ISOLATED_TESTS
@@ -1163,6 +1163,7 @@ actor FinanceService {
 
     private func portableStore(writing: Bool = false) throws -> PortableRestore {
         try session.authorized(writing: writing) {}
+        try checkCurrentFile()
         guard let key, let state else { throw FinanceError.locked }
         return PortableRestore(local: file, session: session, book: state.bookID, key: key)
     }
@@ -1172,19 +1173,51 @@ actor FinanceService {
         let id = financeID()
         let preview = try portableStore(writing: true).preview(id, epoch: epoch, ring: ring, ledger: ledger, material: material)
         try session.authorized(writing: true) {
-            portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), now().advanced(by: .seconds(300)))
+            portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), false, now().advanced(by: .seconds(300)))
         }
         return preview
     }
 
     func confirmPortable(_ id: String, ring: Data, ledger: Data, material: String,
                          originals: [String: URL]) throws -> PortableReview {
+        try publishPortable(id, ring: ring, ledger: ledger, material: material, source: .files(originals))
+    }
+
+    func preparePortableParts(epoch: String, ring: Data, ledger: Data, material: String,
+                              directory: URL) throws -> PortableInspection {
+        cancel()
+        let id = financeID()
+        let result = try portableStore(writing: true).previewParts(id, epoch: epoch, ring: ring, ledger: ledger,
+                                                                  material: material, directory: directory) {
+            try Task.checkCancellation()
+            try session.authorized(writing: true) {}
+            try checkCurrentFile()
+        }
+        return try session.authorized(writing: true) {
+            if result.ready {
+                portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), true, now().advanced(by: .seconds(300)))
+            }
+            return result
+        }
+    }
+
+    func confirmPortableParts(_ id: String, ring: Data, ledger: Data, material: String,
+                              directory: URL) throws -> PortableReview {
+        try publishPortable(id, ring: ring, ledger: ledger, material: material, source: .parts(directory))
+    }
+
+    private func publishPortable(_ id: String, ring: Data, ledger: Data, material: String,
+                                 source: PortableRestore.Source) throws -> PortableReview {
         let draft = portableDraft
         portableDraft = nil
-        guard let draft, draft.id == id, now() < draft.expires, draft.ring.elementsEqual(SHA256.hash(data: ring))
+        let parts: Bool
+        if case .parts = source { parts = true } else { parts = false }
+        guard let draft, draft.parts == parts, draft.id == id, now() < draft.expires,
+              draft.ring.elementsEqual(SHA256.hash(data: ring))
         else { throw FinanceError.stale }
         return try portableStore(writing: true).commit(id, epoch: draft.epoch, ring: ring, ledger: ledger,
-                                                       material: material, originals: originals, capacity: restoreCapacity) {
+                                                       material: material, source: source, capacity: restoreCapacity) {
+            try checkCurrentFile()
             guard !Task.isCancelled, now() < draft.expires else { throw FinanceError.stale }
         }
     }
