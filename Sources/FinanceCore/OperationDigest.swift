@@ -14,6 +14,15 @@ struct PostingDigests: Sendable {
         try Self(json: json, archive: true).source
     }
 
+    // Validate before JSONSerialization can coalesce repeated (including escaped) keys.
+    static func checkStringObject(_ bytes: Data) throws {
+        guard bytes.count <= 16 * 1024, String(data: bytes, encoding: .utf8) != nil else { throw FinanceError.invalid }
+        var reader = Reader(bytes: Array(bytes))
+        guard case .object = try reader.value(depth: 0) else { throw FinanceError.invalid }
+        reader.space()
+        guard reader.index == bytes.count else { throw FinanceError.invalid }
+    }
+
     private init(json: Data, archive: Bool) throws {
         guard json.count <= 1 << 20 else { throw FinanceError.invalid }
         var reader = Reader(bytes: Array(json))

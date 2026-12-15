@@ -16,16 +16,19 @@ final class FinanceSession: @unchecked Sendable {
     let scope: Scope
     private let writable: Bool
     let csvExportEnabled: Bool
+    let bookingDraftEnabled: Bool
     private let mutex = NSLock()
     private var active = true
 
-    init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool, csvExportEnabled: Bool = false) throws {
+    init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool, csvExportEnabled: Bool = false,
+         bookingDraftEnabled: Bool = false) throws {
         guard foreground, unlocked, let epoch = Int64(scope.epoch), epoch > 0, String(epoch) == scope.epoch,
                [scope.owner, scope.device, scope.session, scope.epoch].allSatisfy({ !$0.isEmpty })
         else { throw FinanceError.denied }
         self.scope = scope
         self.writable = writable
         self.csvExportEnabled = csvExportEnabled
+        self.bookingDraftEnabled = bookingDraftEnabled
     }
 
     // One binding selects the file, file lock, Keychain item and AES-GCM AAD.
@@ -135,6 +138,8 @@ actor FinanceService {
     private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
     private var pending: (preview: Preview, projection: Journal.Projection)?
     private var pendingCSV: JournalCSV.Ticket?
+    private var bookingGrant: BookingGrant?
+    private var bookingCard: (ref: String, preview: Preview, channel: String?)?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
 
@@ -251,6 +256,7 @@ actor FinanceService {
     }
 
     func lock() {
+        revokeBookingDraft()
         pendingCSV?.invalidate()
         pendingCSV = nil
         selectedMail?.revoke()
@@ -582,6 +588,7 @@ actor FinanceService {
     }
 
     func cancel() {
+        revokeBookingDraft()
         pendingCSV?.invalidate()
         pendingCSV = nil
         #if FINANCE_ISOLATED_TESTS
@@ -1065,6 +1072,7 @@ actor FinanceService {
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
+        bookingCard = nil
         portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
@@ -1147,6 +1155,7 @@ actor FinanceService {
             try result.bytes.write(to: file, options: .atomic)
         }
         state = result.journal
+        revokeBookingDraft()
         pendingCSV?.invalidate()
         pendingCSV = nil
         confirmedStatement = (result.journal.history.count, draft.after)
@@ -1159,6 +1168,92 @@ actor FinanceService {
         backupDraft = nil
         pending = nil
         return result.id
+    }
+}
+
+extension FinanceService {
+    final class BookingGrant: Sendable {
+        fileprivate let aliases: BookingIntent.Aliases
+        fileprivate let book: String
+        fileprivate let revision: Int
+        fileprivate init(_ aliases: BookingIntent.Aliases, book: String, revision: Int) {
+            self.aliases = aliases
+            self.book = book
+            self.revision = revision
+        }
+    }
+
+    struct BookingStatus: Encodable, Sendable {
+        let status: String
+        let action, card_ref: String?
+        fileprivate init(ref: String? = nil) {
+            status = ref == nil ? "DENIED" : "READY"
+            action = ref == nil ? nil : "finance.prepare"
+            card_ref = ref
+        }
+    }
+
+    struct NativeBooking: Sendable {
+        let posting: Posting
+        let currency: Currency
+        let channel: String?
+    }
+
+    func authorizeBookingFromNativeView(scope: FinanceSession.Scope, book: String, revision: Int,
+                                         aliases: BookingIntent.Aliases) throws -> BookingGrant {
+        try session.authorized(writing: true) {
+            guard session.bookingDraftEnabled, scope == session.scope, state?.bookID == book,
+                  state?.history.count == revision else { throw FinanceError.denied }
+            revokeBookingDraft()
+            let access = BookingGrant(aliases, book: book, revision: revision)
+            bookingGrant = access
+            return access
+        }
+    }
+
+    func revokeBookingDraft() {
+        if let bookingCard, pending?.preview.id == bookingCard.preview.id { pending = nil }
+        bookingGrant = nil
+        bookingCard = nil
+    }
+
+    // This adapter has no route to a confirm object or dynamic error text.
+    func requestBooking(_ raw: Data, scope: FinanceSession.Scope, grant: BookingGrant?) -> BookingStatus {
+        do {
+            guard let grant, grant === bookingGrant, scope == session.scope, !Task.isCancelled,
+                  pending == nil, walletFile == nil, restoreDraft == nil, backupDraft == nil, portableDraft == nil
+            else { return BookingStatus() }
+            let journal = try snapshot()
+            guard journal.bookID == grant.book, journal.history.count == grant.revision else { return BookingStatus() }
+            let intent = try BookingIntent(raw, aliases: grant.aliases, currency: journal.ledger.currency)
+            let preview = try prepare(intent.manual.command(in: journal))
+            let ref = financeID()
+            bookingCard = (ref, preview, intent.channel)
+            return try session.authorized(writing: true) {
+                guard !Task.isCancelled else { revokeBookingDraft(); return BookingStatus() }
+                return BookingStatus(ref: ref)
+            }
+        } catch { return BookingStatus() }
+    }
+
+    func bookingForNativeView(_ ref: String, scope: FinanceSession.Scope, grant: BookingGrant) throws -> NativeBooking {
+        try session.authorized(writing: true) {
+            guard grant === bookingGrant, session.scope == scope, state?.bookID == grant.book,
+                  state?.history.count == grant.revision, let card = bookingCard, card.ref == ref,
+                  pending?.preview.id == card.preview.id, now() < card.preview.expires,
+                  let posting = card.preview.command.changes.first?.replacement else { throw FinanceError.denied }
+            return NativeBooking(posting: posting, currency: card.preview.command.currency, channel: card.channel)
+        }
+    }
+
+    func confirmBookingFromNativeView(_ ref: String, scope: FinanceSession.Scope, grant: BookingGrant) throws {
+        _ = try bookingForNativeView(ref, scope: scope, grant: grant)
+        guard let card = bookingCard else { throw FinanceError.stale }
+        _ = try confirmFromNativeView(card.preview)
+    }
+
+    func cancelBookingFromNativeView(_ ref: String, grant: BookingGrant) {
+        if grant === bookingGrant, bookingCard?.ref == ref { revokeBookingDraft() }
     }
 }
 

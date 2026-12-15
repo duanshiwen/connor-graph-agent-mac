@@ -7,11 +7,13 @@ package struct FinanceWorkspaceGrant: Equatable, Sendable {
     let scope: FinanceSession.Scope
     let writable: Bool
     let csvExportEnabled: Bool
+    let bookingDraftEnabled: Bool
     package init(owner: UInt, device: String, session: String, epoch: String, generation: UInt64, writable: Bool,
-                 csvExportEnabled: Bool = false) {
+                 csvExportEnabled: Bool = false, bookingDraftEnabled: Bool = false) {
         scope = .init(owner: String(owner), device: device, session: session, epoch: epoch, generation: generation)
         self.writable = writable
         self.csvExportEnabled = csvExportEnabled
+        self.bookingDraftEnabled = bookingDraftEnabled
     }
 
     package func matches(owner: UInt?, device: String) -> Bool {
@@ -64,7 +66,7 @@ package final class FinanceWorkspaceHost {
         guard let owner = Int64(access.scope.owner), owner > 0, !Task.isCancelled
         else { throw FinanceError.denied }
         let attempt = try FinanceSession(scope: access.scope, foreground: active, unlocked: unlocked, writable: access.writable,
-                                         csvExportEnabled: access.csvExportEnabled)
+                                         csvExportEnabled: access.csvExportEnabled, bookingDraftEnabled: access.bookingDraftEnabled)
         grant = access
         session = attempt
         mail = selection
