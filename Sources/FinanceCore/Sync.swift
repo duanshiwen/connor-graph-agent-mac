@@ -107,6 +107,31 @@ struct FinanceInbox: Codable, Sendable {
 }
 
 extension FinanceInbox {
+    struct Progress: Equatable, Sendable {
+        let received, highWater, processed: Int64
+        let counts: [State: Int]
+        var missing: Int64 { highWater - received }
+    }
+
+    func progress(owner: String, epoch: String) throws -> Progress {
+        guard owner == self.owner, epoch == self.epoch else { throw FinanceError.denied }
+        guard received == items.count, states.count == items.count, indices.count == items.count,
+              received <= highWater, applied >= 0, applied <= received else { throw FinanceError.corrupt }
+        var counts = [State: Int]()
+        var contiguous: Int64 = 0
+        for i in 0..<received {
+            let cursor = i + 1
+            guard let item = items[cursor], item.cursor == String(cursor), let status = states[cursor],
+                  Self.validID(item.record.recordId), indices[item.record.recordId] == cursor,
+                  item.deviceId.map(Self.validID) ?? false else { throw FinanceError.corrupt }
+            counts[status, default: 0] += 1
+            if contiguous == i && status.complete { contiguous = cursor }
+        }
+        guard contiguous == applied, acceptedBodies?.keys.allSatisfy({ states[$0] == .applied }) ?? true
+        else { throw FinanceError.corrupt }
+        return Progress(received: received, highWater: highWater, processed: contiguous, counts: counts)
+    }
+
     struct Delivery: Codable {
         let cursor, deviceId, recordId: String
         let envelope: FinanceRecord.Envelope

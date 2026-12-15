@@ -266,6 +266,7 @@ struct FinanceWorkspace: View {
         case budgets = "月度预算"
         case trends = "收支趋势"
         case preferences = "账本规则与偏好"
+        case sync = "同步中心"
         var id: String { rawValue }
     }
 
@@ -316,6 +317,9 @@ struct FinanceWorkspace: View {
                             case .budgets: BudgetWorkspace(model: model, journal: j)
                             case .trends: TrendWorkspace(model: model, journal: j)
                             case .preferences: PreferenceWorkspace(model: model, journal: j)
+                            case .sync:
+                                if model.hidden { Text("显示金额后可查看同步进度。") }
+                                else { SyncCenter(service: model.service, book: j.bookID) }
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
                             }
                         }

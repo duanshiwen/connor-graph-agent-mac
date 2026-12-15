@@ -270,7 +270,8 @@ actor FinanceService {
 
     // Serialized by this actor and the account/epoch file lock, independently
     // from any book journal. Never expose transport records to ordinary sync.
-    private func inboxTransaction<T>(write: Bool, _ action: (inout FinanceInbox) throws -> T) throws -> T {
+    private func inboxTransaction<T>(write: Bool, requireExisting: Bool = false,
+                                     _ action: (inout FinanceInbox) throws -> T) throws -> T {
         try session.authorized(writing: write) {}
         let scope = session.scope
         guard let key, let owner = Int64(scope.owner), owner > 0, String(owner) == scope.owner
@@ -287,6 +288,7 @@ actor FinanceService {
                   inbox.received == inbox.items.count, inbox.received <= inbox.highWater,
                   inbox.applied >= 0, inbox.applied <= inbox.received else { throw FinanceError.corrupt }
         } catch CocoaError.fileReadNoSuchFile {
+            if requireExisting { throw CocoaError(.fileReadNoSuchFile) }
             inbox = FinanceInbox(owner: scope.owner, epoch: scope.epoch)
         }
         let result = try action(&inbox)
@@ -315,7 +317,34 @@ actor FinanceService {
         try inboxTransaction(write: false) { $0 }
     }
 
+    struct SyncProgress: Equatable, Sendable {
+        let pendingSeal: Int
+        let awaitingReceipt: Int?
+        let account: FinanceInbox.Progress?
+    }
+
+    func syncProgress(scope: FinanceSession.Scope, book: String) throws -> SyncProgress {
+        let journal = try snapshot()
+        guard scope == session.scope, book == journal.bookID else { throw FinanceError.denied }
+        let pending = Set(journal.pendingSeal)
+        guard pending.count == journal.pendingSeal.count,
+              pending.isSubset(of: Set(journal.history.values.map(\.id))) else { throw FinanceError.corrupt }
+        let account: FinanceInbox.Progress?
+        do {
+            account = try inboxTransaction(write: false, requireExisting: true) {
+                try $0.progress(owner: scope.owner, epoch: scope.epoch)
+            }
+        } catch CocoaError.fileReadNoSuchFile { account = nil }
+        return try session.authorized {
+            SyncProgress(pendingSeal: pending.count, awaitingReceipt: nil, account: account)
+        }
+    }
+
 #if FINANCE_ISOLATED_TESTS
+    func markSyntheticInbox(_ cursor: Int64, as state: FinanceInbox.State) throws {
+        try inboxTransaction(write: true) { try $0.mark(cursor, as: state) }
+    }
+
     private var pulling = false
     private var uploading = false
 
