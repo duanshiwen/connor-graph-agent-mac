@@ -416,6 +416,18 @@ actor FinanceService {
         return OriginalStore(root: root, scope: scope, contentKey: derived)
     }
 
+    func cancelOriginal(_ id: String) {
+        if originalDraft?.preview.id == id { originalDraft = nil }
+    }
+
+    func preparePickedOriginal(_ url: URL) throws -> OriginalPreview {
+        try session.authorized(writing: true) {}
+        guard url.isFileURL, url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
+        defer { url.stopAccessingSecurityScopedResource() }
+        let data = try originals().readFile(url, limit: 16 << 20)
+        return try prepareOriginal(data)
+    }
+
     func prepareOriginal(_ bytes: Data) throws -> OriginalPreview {
         cancel()
         try session.authorized(writing: true) {}

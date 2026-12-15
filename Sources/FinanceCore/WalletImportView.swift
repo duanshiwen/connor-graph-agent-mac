@@ -147,3 +147,91 @@ struct WalletReviewView: View {
         }.disabled(lines.isEmpty)
     }
 }
+
+struct OriginalLibrary: View {
+    let service: FinanceService
+    let hidden: Bool
+    @State private var draft: FinanceService.OriginalPreview?
+    @State private var ids = [String]()
+    @State private var picking = false
+    @State private var busy = false
+    @State private var status = ""
+    @State private var token = UUID()
+
+    var body: some View {
+        Form {
+            if hidden {
+                Text("请先显示金额再管理原件。")
+            } else {
+                Section("本机加密原件") {
+                    Text("支持 PDF、图片、CSV 和 XLSX，每份最多 16 MiB。只保存原件，不解析或入账，不含在当前账本备份中。")
+                    if let draft {
+                        Text("待保存 " + String(draft.byteCount) + " 字节，共 " + String(draft.partCount) + " 块")
+                        Button("确认加密保存到本机") {
+                            run {
+                                try await service.confirmOriginal(draft.id)
+                                self.draft = nil
+                                ids = try await service.originalIDs()
+                                status = "已加密保存。"
+                            }
+                        }.frame(minHeight: 48)
+                        Button("取消", role: .cancel) { discard() }.frame(minHeight: 48)
+                    } else {
+                        Button("选择原件") { picking = true }.frame(minHeight: 48)
+                    }
+                    if !status.isEmpty { Text(status) }
+                }
+                if draft == nil {
+                    Section("原件完整性") {
+                        ForEach(ids, id: \.self) { id in
+                            Button("校验 " + String(id.prefix(12))) {
+                                run {
+                                    let gaps = try await service.missingOriginalParts(id)
+                                    if gaps.isEmpty {
+                                        let bytes = try await service.readOriginal(id)
+                                        status = String(id.prefix(12)) + " 完整，共 " + String(bytes.count) + " 字节。"
+                                    } else {
+                                        status = String(id.prefix(12)) + " 缺失或损坏的块序号为 " + gaps.map(String.init).joined(separator: "、")
+                                    }
+                                }
+                            }.frame(minHeight: 48)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(busy)
+        .task(id: hidden) {
+            if hidden { discard(); return }
+            do { ids = try await service.originalIDs() }
+            catch { status = "暂时无法读取原件目录。" }
+        }
+        .onDisappear { discard() }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf, .image, .commaSeparatedText,
+            UTType(filenameExtension: "xlsx")].compactMap { $0 }) { result in
+            guard case let .success(url) = result, !hidden else { return }
+            run { draft = try await service.preparePickedOriginal(url) }
+        }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy, !hidden else { return }
+        busy = true
+        status = ""
+        let current = token
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await action() }
+            catch { status = "操作未完成，请检查文件、权限和可用空间后重试。" }
+            if current != token { discard() }
+        }
+    }
+
+    private func discard() {
+        token = UUID()
+        if let draft { Task { await service.cancelOriginal(draft.id) } }
+        draft = nil
+        status = ""
+    }
+}
