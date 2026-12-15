@@ -3,18 +3,71 @@ import XCTest
 @testable import FinanceCore
 
 final class PostingArchiveTests: XCTestCase {
-    func testCatalogReplay() throws {
-        struct Sample: Decodable {
-            struct Expected: Decodable {
-                let balances: [String: String]
-                let effective, history: Int
-            }
-            let user, epoch, book, key: String
-            let operations: [Data]
-            let archive: Data
-            let accounts: [String: AccountKind]
-            let expected: Expected
+    private struct Sample: Decodable {
+        struct Expected: Decodable {
+            let balances: [String: String]
+            let effective, history: Int
         }
+        let user, epoch, book, key: String
+        let operations: [Data]
+        let archive: Data
+        let accounts: [String: AccountKind]
+        let refunds: [String: String]?
+        let expected: Expected
+    }
+
+    func testMatchedRefunds() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v3", withExtension: "json"))
+        let v = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let links = try XCTUnwrap(v.refunds)
+        func read(_ data: Data) throws -> PostingArchive {
+            try PostingArchive.open(data, material: v.key, owner: v.user, epoch: v.epoch, book: v.book,
+                                    catalog: true, matched: true)
+        }
+        func write(_ rows: [Data], _ refunds: [String: String]) throws -> Data {
+            try PostingArchive(owner: v.user, epoch: v.epoch, book: v.book, history: rows, accounts: v.accounts,
+                               refunds: refunds).seal(material: v.key)
+        }
+        let plain = try BackupContainer.open(v.archive, material: v.key)
+        let fresh = try write(v.operations, links)
+        for bytes in [fresh, v.archive] {
+            XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
+            let view = try read(bytes)
+            XCTAssertEqual(view.refunds, links)
+            XCTAssertEqual(view.history, v.operations)
+            XCTAssertEqual(view.history.count, v.expected.history)
+            XCTAssertEqual(view.sources.count, v.expected.effective)
+            XCTAssertEqual(view.accounts, v.accounts)
+            XCTAssertEqual(view.balances.mapValues { String($0) }, v.expected.balances)
+            XCTAssertThrowsError(try PostingArchive.open(bytes, material: v.key, owner: v.user, epoch: v.epoch, book: v.book, catalog: true))
+        }
+        let ids = try v.operations.map { try RecoveryPosting($0).wire.entity_id }
+        XCTAssertEqual(try read(write([v.operations[1]], [:])).refunds, [:])
+        XCTAssertThrowsError(try write(v.operations, [:]))
+        for target in [ids[0], ids[4], ids[8], ids[9], financeID()] {
+            var invalid = links
+            invalid[ids[0]] = target
+            XCTAssertThrowsError(try write(v.operations, invalid))
+        }
+        let text = String(decoding: plain, as: UTF8.self)
+        let row = "\(ids[0])=\(ids[3])\n"
+        for replacement in [row + row, "", "\(ids[9])=\(ids[3])\n"] {
+            let changed = Data(text.replacingOccurrences(of: row, with: replacement).utf8)
+            XCTAssertThrowsError(try read(BackupContainer.seal(changed, material: v.key)))
+        }
+        for entries in [[["bank","1301"],["food","-1301"]], [["salary","800"],["food","-800"]],
+                        [["bank","700"],["food","-800"],["shopping","100"]]] {
+            var rows = v.operations
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: rows[0]) as? [String: Any])
+            var body = try XCTUnwrap(object["body"] as? [String: Any])
+            body["entries"] = entries
+            object["body"] = body
+            rows[0] = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertThrowsError(try write(rows, links))
+        }
+    }
+
+    func testCatalogReplay() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v2", withExtension: "json"))
         let v = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
         func read(_ archive: Data) throws -> PostingArchive {
@@ -44,6 +97,7 @@ final class PostingArchiveTests: XCTestCase {
         for bytes in archives {
             XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
             let view = try read(bytes)
+            XCTAssertNil(view.refunds)
             XCTAssertEqual(view.history, v.operations)
             XCTAssertEqual(view.history.count, v.expected.history)
             XCTAssertEqual(view.sources.count, v.expected.effective)
