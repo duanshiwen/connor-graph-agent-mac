@@ -173,7 +173,12 @@ struct FinanceWorkspace: View {
             ForEach([AccountKind.asset, .liability], id: \.self) { kind in
                 Section(kind == .asset ? "资产" : "负债 · 欠款") {
                     ForEach(j.ledger.accounts.filter { $0.value == kind }.keys.sorted(), id: \.self) { id in
-                        LabeledContent(id, value: model.money(s.balances[id].map { kind == .asset ? $0 : -$0 }))
+                        NavigationLink {
+                            AccountComparisonView(journal: j, account: id, hidden: model.hidden)
+                        } label: {
+                            let value = j.unknown.contains(id) ? nil : s.balances[id].map { kind == .asset ? $0 : -$0 }
+                            LabeledContent(id, value: model.money(value)).frame(minHeight: 48)
+                        }
                     }
                 }
             }
