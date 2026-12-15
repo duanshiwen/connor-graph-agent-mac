@@ -696,11 +696,19 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], claims: revision))
     }
 
+    func prepareOriginalLink(_ document: String, transaction: String, attaching: Bool) throws -> Preview {
+        let journal = try snapshot()
+        let link = try journal.originalChange(document, transaction: transaction, attaching: attaching)
+        return try prepare(Mutation(requestID: financeID(), bookID: journal.bookID,
+                                    currency: journal.ledger.currency, changes: [], originalLink: link))
+    }
+
     func prepare(_ mutation: Mutation) throws -> Preview {
         restoreDraft = nil
         backupDraft = nil
         pending = nil
         try session.authorized(writing: true) {}
+        if let link = mutation.originalLink, link.attaching { _ = try readOriginal(link.document) }
         var projected = try snapshot()
         let before = try projected.summary()
         _ = try projected.apply(mutation, sync: false)
@@ -747,6 +755,7 @@ actor FinanceService {
         if let receipt = draft.command.walletImport {
             guard canImportWallet(), receipt.revision == next.history.count else { throw FinanceError.stale }
         }
+        if let link = draft.command.originalLink, link.attaching { _ = try readOriginal(link.document) }
         let op = try next.apply(draft.command, sync: false)
         try session.authorized(writing: true) {
             guard draft.expires > now() else { throw FinanceError.stale }

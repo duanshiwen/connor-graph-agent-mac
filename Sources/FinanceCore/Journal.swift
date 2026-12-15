@@ -8,11 +8,18 @@ struct Revision: Codable, Sendable, Equatable {
     let replacement: Posting?
 }
 
+struct OriginalLink: Codable, Sendable, Equatable {
+    let document, transaction, head: String
+    let revision: Int
+    let attaching: Bool
+}
+
 struct Mutation: Codable, Sendable, Equatable {
     let requestID: String
     let bookID: String
     let currency: Currency
     let changes: [Revision]
+    var originalLink: OriginalLink? = nil
     var bankEvidence: [BankEvidence]? = nil
     var report: MonthReport? = nil
     var schedule: ScheduleRevision? = nil
@@ -63,13 +70,24 @@ struct Journal: Codable, Sendable {
     mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID()) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, (mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
+              !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil) else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let link = mutation.originalLink {
+            guard !sync, mutation.changes.isEmpty, mutation.bankEvidence == nil,
+                  mutation.claims == nil, mutation.schedule == nil, mutation.budget == nil,
+                  mutation.reconciliation == nil, mutation.adjustment == nil, mutation.walletImport == nil,
+                  mutation.report == nil,
+                  try originalChange(link.document, transaction: link.transaction, attaching: link.attaching) == link
+            else { throw FinanceError.stale }
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                    reversals: [], sequence: history.count + 1)
+            return operationID
+        }
         if let rows = mutation.bankEvidence {
             guard !sync, mutation.report == nil, mutation.claims == nil, mutation.schedule == nil,
                   mutation.budget == nil, mutation.reconciliation == nil, mutation.adjustment == nil,
@@ -197,5 +215,35 @@ extension Journal {
         for id in (result.scheduleRequests ?? [:]).keys { _ = try result.scheduleReview(id) }
         for id in (result.budgetRequests ?? [:]).keys { _ = try result.currentBudget(id) }
         return result
+    }
+}
+
+extension Journal {
+    // Keep invalidated references visible until explicitly detached. A replacement
+    // or deletion of the transaction cannot silently inherit an old attachment.
+    var originalLinks: [String: [String: OriginalLink]] {
+        var result = [String: [String: OriginalLink]]()
+        for operation in history.values {
+            guard let link = operation.command.originalLink,
+                  link.revision > (result[link.document]?[link.transaction]?.revision ?? -1) else { continue }
+            result[link.document, default: [:]][link.transaction] = link
+        }
+        return result.mapValues { $0.filter { $0.value.attaching } }.filter { !$0.value.isEmpty }
+    }
+
+    func originalChange(_ document: String, transaction: String, attaching: Bool) throws -> OriginalLink {
+        guard UUID(uuidString: document)?.uuidString.lowercased() == document else { throw FinanceError.invalid }
+        let existing = originalLinks[document]?[transaction]
+        let head: String
+        if attaching {
+            guard existing == nil, let current = heads[transaction],
+                  ledger.transactions.contains(where: { $0.id == transaction }) else { throw FinanceError.stale }
+            head = current
+        } else {
+            guard let existing else { throw FinanceError.stale }
+            head = existing.head
+        }
+        return OriginalLink(document: document, transaction: transaction, head: head,
+                            revision: history.count, attaching: attaching)
     }
 }

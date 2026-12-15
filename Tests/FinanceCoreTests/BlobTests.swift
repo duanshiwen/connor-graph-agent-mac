@@ -4,6 +4,68 @@ import XCTest
 @testable import FinanceCore
 
 final class BlobTests: XCTestCase, @unchecked Sendable {
+    func testApprovedAttachmentSurvivesReopenAndDoesNotFollowEdits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("ledger")
+        let key = SymmetricKey(size: .bits256)
+        let scope = FinanceSession.Scope(owner: "42", device: "test", session: financeID(), epoch: "1", generation: 1)
+        func open() throws -> FinanceService {
+            let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+            let journal: Journal
+            if FileManager.default.fileExists(atPath: file.path) {
+                let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+                let bytes = try AES.GCM.open(box, using: key, authenticating: session.storageBinding)
+                journal = try JSONDecoder().decode(Journal.self, from: bytes).verifiedReplay()
+            } else {
+                journal = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                                  accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+            }
+            return FinanceService(isolated: journal, file: file, session: session, testKey: key)
+        }
+        let first = try open()
+        let bytes = Data("synthetic voucher".utf8)
+        let doc = try await first.prepareOriginal(bytes)
+        try await first.confirmOriginal(doc.id)
+        let journal = try await first.snapshot()
+        let tx = try Posting(id: "payment", business_date: "2026-12-15", entries: [Entry("food", 3800), Entry("bank", -3800)])
+        func change(_ parent: String?, _ replacement: Posting?) -> Mutation {
+            Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY,
+                     changes: [Revision(txID: tx.id, parent: parent, replacement: replacement)])
+        }
+        let create = try await first.prepare(change(nil, tx))
+        let head = try await first.confirmFromNativeView(create)
+        do { _ = try await first.prepareOriginalLink(financeID(), transaction: tx.id, attaching: true); XCTFail() } catch {}
+        let cancelled = try await first.prepareOriginalLink(doc.id, transaction: tx.id, attaching: true)
+        await first.cancel()
+        do { _ = try await first.confirmFromNativeView(cancelled); XCTFail() } catch {}
+        let link = try await first.prepareOriginalLink(doc.id, transaction: tx.id, attaching: true)
+        let result = try await first.confirmFromNativeView(link)
+        let retry = try await first.confirmFromNativeView(link)
+        XCTAssertEqual(result, retry)
+        await first.lock()
+        let second = try open()
+        let linked = try await second.snapshot()
+        XCTAssertEqual(linked.originalLinks[doc.id]?[tx.id]?.head, head)
+        XCTAssertEqual(try linked.summary().expense, 3800)
+        XCTAssertEqual(try BackupSummary(journal: linked, sourceAvailable: false, epoch: "1", olderEpoch: false).missingDocuments, [doc.id])
+        let edit = try await second.prepare(change(head, tx))
+        let edited = try await second.confirmFromNativeView(edit)
+        let updated = try await second.snapshot()
+        XCTAssertNotEqual(updated.originalLinks[doc.id]?[tx.id]?.head, updated.heads[tx.id])
+        let reverse = try await second.prepare(change(edited, nil))
+        _ = try await second.confirmFromNativeView(reverse)
+        let detach = try await second.prepareOriginalLink(doc.id, transaction: tx.id, attaching: false)
+        _ = try await second.confirmFromNativeView(detach)
+        await second.lock()
+        let last = try open()
+        let state = try await last.snapshot()
+        XCTAssertTrue(state.originalLinks.isEmpty)
+        XCTAssertEqual(try state.summary().expense, 0)
+        let retained = try await last.readOriginal(doc.id)
+        XCTAssertEqual(retained, bytes)
+    }
+
     func testSharedOriginalArchive() async throws {
         struct Sample: Decodable {
             let user, epoch, book, key: String

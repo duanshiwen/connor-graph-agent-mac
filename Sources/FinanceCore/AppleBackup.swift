@@ -22,7 +22,7 @@ struct BackupSummary: Sendable, Equatable {
         // not recoverable mappings or full original files.
         missingMappings = journal.history.values.contains { $0.command.walletImport != nil }
         let claims = journal.history.values.flatMap { $0.command.claims?.claims ?? [] }
-        missingDocuments = Set(claims.flatMap(\.documents)).sorted()
+        missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).sorted()
         netAssets = try journal.summary().netAssets
     }
 }
