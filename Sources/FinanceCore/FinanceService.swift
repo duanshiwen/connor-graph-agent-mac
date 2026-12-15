@@ -435,6 +435,67 @@ actor FinanceService {
 
     private var pulling = false
     private var uploading = false
+    private var repairing = false
+    private var repairTokens = Set<String>()
+
+    // Only authenticated persisted ciphertext can be submitted to this test transport.
+    func repairSynthetic(cursor: Int64, keys: [String: SymmetricKey], access: SyntheticRepairAccess,
+                         transport: SyntheticFinancePull) async throws {
+        guard !repairing, cursor > 0 else { throw FinanceError.denied }
+        repairing = true
+        defer { repairing = false }
+        let url = file.appendingPathExtension("inbox")
+        let stamp = FileStamp.read(url)
+        func check() throws {
+            try Task.checkCancellation()
+            try session.authorized(writing: true) { try access.check(session, transport: transport) }
+            guard case .present = stamp, FileStamp.read(url) == stamp else { throw FinanceError.stale }
+        }
+        try check()
+        let scope = session.scope
+        func original(_ inbox: FinanceInbox) throws -> FinanceInbox.Item {
+            _ = try inbox.progress(owner: scope.owner, epoch: scope.epoch)
+            guard cursor <= inbox.received, let item = inbox.items[cursor], item.deviceId != nil
+            else { throw FinanceError.corrupt }
+            return item
+        }
+        let item = try inboxTransaction(write: false, requireExisting: true) { try original($0) }
+        guard let key = keys[item.record.envelope.keyVersion] else { throw FinanceError.denied }
+        let payload = try SyntheticFinanceUpload(record: item.record, scope: scope, key: key).repair
+        func challenge(_ purpose: SyntheticFinancePull.Purpose, on actor: isolated FinanceService) async throws -> String {
+            try check()
+            let start = now()
+            let token = try await transport.challenge(purpose)
+            try check()
+            guard repairTokens.insert(token).inserted, now() < start.advanced(by: .seconds(120))
+            else { throw FinanceError.stale }
+            return token
+        }
+        let token = try await challenge(.repair, on: self)
+        try check()
+        let response = try await transport.post(.repair, token: token, body: payload)
+        try check()
+        let receipt = try JSONDecoder().decode([String: String].self, from: response)
+        guard receipt.count == 3, receipt["recordId"] == item.record.recordId,
+              receipt["cursor"] == item.cursor, receipt["status"] == "repaired" || receipt["status"] == "intact"
+        else { throw FinanceError.corrupt }
+        let verification = try await challenge(.pull, on: self)
+        try check()
+        let data = try await transport.request(verification, after: cursor - 1, through: cursor, limit: 1)
+        try check()
+        let page = try JSONDecoder().decode(FinanceInbox.Page.self, from: data)
+        guard page.records.count == 1, !page.hasMore, page.nextCursor == item.cursor, page.highWater == item.cursor
+        else { throw FinanceError.corrupt }
+        try inboxTransaction(write: false, requireExisting: true) { snapshot in
+            guard try original(snapshot) == item else { throw FinanceError.stale }
+            // Duplicate-cursor validation checks the entire row, including
+            // original sender. This temporary copy is never saved.
+            try snapshot.accept(after: String(cursor - 1), data: data)
+            var clear = try item.record.open(owner: scope.owner, epoch: scope.epoch, key: key)
+            clear.resetBytes(in: clear.indices)
+        }
+        try check()
+    }
 
     func uploadSynthetic(_ record: FinanceRecord, key: SymmetricKey, currentVersion: Int64,
                          scope: FinanceSession.Scope, transport: SyntheticFinancePull,

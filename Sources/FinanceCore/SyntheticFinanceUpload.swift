@@ -13,7 +13,7 @@ struct SyntheticFinanceUpload {
 
     private let id: String
     private let digest: Data
-    let push, lookup: Data
+    let push, lookup, repair: Data
 
     init(record: FinanceRecord, scope: FinanceSession.Scope, key: SymmetricKey) throws {
         guard let owner = Int64(scope.owner), owner > 0 else { throw FinanceError.denied }
@@ -27,6 +27,8 @@ struct SyntheticFinanceUpload {
         let compact = Data(#"{"alg":"\#(e.alg)","keyVersion":"\#(e.keyVersion)","nonce":"\#(e.nonce)","ciphertext":"\#(e.ciphertext)"}"#.utf8)
         guard compact.count <= 1 << 20 else { throw FinanceError.overflow }
         digest = Data(SHA256.hash(data: compact))
+        repair = Data(#"{"epoch":"\#(scope.epoch)","recordId":"\#(record.recordId)","envelope":"#.utf8)
+            + compact + Data("}".utf8)
         struct Push: Encodable { let epoch, deviceId: String; let records: [FinanceRecord] }
         struct Lookup: Encodable { let epoch: String; let recordIds: [String] }
         let encoder = JSONEncoder()

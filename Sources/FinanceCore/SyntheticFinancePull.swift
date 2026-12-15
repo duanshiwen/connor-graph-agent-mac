@@ -2,6 +2,26 @@
 import CryptoKit
 import Foundation
 
+final class SyntheticRepairAccess: @unchecked Sendable {
+    private let session: FinanceSession
+    private let publicKey: Data
+    private let mutex = NSLock()
+    private var enabled: Bool
+
+    init(session: FinanceSession, activeDeviceKey: Data, repairAllowed: Bool) {
+        self.session = session
+        self.publicKey = activeDeviceKey
+        self.enabled = repairAllowed
+    }
+
+    func revoke() { mutex.withLock { enabled = false } }
+
+    func check(_ current: FinanceSession, transport: SyntheticFinancePull) throws {
+        guard mutex.withLock({ enabled }), current === session, transport.scope == session.scope,
+              transport.signer.publicKey.rawRepresentation == publicKey else { throw FinanceError.denied }
+    }
+}
+
 /// In-process adapter for Go's finance_integration challenge and pull endpoints.
 /// The fixture signer is ephemeral and unrelated to real device authorization.
 struct SyntheticFinancePull: Sendable {
@@ -25,7 +45,7 @@ struct SyntheticFinancePull: Sendable {
         return value
     }
 
-    enum Purpose: String { case pull, lookup, push }
+    enum Purpose: String { case pull, lookup, push, repair }
 
     func challenge(_ purpose: Purpose = .pull) async throws -> String {
         func valid(_ value: String) -> Bool {
