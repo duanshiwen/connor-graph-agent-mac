@@ -4,6 +4,100 @@ import XCTest
 @testable import FinanceCore
 
 final class BackupServiceTests: XCTestCase, @unchecked Sendable {
+    func testCurrentClaimsAndStrictLegacyDocumentManifest() throws {
+        let sample = try ClaimSample.load()
+        var journal = try sample.journal(3)
+        var claims = sample.plan(3)
+        func save() throws {
+            let revision = try journal.claimRevision(claims)
+            _ = try journal.apply(Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY,
+                                           changes: [], claims: revision), sync: false)
+        }
+        try save()
+        claims[0].documents = ["d2"]
+        try save()
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let current = try AppleBackup(scope: scope, journal: journal, sourceKey: nil)
+        XCTAssertEqual(try current.inspect(scope: scope).missingDocuments, ["d2"])
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
+        func inspect() throws -> [String] {
+            let copy = try JSONDecoder().decode(AppleBackup.self, from: JSONSerialization.data(withJSONObject: fields))
+            return try copy.inspect(scope: scope).missingDocuments
+        }
+        fields["missingDocuments"] = ["d1", "d2"]
+        XCTAssertThrowsError(try inspect())
+        fields["documentIndexVersion"] = 99
+        XCTAssertThrowsError(try inspect())
+        fields.removeValue(forKey: "documentIndexVersion")
+        XCTAssertEqual(try inspect(), ["d2"])
+        for invalid in [["d2"], ["d1", "d1", "d2"], ["d1", "d2", "extra"]] {
+            fields["missingDocuments"] = invalid
+            XCTAssertThrowsError(try inspect())
+        }
+    }
+
+    func testOneOriginalTwoIndependentPostingLinksAndRenewal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("ledger")
+        let key = SymmetricKey(size: .bits256)
+        let sample = try ClaimSample.load()
+        let initial = try sample.journal(3)
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        func open() throws -> FinanceService {
+            let access = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+            var state = initial
+            if FileManager.default.fileExists(atPath: file.path) {
+                let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+                let raw = try AES.GCM.open(box, using: key, authenticating: access.storageBinding)
+                state = try JSONDecoder().decode(Journal.self, from: raw).verifiedReplay()
+            }
+            return FinanceService(isolated: state, file: file, session: access, testKey: key)
+        }
+        let first = try open()
+        let bytes = Data("shared original".utf8)
+        let doc = try await first.prepareOriginal(bytes)
+        try await first.confirmOriginal(doc.id)
+        let a = sample.transactions[0], b = sample.transactions[1]
+        func change(_ service: FinanceService, _ tx: Posting, _ attach: Bool) async throws {
+            let draft = try await service.prepareOriginalLink(doc.id, transaction: tx.id, attaching: attach)
+            _ = try await service.confirmFromNativeView(draft)
+        }
+        try await change(first, a, true)
+        try await change(first, b, true)
+        let shared = try await first.beginLocalBackup()
+        XCTAssertEqual(shared.preview.missingDocuments, [doc.id])
+        await first.lock()
+        let next = try open()
+        let linked = try await next.snapshot()
+        XCTAssertEqual(linked.originalLinks[doc.id]?.count, 2)
+        do { try await change(next, a, true); XCTFail() } catch FinanceError.stale {}
+        let revision = Revision(txID: a.id, parent: linked.heads[a.id], replacement: a)
+        let edit = try await next.prepare(Mutation(requestID: financeID(), bookID: initial.bookID,
+                                                   currency: .CNY, changes: [revision]))
+        let head = try await next.confirmFromNativeView(edit)
+        try await change(next, a, true)
+        let renewed = try await next.snapshot()
+        XCTAssertEqual(renewed.originalLinks[doc.id]?[a.id]?.head, head)
+        XCTAssertEqual(renewed.originalLinks[doc.id]?[b.id], linked.originalLinks[doc.id]?[b.id])
+        try await change(next, a, false)
+        let partial = try await next.beginLocalBackup()
+        XCTAssertEqual(partial.preview.missingDocuments, [doc.id])
+        let remaining = try await next.snapshot()
+        XCTAssertNil(remaining.originalLinks[doc.id]?[a.id])
+        XCTAssertNotNil(remaining.originalLinks[doc.id]?[b.id])
+        try await change(next, b, false)
+        await next.lock()
+        let last = try open()
+        let final = try await last.beginLocalBackup()
+        XCTAssertEqual(final.preview.missingDocuments, [])
+        let state = try await last.snapshot()
+        XCTAssertEqual(state.history.values.compactMap(\.command.originalLink).count, 5)
+        XCTAssertEqual(try state.summary(), try initial.summary())
+        let original = try await last.readOriginal(doc.id)
+        XCTAssertEqual(original, bytes)
+    }
+
     func testSharedPackageEncodingAndDamage() throws {
         struct Fixture: Decodable {
             struct Item: Decodable { let id: String; let plaintext: Data }

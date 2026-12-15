@@ -23,7 +23,7 @@ struct BackupSummary: Sendable, Equatable {
         // The current journal persists mapping digests and document IDs,
         // not recoverable mappings or full original files.
         missingMappings = journal.history.values.contains { $0.command.walletImport != nil }
-        let claims = journal.history.values.flatMap { $0.command.claims?.claims ?? [] }
+        let claims = journal.claimRevisionID.flatMap { journal.history[$0]?.command.claims?.claims } ?? []
         missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).subtracting(originalIDs ?? []).sorted()
         netAssets = try journal.summary().netAssets
     }
@@ -37,11 +37,14 @@ struct AppleBackup: Codable {
     private let sourceKey: Data?
     private let missingDocuments: [String]
     private let missingMappings: Bool
+    // Absent in legacy archives, whose manifest accumulated every claim revision.
+    private let documentIndexVersion: Int?
 
     init(scope: FinanceSession.Scope, journal: Journal, sourceKey: SymmetricKey?) throws {
         guard let owner = Int64(scope.owner), owner > 0, String(owner) == scope.owner,
               sourceKey == nil || sourceKey?.bitCount == 256 else { throw FinanceError.invalid }
         self.schema = "connor.apple.journal.v1"
+        documentIndexVersion = 2
         user = scope.owner
         epoch = scope.epoch
         self.journal = journal
@@ -62,7 +65,15 @@ struct AppleBackup: Codable {
         let rebuilt = try journal.verifiedReplay()
         let summary = try BackupSummary(journal: rebuilt, sourceAvailable: sourceKey != nil,
                                         epoch: epoch, olderEpoch: archived < current)
-        guard summary.missingDocuments == missingDocuments, summary.missingMappings == missingMappings,
+        let expected: [String]
+        switch documentIndexVersion {
+        case nil:
+            let historical = rebuilt.history.values.flatMap { $0.command.claims?.claims ?? [] }
+            expected = Set(historical.flatMap(\.documents)).union(rebuilt.originalLinks.keys).sorted()
+        case 2: expected = summary.missingDocuments
+        default: throw FinanceError.unsupported
+        }
+        guard expected == missingDocuments, summary.missingMappings == missingMappings,
               status == (missingDocuments.isEmpty && !missingMappings && sourceKey != nil ? "journal_only" : "partial")
         else { throw FinanceError.corrupt }
         return summary

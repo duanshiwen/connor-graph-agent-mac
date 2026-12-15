@@ -326,6 +326,11 @@ struct OriginalLibrary: View {
             if !selected.isEmpty {
                 ForEach((links[selected] ?? [:]).keys.sorted(), id: \.self) { txID in
                     let valid = journal.heads[txID] == links[selected]?[txID]?.head
+                    if !valid && ids.contains(selected) && journal.ledger.transactions.contains(where: { $0.id == txID }) {
+                        Button("重新核对当前版本 · " + txID) {
+                            Task { await model.reviewOriginal(selected, transaction: txID, attaching: true) }
+                        }.frame(minHeight: 48)
+                    }
                     Button((valid ? "解除关联 · " : "解除失效关联 · ") + txID) {
                         Task { await model.reviewOriginal(selected, transaction: txID, attaching: false) }
                     }.frame(minHeight: 48)

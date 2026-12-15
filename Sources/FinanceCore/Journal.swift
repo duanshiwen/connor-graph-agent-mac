@@ -236,7 +236,7 @@ extension Journal {
         let existing = originalLinks[document]?[transaction]
         let head: String
         if attaching {
-            guard existing == nil, let current = heads[transaction],
+            guard let current = heads[transaction], existing?.head != current,
                   ledger.transactions.contains(where: { $0.id == transaction }) else { throw FinanceError.stale }
             head = current
         } else {
