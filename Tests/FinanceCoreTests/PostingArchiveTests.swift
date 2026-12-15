@@ -16,6 +16,30 @@ final class PostingArchiveTests: XCTestCase {
         let expected: Expected
     }
 
+    private func interop(_ sample: Data, _ fresh: Data, _ variable: String,
+                         checkInvalid: ((Data) throws -> Void)? = nil) throws -> [Data] {
+        var archives = [sample, fresh]
+        if let directory = ProcessInfo.processInfo.environment[variable] {
+            let root = URL(fileURLWithPath: directory, isDirectory: true)
+
+            let local = root.appendingPathComponent("mac.bin")
+            if !FileManager.default.fileExists(atPath: local.path) {
+                try fresh.write(to: local, options: .withoutOverwriting)
+            } else {
+                if let checkInvalid {
+                    for i in 1...8 {
+                        let file = root.appendingPathComponent("bad0\(i).bin")
+                        try checkInvalid(Data(contentsOf: file))
+                    }
+                }
+                for platform in ["mac", "ios", "android", "harmony", "windows", "linux"] {
+                    archives.append(try Data(contentsOf: root.appendingPathComponent(platform + ".bin")))
+                }
+            }
+        }
+        return archives
+    }
+
     func testMatchedRefunds() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v3", withExtension: "json"))
         let v = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
@@ -30,7 +54,11 @@ final class PostingArchiveTests: XCTestCase {
         }
         let plain = try BackupContainer.open(v.archive, material: v.key)
         let fresh = try write(v.operations, links)
-        for bytes in [fresh, v.archive] {
+        let archives = try interop(v.archive, fresh, "CONNOR_REPLAY_V3_INTEROP") { invalid in
+            _ = try BackupContainer.open(invalid, material: v.key)
+            XCTAssertThrowsError(try read(invalid))
+        }
+        for bytes in archives {
             XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
             let view = try read(bytes)
             XCTAssertEqual(view.refunds, links)
@@ -81,20 +109,7 @@ final class PostingArchiveTests: XCTestCase {
         let plain = try BackupContainer.open(v.archive, material: v.key)
         XCTAssertEqual(try BackupContainer.open(fresh, material: v.key), plain)
         XCTAssertNotEqual(fresh, v.archive)
-        var archives = [v.archive, fresh]
-        if let directory = ProcessInfo.processInfo.environment["CONNOR_REPLAY_INTEROP"] {
-            let root = URL(fileURLWithPath: directory, isDirectory: true)
-
-            let local = root.appendingPathComponent("mac.bin")
-            if !FileManager.default.fileExists(atPath: local.path) {
-                try fresh.write(to: local, options: .withoutOverwriting)
-            } else {
-                for platform in ["mac", "ios", "android", "harmony", "windows", "linux"] {
-                    archives.append(try Data(contentsOf: root.appendingPathComponent(platform + ".bin")))
-                }
-            }
-        }
-        for bytes in archives {
+        for bytes in try interop(v.archive, fresh, "CONNOR_REPLAY_INTEROP") {
             XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
             let view = try read(bytes)
             XCTAssertNil(view.refunds)
