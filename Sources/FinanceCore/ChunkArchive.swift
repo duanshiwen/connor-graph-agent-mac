@@ -139,3 +139,142 @@ struct ChunkArchive {
         return summary
     }
 }
+
+#if FINANCE_ISOLATED_TESTS
+extension ChunkArchive {
+    // Each file is already a CNFB0001 frame. Progress is never trusted across reads.
+    struct OfflineRepair: CustomStringConvertible, CustomDebugStringConvertible {
+        struct Status: Equatable {
+            let missing: [Int]
+            let verified: Summary?
+        }
+
+        private let session: FinanceSession
+        private let root: URL
+        private let material, expected: String
+        private let codec: ChunkArchive
+        private let manifest: Data
+        private let total: Int
+        private let hashes: [String]
+        var description: String { "OfflineRepair(redacted)" }
+        var debugDescription: String { description }
+
+        private static func isDigest(_ value: String) -> Bool {
+            value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }
+
+        private static func read(_ url: URL, limit: Int) throws -> Data? {
+            do {
+                let info = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true else { throw FinanceError.denied }
+                guard let count = info.fileSize, count <= limit else { return nil }
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                guard let bytes = try file.read(upToCount: limit + 1), bytes.count == count else { return nil }
+                return bytes
+            } catch CocoaError.fileReadNoSuchFile { return nil }
+        }
+
+        init(session: FinanceSession, owner: String, epoch: String, book: String, document: String,
+             expected: String, material: String, directory: URL, manifest supplied: Data? = nil) throws {
+            try session.authorized(writing: supplied != nil) {}
+            guard session.scope.owner == owner, session.scope.epoch == epoch, Self.isDigest(expected), directory.isFileURL
+            else { throw FinanceError.denied }
+            let codec = try ChunkArchive(owner: owner, epoch: epoch, book: book, document: document)
+            let root = directory.appendingPathComponent(expected, isDirectory: true)
+            let location = root.appendingPathComponent("manifest")
+            let manager = FileManager.default
+            if manager.fileExists(atPath: root.path) {
+                let info = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard info.isDirectory == true, info.isSymbolicLink != true else { throw FinanceError.denied }
+            }
+            let saved = try Self.read(location, limit: manifestLimit + 68)
+            guard let manifest = supplied ?? saved, saved == nil || saved == manifest,
+                  manifest.count <= manifestLimit + 68 else { throw FinanceError.corrupt }
+            let clear = try BackupContainer.open(manifest, material: material)
+            guard clear.starts(with: codec.prefix),
+                  let text = String(data: clear.dropFirst(codec.prefix.count), encoding: .ascii)
+            else { throw FinanceError.denied }
+            let fields = text.split(separator: "\n", omittingEmptySubsequences: false)
+            guard fields.count >= 4, fields.last == "", let size = Int(fields[0]), String(size) == fields[0],
+                  (1...(block * 65536)).contains(size), fields.count == 3 + (size + block - 1) / block,
+                  fields.dropFirst().dropLast().allSatisfy({ Self.isDigest(String($0)) }) else { throw FinanceError.corrupt }
+            let hashes = fields.dropFirst(2).dropLast().map(String.init)
+            guard Set(hashes).count == hashes.count else { throw FinanceError.corrupt }
+            try session.authorized(writing: supplied != nil) {
+                if saved == nil {
+                    try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    try manifest.write(to: location, options: .withoutOverwriting)
+                }
+            }
+            self.session = session
+            self.root = root
+            self.material = material
+            self.expected = expected
+            self.codec = codec
+            self.manifest = manifest
+            self.total = size
+            self.hashes = hashes
+        }
+
+        private func check() throws {
+            try session.authorized {}
+            let info = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard info.isDirectory == true, info.isSymbolicLink != true,
+                  try Self.read(root.appendingPathComponent("manifest"), limit: manifest.count) == manifest
+            else { throw FinanceError.corrupt }
+        }
+
+        private func open(_ bytes: Data, index: Int) throws -> Data {
+            guard hashes.indices.contains(index), bytes.count == min(block, total - index * block) + 68,
+                  SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == hashes[index]
+            else { throw FinanceError.corrupt }
+            return try BackupContainer.open(bytes, material: material)
+        }
+
+        func receive(_ frame: Data, index: Int) throws {
+            try check()
+            var clear = try open(frame, index: index)
+            defer { clear.resetBytes(in: clear.indices) }
+            guard frame.dropFirst(8).prefix(12) != manifest.dropFirst(8).prefix(12) else { throw FinanceError.corrupt }
+            let url = root.appendingPathComponent(String(index))
+            try session.authorized(writing: true) {
+                if try Self.read(url, limit: block + 68) != frame { try frame.write(to: url, options: .atomic) }
+            }
+        }
+
+        func inspect() throws -> Status {
+            try check()
+            var missing = [Int](), inventory = Inventory(), ciphertext = SHA256()
+            var nonces = Set([Data(manifest.dropFirst(8).prefix(12))])
+            ciphertext.update(data: magic)
+            // Reconstruct the exact length-prefixed container into a streaming hash.
+            func emit(_ frame: Data) {
+                var length = UInt32(frame.count).bigEndian
+                withUnsafeBytes(of: &length) { ciphertext.update(bufferPointer: $0) }
+                ciphertext.update(data: frame)
+            }
+            for index in hashes.indices {
+                try session.authorized {}
+                let url = root.appendingPathComponent(String(index))
+                guard let frame = try Self.read(url, limit: block + 68) else { missing.append(index); continue }
+                if frame.count >= 69, frame.starts(with: Data("CNFB0001".utf8)),
+                   !nonces.insert(Data(frame.dropFirst(8).prefix(12))).inserted { throw FinanceError.corrupt }
+                guard var clear = try? open(frame, index: index) else { missing.append(index); continue }
+                defer { clear.resetBytes(in: clear.indices) }
+                try inventory.append(clear, frame: frame)
+                emit(frame)
+            }
+            try check()
+            if !missing.isEmpty { return Status(missing: missing, verified: nil) }
+            let (summary, bytes) = try inventory.finish(codec.prefix)
+            try inventory.reserveNonce(manifest)
+            emit(Data())
+            emit(manifest)
+            guard summary.size == total, try BackupContainer.open(manifest, material: material) == bytes,
+                  ciphertext.finalize().map({ String(format: "%02x", $0) }).joined() == expected else { throw FinanceError.corrupt }
+            return try session.authorized { Status(missing: [], verified: summary) }
+        }
+    }
+}
+#endif

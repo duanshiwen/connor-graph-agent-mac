@@ -102,6 +102,15 @@ struct RecoveryKeyring: CustomDebugStringConvertible, CustomStringConvertible {
                     archiveKey: archiveKey, sourceKey: sourceKey, contentKeys: keys)
     }
 
+    #if FINANCE_ISOLATED_TESTS
+    func offlineRepair(session: FinanceSession, document: String, directory: URL,
+                       manifest: Data? = nil) throws -> ChunkArchive.OfflineRepair {
+        guard let expected = originals[document] else { throw FinanceError.denied }
+        return try .init(session: session, owner: owner, epoch: epoch, book: book, document: document,
+                         expected: expected, material: Self.encoded(archiveKey), directory: directory, manifest: manifest)
+    }
+    #endif
+
     mutating func verify(_ file: FileHandle, document: String, stage: FileHandle? = nil,
                          check: () throws -> Void = {}) throws {
         guard let expected = originals[document] else { throw FinanceError.invalid }
