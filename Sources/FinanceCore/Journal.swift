@@ -29,6 +29,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var reconciliation: Reconciliation? = nil
     var adjustment: Reconciliation? = nil
     var scenario: CashScenarioRevision? = nil
+    var observation: WatchRevision? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -51,6 +52,7 @@ struct Journal: Codable, Sendable {
     private(set) var scheduleRequests: [String: String]?
     private(set) var budgetRequests: [String: String]?
     private(set) var scenarioHeads: [String: String]?
+    private(set) var watchRequests: [String: String]?
     private(set) var claimHead: String?
     private(set) var claimRevisionID: String?
     private(set) var heads = [String: String]()
@@ -73,13 +75,36 @@ struct Journal: Codable, Sendable {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
-                 mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil)
+                 mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil ||
+                 mutation.observation != nil)
         else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let revision = mutation.observation {
+            guard !sync, mutation == Mutation(requestID: mutation.requestID, bookID: bookID, currency: ledger.currency,
+                                             changes: [], observation: revision) else { throw FinanceError.denied }
+            let next = revision.snapshot
+            try next.validate()
+            let current = currentWatch(next.id)
+            guard current?.id == revision.parent else { throw FinanceError.stale }
+            if let old = current?.command.observation?.snapshot {
+                guard old.market == next.market, old.instrument == next.instrument, old.currency == next.currency
+                else { throw FinanceError.invalid }
+            } else {
+                for request in (watchRequests ?? [:]).values {
+                    guard let other = history[request]?.command.observation?.snapshot else { throw FinanceError.corrupt }
+                    guard other.market != next.market || other.instrument != next.instrument else { throw FinanceError.duplicate }
+                }
+            }
+            if watchRequests == nil { watchRequests = [:] }
+            watchRequests?[next.id] = mutation.requestID
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                    reversals: [], sequence: history.count + 1)
+            return operationID
+        }
         if let revision = mutation.scenario {
             let value = revision.scenario
             guard !sync, value.currency == ledger.currency,
@@ -210,6 +235,7 @@ extension Journal {
         result.scheduleRequests = nil
         result.budgetRequests = nil
         result.scenarioHeads = nil
+        result.watchRequests = nil
         result.claimHead = nil
         result.claimRevisionID = nil
         let queued = Set(pendingSeal)
@@ -227,6 +253,7 @@ extension Journal {
         guard result.ledger == ledger, result.heads == heads, result.pendingSeal == pendingSeal,
               result.scheduleRequests == scheduleRequests, result.budgetRequests == budgetRequests,
               result.scenarioHeads == scenarioHeads,
+              result.watchRequests == watchRequests,
               result.claimHead == claimHead, result.claimRevisionID == claimRevisionID,
               try result.summary() == summary() else { throw FinanceError.corrupt }
         _ = try result.currentClaims()

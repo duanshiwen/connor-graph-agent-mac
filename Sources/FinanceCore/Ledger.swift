@@ -4,7 +4,7 @@ enum FinanceError: Error, Equatable {
     case invalid, overflow, unbalanced, duplicate, stale, locked, denied, unsupported, corrupt
 }
 
-enum Currency: String, Codable, Sendable {
+enum Currency: String, Codable, Sendable, CaseIterable {
     case CNY, USD, HKD, EUR, JPY
     var scale: Int { self == .JPY ? 0 : 2 }
 
