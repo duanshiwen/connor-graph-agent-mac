@@ -94,6 +94,22 @@ final class PortableRestoreTests: XCTestCase, @unchecked Sendable {
         let slot = folder.appendingPathComponent(ready.id)
         let wrapped = try Data(contentsOf: slot.appendingPathComponent("ring"))
         XCTAssertNotEqual(wrapped, ring.archive)
+        let slots = try await reader.portableSlots()
+        XCTAssertEqual(slots, [PortableSlot(id: ready.id, epoch: ring.epoch, damaged: false)])
+        var corrupted = wrapped
+        corrupted[corrupted.count - 1] ^= 1
+        try corrupted.write(to: slot.appendingPathComponent("ring"))
+        let damagedSlots = try await reader.portableSlots()
+        XCTAssertEqual(damagedSlots, [PortableSlot(id: ready.id, epoch: nil, damaged: true)])
+        do { _ = try await reader.openPortable(ready.id, epoch: ring.epoch, material: ring.key); XCTFail() } catch {}
+        let aad = reader.session.storageBinding + Data("portable_v1/\(ring.book)/\(ring.epoch)/\(ready.id)".utf8)
+        let legacy = try XCTUnwrap(AES.GCM.seal(ring.archive, using: localKey, authenticating: aad).combined)
+        try legacy.write(to: slot.appendingPathComponent("ring"))
+        let oldSlots = try await reader.portableSlots()
+        XCTAssertEqual(oldSlots, [PortableSlot(id: ready.id, epoch: nil, damaged: false)])
+        let legacyOpened = try await reader.openPortable(ready.id, epoch: ring.epoch, material: ring.key)
+        XCTAssertEqual(legacyOpened, published)
+        XCTAssertEqual(try Data(contentsOf: slot.appendingPathComponent("ring")), legacy)
         try ring.original.dropLast().write(to: slot.appendingPathComponent(document))
         do { _ = try await reader.openPortable(ready.id, epoch: ring.epoch, material: ring.key); XCTFail() } catch {}
         XCTAssertEqual(try Data(contentsOf: file), sentinel)

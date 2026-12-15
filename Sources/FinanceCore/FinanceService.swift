@@ -1227,6 +1227,11 @@ actor FinanceService {
         return try session.authorized { ids }
     }
 
+    func portableSlots() throws -> [PortableSlot] {
+        let slots = try portableStore().slots()
+        return try session.authorized { slots }
+    }
+
     func openPortable(_ id: String, epoch: String, material: String) throws -> PortableReview {
         try portableStore().open(id, epoch: epoch, material: material)
     }

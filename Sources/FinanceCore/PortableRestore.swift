@@ -17,6 +17,12 @@ struct PortableInspection: Sendable {
     var ready: Bool { review.missing.isEmpty && gaps.isEmpty }
 }
 
+struct PortableSlot: Identifiable, Equatable, Sendable {
+    let id: String
+    let epoch: String?
+    let damaged: Bool
+}
+
 /// All disk files are ciphertext. A locally sealed ring binds the immutable
 /// CNFR and CNFC digests to this account, generation, book and random slot.
 struct PortableRestore {
@@ -49,6 +55,48 @@ struct PortableRestore {
 
     private func aad(_ id: String, _ epoch: String) -> Data {
         session.storageBinding + Data("portable_v1/\(book)/\(epoch)/\(id)".utf8)
+    }
+
+    // Only this device's local wrapper changes. Original CNFK/CNFR/CNFC
+    // ciphertext and the old epoch-bound v1 reader remain untouched.
+    private static let wrapper = Data("CNPL0002".utf8)
+
+    private func context(_ id: String) throws -> Data {
+        let s = session.scope
+        return try JSONEncoder().encode(["portable_slot_v2", s.owner, s.epoch, s.device, book, id])
+    }
+
+    private func wrap(_ ring: Data, id: String, epoch: String) throws -> Data {
+        let payload = Data((epoch + "\n").utf8) + ring
+        guard let sealed = try AES.GCM.seal(payload, using: key, authenticating: context(id)).combined
+        else { throw FinanceError.corrupt }
+        return Self.wrapper + sealed
+    }
+
+    private func unwrap(_ bytes: Data, id: String) throws -> (epoch: String, ring: Data)? {
+        guard bytes.starts(with: Self.wrapper) else { return nil }
+        let box = try AES.GCM.SealedBox(combined: bytes.dropFirst(Self.wrapper.count))
+        let raw = try AES.GCM.open(box, using: key, authenticating: context(id))
+        guard let split = raw.prefix(20).firstIndex(of: 10), let epoch = String(data: raw[..<split], encoding: .ascii),
+              let source = Int64(epoch), source > 0, String(source) == epoch,
+              let current = Int64(session.scope.epoch), source <= current else { throw FinanceError.corrupt }
+        return (epoch, Data(raw[(split + 1)...]))
+    }
+
+    func slots() throws -> [PortableSlot] {
+        try ids().map { id in
+            try session.authorized {}
+            try Task.checkCancellation()
+            do {
+                let folder = directory.appendingPathComponent(id)
+                try checkDirectory(folder)
+                let bytes = try read(folder.appendingPathComponent("ring"), limit: 551_056)
+                let epoch = try unwrap(bytes, id: id)?.epoch
+                return PortableSlot(id: id, epoch: epoch, damaged: false)
+            } catch {
+                return PortableSlot(id: id, epoch: nil, damaged: true)
+            }
+        }
     }
 
     private func inspect(_ ring: Data, _ ledger: Data, _ material: String, _ epoch: String) throws -> RecoveryKeyring {
@@ -133,8 +181,14 @@ struct PortableRestore {
 
     private func reopen(_ folder: URL, id: String, epoch: String, material: String) throws -> PortableReview {
         try checkDirectory(folder)
-        let sealed = try read(folder.appendingPathComponent("ring"), limit: 551_028)
-        let ring = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: aad(id, epoch))
+        let sealed = try read(folder.appendingPathComponent("ring"), limit: 551_056)
+        let ring: Data
+        if let wrapped = try unwrap(sealed, id: id) {
+            guard wrapped.epoch == epoch else { throw FinanceError.denied }
+            ring = wrapped.ring
+        } else {
+            ring = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: aad(id, epoch))
+        }
         let ledger = try read(folder.appendingPathComponent("ledger"), limit: BackupContainer.maximumFileBytes)
         var view = try inspect(ring, ledger, material, epoch)
         guard Set(try fm.contentsOfDirectory(atPath: folder.path)) == Set(view.missing + ["ring", "ledger"])
@@ -142,7 +196,10 @@ struct PortableRestore {
         for document in view.missing {
             let file = try input(folder.appendingPathComponent(document))
             defer { try? file.close() }
-            try view.verify(file, document: document) { try session.authorized {} }
+            try view.verify(file, document: document) {
+                try Task.checkCancellation()
+                try session.authorized {}
+            }
         }
         try session.authorized {}
         return summary(view, id, epoch)
@@ -161,9 +218,9 @@ struct PortableRestore {
         guard valid(id), try scan(&view, source: source, check: {
                   try session.authorized(writing: true) {}
                   try check()
-              }).isEmpty, view.missing.isEmpty,
-              let sealed = try AES.GCM.seal(ring, using: key, authenticating: aad(id, epoch)).combined
+              }).isEmpty, view.missing.isEmpty
         else { throw FinanceError.invalid }
+        let sealed = try wrap(ring, id: id, epoch: epoch)
         try check()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try checkDirectory(directory)
