@@ -31,7 +31,7 @@ struct BackupSummary: Sendable, Equatable {
 // device credentials, approvals, file handles or resume tokens are included.
 struct AppleBackup: Codable {
     private let schema, user, epoch, status: String
-    private let journal: Journal
+    let journal: Journal
     private let sourceKey: Data?
     private let missingDocuments: [String]
     private let missingMappings: Bool

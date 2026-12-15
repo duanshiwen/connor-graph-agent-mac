@@ -65,6 +65,11 @@ actor FinanceService {
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
     private var backupDraft: BackupDraft?
+     private var restoreDraft: (id: String, sealed: Data, expires: ContinuousClock.Instant)?
+     private var restoreCapacity = Int.max
+     #if FINANCE_ISOLATED_TESTS
+     func limitRestoreSpace(_ bytes: Int) { restoreCapacity = bytes }
+     #endif
     private var pending: Preview?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -176,6 +181,7 @@ actor FinanceService {
     }
 
     func lock() {
+        restoreDraft = nil
         backupDraft = nil
         pending = nil
         session.revoke()
@@ -328,6 +334,7 @@ actor FinanceService {
     func report() throws -> Statement { try snapshot().summary() }
 
     func cancel() {
+        restoreDraft = nil
         backupDraft = nil
         pending = nil
         walletFile = nil
@@ -399,6 +406,7 @@ actor FinanceService {
         try session.authorized(writing: true) {}
         guard let draft = backupDraft, draft.id == id, draft.expires > now(), draft.material == reentered,
               let state, state.history.count == draft.preview.operationCount else { throw FinanceError.stale }
+        restoreDraft = nil
         backupDraft = nil
         let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey)
         let archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
@@ -408,14 +416,48 @@ actor FinanceService {
         return archive
     }
 
-    // Preview only. A backup cannot install a database, authorize a session,
-    // activate synchronization or enqueue any of the archived operations.
+    struct RestoreDraft: Sendable {
+        let id: String
+        let preview: BackupSummary
+    }
+
+    private var restores: RestoreStore { RestoreStore(local: file, binding: binding) }
+
     func previewLocalBackup(_ archive: Data, material: String) throws -> BackupSummary {
+        try prepareReadOnlyRestore(archive, material: material).preview
+    }
+
+    func prepareReadOnlyRestore(_ archive: Data, material: String) throws -> RestoreDraft {
         cancel()
         try session.authorized {}
         let bytes = try BackupContainer.open(archive, material: material)
         let payload = try JSONDecoder().decode(AppleBackup.self, from: bytes)
-        let result = try payload.inspect(scope: session.scope)
+        let preview = try payload.inspect(scope: session.scope)
+        let id = financeID()
+        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id)
+        try session.authorized { restoreDraft = (id, sealed, now().advanced(by: .seconds(300))) }
+        return RestoreDraft(id: id, preview: preview)
+    }
+
+    func confirmReadOnlyRestore(id: String) throws {
+        try session.authorized(writing: true) {}
+        guard let draft = restoreDraft, draft.id == id, now() < draft.expires else { throw FinanceError.stale }
+        restoreDraft = nil
+        try restores.commit(id: id, sealed: draft.sealed, capacity: restoreCapacity) { publish in
+            try session.authorized(writing: true) {
+                guard now() < draft.expires else { throw FinanceError.stale }
+                try publish()
+            }
+        }
+    }
+
+    func readOnlyCopies() throws -> [String] {
+        try session.authorized { try restores.ids() }
+    }
+
+    func openReadOnlyCopy(id: String, material: String) throws -> ReadOnlyRestore {
+        try session.authorized {}
+        let result = try restores.open(id, scope: session.scope, material: material)
         try session.authorized {}
         return result
     }
@@ -456,6 +498,7 @@ actor FinanceService {
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
+        restoreDraft = nil
         backupDraft = nil
         pending = nil
         try session.authorized(writing: true) {}
@@ -512,6 +555,7 @@ actor FinanceService {
         }
         state = next
         cards.removeAll()
+        restoreDraft = nil
         backupDraft = nil
         pending = nil
         return op
