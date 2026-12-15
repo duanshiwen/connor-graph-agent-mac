@@ -66,6 +66,8 @@ struct FinanceInbox: Codable, Sendable {
     private(set) var applied: Int64 = 0
     private(set) var items = [Int64: Item]()
     private(set) var states = [Int64: State]()
+    // Cached inside the encrypted inbox only, for reprojecting accepted operations after key rotation.
+    private var acceptedBodies: [Int64: Data]?
     private var recovery: PostingRecovery?
     private var indices = [String: Int64]()
 
@@ -160,13 +162,22 @@ extension FinanceInbox {
         guard seed.history.isEmpty, seed.ledger.transactions.isEmpty, seed.pendingSeal.isEmpty else {
             throw FinanceError.invalid
         }
-        var projection = recovery ?? PostingRecovery(journal: seed)
-        guard projection.journal.bookID == seed.bookID else { throw FinanceError.denied }
+        if let recovery, recovery.journal.bookID != seed.bookID { throw FinanceError.denied }
+        // A later page can introduce a lower canonical operation ID. Rebuild
+        // deterministically in isolation and publish the complete projection only.
+        var projection = PostingRecovery(journal: seed)
+        var bodies = acceptedBodies ?? [:]
+        applied = 0
+        states = items.mapValues { _ in .received }
         var todo = [(Int64, RecoveryPosting)]()
         for cursor in items.keys.sorted() {
             guard states[cursor]?.complete == false, let record = items[cursor]?.record else { continue }
             guard record.envelope.alg == "A256GCM" else {
                 try mark(cursor, as: .requiresUpgrade)
+                continue
+            }
+            if let body = bodies[cursor] {
+                todo.append((cursor, try RecoveryPosting(body)))
                 continue
             }
             guard let key = keys[record.envelope.keyVersion] else {
@@ -176,12 +187,14 @@ extension FinanceInbox {
             do {
                 let bytes = try record.open(owner: owner, epoch: epoch, key: key)
                 todo.append((cursor, try RecoveryPosting(bytes)))
+                bodies[cursor] = bytes
             } catch FinanceError.unsupported {
                 try mark(cursor, as: .requiresUpgrade)
             } catch {
                 try mark(cursor, as: .quarantined)
             }
         }
+        todo.sort { $0.1.wire.op_id < $1.1.wire.op_id }
         while !todo.isEmpty {
             var pending = [(Int64, RecoveryPosting)]()
             for (cursor, posting) in todo {
@@ -201,11 +214,14 @@ extension FinanceInbox {
             if pending.count == todo.count { break }
             todo = pending
         }
+        acceptedBodies = bodies.filter { states[$0.key] == .applied }
         recovery = projection
     }
 
     // Only a complete isolated projection may be inspected for handoff.
     // This does not replace an active local book or touch unsent operations.
+    var restoredAliases: [String: String] { applied == highWater ? recovery?.aliases ?? [:] : [:] }
+
     func restoredBook() throws -> Journal {
         guard received > 0, applied == highWater, received == highWater, let book = recovery?.journal else {
             throw FinanceError.stale

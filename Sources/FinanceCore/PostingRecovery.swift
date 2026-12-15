@@ -39,6 +39,15 @@ struct PostingRecovery: Codable, Sendable {
     private var operations = [String: String]()
     private var commands = [String: String]()
 
+    private struct Claim: Codable, Sendable {
+        let entity, op, digest: String
+    }
+    private var claims: [String: Claim]? = [:]
+    private var entities: [String: String]? = [:]
+    private var commandOwners: [String: String]? = [:]
+    private var redirects: [String: String]? = [:]
+    var aliases: [String: String] { redirects ?? [:] }
+
     init(journal: Journal) { self.journal = journal }
 
     mutating func consume(_ candidate: RecoveryPosting) throws -> Bool {
@@ -50,16 +59,32 @@ struct PostingRecovery: Codable, Sendable {
         }
         guard p.dependencies.allSatisfy({ operations[$0] != nil }) else { return false }
         if let existing = commands[p.command_id] {
-            guard existing == candidate.hashes.command else { throw FinanceError.corrupt }
+            guard existing == candidate.hashes.command, let owner = commandOwners?[p.command_id]
+            else { throw FinanceError.corrupt }
+            redirects?[p.op_id] = owner
         } else {
             let b = p.body
-            if let original = b.original_tx_id, journal.heads[original] == nil { return false }
-            let tx = Posting(id: p.entity_id, business_date: b.business_date, entries: b.entries,
-                             original_tx_id: b.original_tx_id, strong_key: b.strong_key,
-                             note: b.note?.precomposedStringWithCanonicalMapping)
-            let mutation = Mutation(requestID: p.command_id, bookID: p.book_id, currency: b.currency,
-                                    changes: [Revision(txID: p.entity_id, parent: nil, replacement: tx)])
-            _ = try journal.apply(mutation, sync: false, operationID: p.op_id)
+            guard entities?[p.entity_id] == nil else { throw FinanceError.corrupt }
+            if let key = b.strong_key, let previous = claims?[key] {
+                guard previous.digest == candidate.hashes.source else { throw FinanceError.corrupt }
+                redirects?[p.op_id] = previous.op
+                entities?[p.entity_id] = previous.entity
+                commandOwners?[p.command_id] = previous.op
+            } else {
+                let original = b.original_tx_id.flatMap { entities?[$0] }
+                if b.original_tx_id != nil && original == nil { return false }
+                let tx = Posting(id: p.entity_id, business_date: b.business_date, entries: b.entries,
+                                 original_tx_id: original, strong_key: b.strong_key,
+                                 note: b.note?.precomposedStringWithCanonicalMapping)
+                let mutation = Mutation(requestID: p.command_id, bookID: p.book_id, currency: b.currency,
+                                        changes: [Revision(txID: p.entity_id, parent: nil, replacement: tx)])
+                _ = try journal.apply(mutation, sync: false, operationID: p.op_id)
+                entities?[p.entity_id] = p.entity_id
+                commandOwners?[p.command_id] = p.op_id
+                if let key = b.strong_key {
+                    claims?[key] = Claim(entity: p.entity_id, op: p.op_id, digest: candidate.hashes.source)
+                }
+            }
             commands[p.command_id] = candidate.hashes.command
         }
         operations[p.op_id] = candidate.hashes.operation

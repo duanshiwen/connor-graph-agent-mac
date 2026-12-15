@@ -83,6 +83,41 @@ final class InboxTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try gap.restoredBook())
     }
 
+    func testStrongAliasesBothDirections() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "operation-digests-v1", withExtension: "json"))
+        let vectors = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [String: Any]])
+        let original = try XCTUnwrap(vectors["original"]?["input"] as? [String: Any])
+        let empty = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                            accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(empty)) as? [String: Any])
+        obj["bookID"] = original["book_id"]
+        let seed = try JSONDecoder().decode(Journal.self, from: JSONSerialization.data(withJSONObject: obj))
+        func seal(_ name: String, _ cursor: String) throws -> FinanceInbox.Delivery {
+            let bytes = try JSONSerialization.data(withJSONObject: XCTUnwrap(vectors[name]?["input"]))
+            let record = try FinanceRecord.seal(bytes, owner: "42", epoch: "1", version: "2", key: transport)
+            return .init(cursor: cursor, deviceId: device, recordId: record.recordId, envelope: record.envelope)
+        }
+        let keys = ["2": transport]
+        for order in [["original","new_op","other_entity"], ["other_entity","new_op","original"]] {
+            var stream = FinanceInbox(owner: "42", epoch: "1")
+            try stream.accept(after: "0", data: page([seal(order[0], "1")], next: 1, high: 3))
+            try stream.restore(seed, keys: keys)
+            XCTAssertThrowsError(try stream.restoredBook())
+            try stream.accept(after: "1", data: page([seal(order[1], "2"), seal(order[2], "3")], next: 3, high: 3))
+            try stream.restore(seed, keys: [:])
+            XCTAssertThrowsError(try stream.restoredBook())
+            try stream.restore(seed, keys: keys)
+            let restored = try stream.restoredBook()
+            XCTAssertEqual(try restored.summary().expense, 3800)
+            XCTAssertEqual(restored.ledger.transactions.count, 1)
+            XCTAssertEqual(restored.ledger.transactions.first?.id, original["entity_id"] as? String)
+            XCTAssertEqual(stream.restoredAliases.count, 2)
+            try stream.accept(after: "3", data: page([seal("changed_date", "4")], next: 4, high: 4))
+            try stream.restore(seed, keys: keys)
+            XCTAssertThrowsError(try stream.restoredBook())
+        }
+    }
+
     func testDurablePage() async throws {
         defer { try? FileManager.default.removeItem(at: url) }
         let service = try open()
