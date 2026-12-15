@@ -69,6 +69,10 @@ struct FinanceInbox: Codable, Sendable {
     // Cached inside the encrypted inbox only, for reprojecting accepted operations after key rotation.
     private var acceptedBodies: [Int64: Data]?
     private var recovery: PostingRecovery?
+    #if FINANCE_ISOLATED_TESTS
+    var isolatedBatches: [String: Data]?
+    var hasPostingProjection: Bool { recovery != nil }
+    #endif
     private var indices = [String: Int64]()
 
     init(owner: String, epoch: String) {
@@ -184,6 +188,9 @@ extension FinanceInbox {
 
 extension FinanceInbox {
     mutating func restore(_ seed: Journal, keys: [String: SymmetricKey]) throws {
+        #if FINANCE_ISOLATED_TESTS
+        guard isolatedBatches == nil else { throw FinanceError.unsupported }
+        #endif
         guard seed.history.isEmpty, seed.ledger.transactions.isEmpty, seed.pendingSeal.isEmpty else {
             throw FinanceError.invalid
         }

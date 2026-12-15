@@ -28,6 +28,74 @@ final class ImportBatchTests: XCTestCase, @unchecked Sendable {
         try ImportBatchEvent(JSONSerialization.data(withJSONObject: value))
     }
 
+    func testEncryptedInboxRestartMissingKeysAndAtomicProjection() async throws {
+        let v = try Vector(), master = SymmetricKey(size: .bits256), content = SymmetricKey(size: .bits256)
+        let device = financeID(), file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        let inbox = file.appendingPathExtension("inbox")
+        defer { try? FileManager.default.removeItem(at: inbox) }
+        func open(_ seed: Journal? = nil, owner: String = "42", epoch: String = "1",
+                  local: SymmetricKey? = nil, writable: Bool = true) throws -> FinanceService {
+            let scope = FinanceSession.Scope(owner: owner, device: device, session: financeID(), epoch: epoch, generation: 1)
+            let access = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: writable)
+            return FinanceService(isolated: seed ?? v.seed, file: file, session: access, testKey: local ?? master)
+        }
+        let service = try open()
+        let deliveries = try [v.manifest, v.b, v.a, v.manifest, v.cancel, altered(v.a, 5, "3801")].enumerated().map { i, obj in
+            let record = try FinanceRecord.seal(JSONSerialization.data(withJSONObject: obj),
+                                                owner: "42", epoch: "1", version: "2", key: content)
+            return FinanceInbox.Delivery(cursor: String(i + 1), deviceId: device, recordId: record.recordId, envelope: record.envelope)
+        }
+        let page = FinanceInbox.Page(records: deliveries, nextCursor: "6", highWater: "6", hasMore: false)
+        try await service.receivePage(scope: service.session.scope, after: "0", data: JSONEncoder().encode(page))
+        func stage(_ target: FinanceService, _ cursor: Int64) async throws -> ImportBatchProjection.Status {
+            try await target.stageImportRecord(scope: target.session.scope, cursor: cursor, keys: ["2": content])
+        }
+        let start = try await stage(service, 1)
+        XCTAssertEqual(start, .missing([0, 1]))
+        let pending = try await stage(service, 2)
+        XCTAssertEqual(pending, .missing([0]))
+        await service.lock()
+        let bytes = try Data(contentsOf: inbox)
+        for fragment in [v.id, "3800", "import.commit", "food", "bank"] {
+            XCTAssertNil(bytes.range(of: Data(fragment.utf8)))
+        }
+        let other = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: v.seed.ledger.accounts, liquid: [])
+        for bad in try [open(other), open(owner: "43"), open(epoch: "2"), open(local: SymmetricKey(size: .bits256))] {
+            do { _ = try await bad.importProjection(scope: bad.session.scope); XCTFail() } catch {}
+            do { _ = try await stage(bad, 3); XCTFail() } catch {}
+        }
+        let denied = try open(writable: false)
+        do { _ = try await stage(denied, 3); XCTFail() } catch FinanceError.denied {}
+        let next = try open()
+        let state = try await next.importProjection(scope: next.session.scope)
+        XCTAssertEqual(state.status(v.id), .missing([0]))
+        XCTAssertTrue(state.journal.history.isEmpty)
+        do { _ = try await next.stageImportRecord(scope: next.session.scope, cursor: 3, keys: [:]); XCTFail() } catch {}
+        do { _ = try await stage(next, 5); XCTFail() } catch FinanceError.stale {}
+        XCTAssertEqual(try Data(contentsOf: inbox), bytes)
+        for cursor: Int64 in [3, 3, 4, 1, 2] {
+            let result = try await stage(next, cursor)
+            XCTAssertEqual(result, .committed)
+        }
+        let saved = try Data(contentsOf: inbox)
+        do { _ = try await stage(next, 6); XCTFail() } catch {}
+        next.session.revoke()
+        do { _ = try await stage(next, 2); XCTFail() } catch FinanceError.locked {}
+        do { _ = try await next.importProjection(scope: next.session.scope); XCTFail() } catch FinanceError.locked {}
+        XCTAssertEqual(try Data(contentsOf: inbox), saved)
+        let reader = try open(writable: false)
+        let projection = try await reader.importProjection(scope: reader.session.scope)
+        XCTAssertEqual(projection.journal.history.count, 1)
+        XCTAssertEqual(try projection.journal.summary().expense, 6600)
+        let active = try await reader.snapshot(), progress = try await reader.inboxSnapshot()
+        XCTAssertEqual(progress.applied, 4)
+        XCTAssertEqual(progress.received, 6)
+        XCTAssertTrue(active.history.isEmpty && active.pendingSeal.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try saved.dropLast().write(to: inbox)
+        do { _ = try await reader.importProjection(scope: reader.session.scope); XCTFail() } catch {}
+    }
+
     private func altered(_ obj: Object, _ field: Int, _ replacement: String) throws -> Object {
         var changed = obj
         var rows = try XCTUnwrap(changed["rows"] as? [[String]])

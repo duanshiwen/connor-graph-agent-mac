@@ -444,6 +444,47 @@ actor FinanceService {
     }
 
 #if FINANCE_ISOLATED_TESTS
+    // The batch profile is deliberately separate from live sync. Persist the
+    // book projection, pending manifest and cursor states in one inbox write.
+    func stageImportRecord(scope: FinanceSession.Scope, cursor: Int64,
+                           keys: [String: SymmetricKey]) throws -> ImportBatchProjection.Status {
+        let seed = try snapshot()
+        guard scope == session.scope, let key, cursor > 0 else { throw FinanceError.denied }
+        let codec = try ImportBatchInbox.Codec(scope: scope, seed: seed, key: key)
+        return try Self.publication.withLock {
+            try inboxTransaction(write: true, requireExisting: true) { inbox in
+                try Task.checkCancellation()
+                try checkCurrentFile()
+                _ = try inbox.progress(owner: scope.owner, epoch: scope.epoch)
+                guard !inbox.hasPostingProjection, let record = inbox.items[cursor]?.record,
+                      let contentKey = keys[record.envelope.keyVersion] else { throw FinanceError.denied }
+                var raw = try record.open(owner: scope.owner, epoch: scope.epoch, key: contentKey)
+                defer { raw.resetBytes(in: raw.indices) }
+                let event = try ImportBatchEvent(raw)
+                guard event.header.book == seed.bookID else { throw FinanceError.denied }
+                var staged = try codec.open(inbox.isolatedBatches?[seed.bookID], seed: seed)
+                let status = try staged.accept(event, cursor: cursor, inbox: &inbox)
+                if inbox.isolatedBatches == nil { inbox.isolatedBatches = [:] }
+                inbox.isolatedBatches?[seed.bookID] = try codec.seal(staged)
+                try Task.checkCancellation()
+                try checkCurrentFile()
+                return status
+            }
+        }
+    }
+
+    func importProjection(scope: FinanceSession.Scope) throws -> ImportBatchProjection {
+        let seed = try snapshot()
+        guard scope == session.scope, let key else { throw FinanceError.denied }
+        let codec = try ImportBatchInbox.Codec(scope: scope, seed: seed, key: key)
+        return try inboxTransaction(write: false, requireExisting: true) { inbox in
+            guard let bytes = inbox.isolatedBatches?[seed.bookID] else { throw FinanceError.stale }
+            let projection = try codec.open(bytes, seed: seed).projection
+            _ = try projection.journal.verifiedReplay()
+            return projection
+        }
+    }
+
     func markSyntheticInbox(_ cursor: Int64, as state: FinanceInbox.State) throws {
         try inboxTransaction(write: true) { try $0.mark(cursor, as: state) }
     }
