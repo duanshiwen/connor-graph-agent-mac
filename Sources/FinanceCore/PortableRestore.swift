@@ -1,0 +1,157 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+struct PortableReview: Equatable, Sendable {
+    let id, epoch: String
+    let olderEpoch: Bool
+    let balances: [String: Int64]
+    let history, active, pending, conflicts, versions: Int
+    let missing: [String]
+    let verified: Int
+}
+
+/// All disk files are ciphertext. A locally sealed ring binds the immutable
+/// CNFR and CNFC digests to this account, generation, book and random slot.
+struct PortableRestore {
+    let local: URL
+    let session: FinanceSession
+    let book: String
+    let key: SymmetricKey
+    private var directory: URL { local.appendingPathExtension("portable") }
+    private var fm: FileManager { .default }
+
+    private func valid(_ id: String) -> Bool {
+        guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id else { return false }
+        return uuid.uuid.6 >> 4 == 4 && uuid.uuid.8 >> 6 == 2
+    }
+
+    private func checkDirectory(_ url: URL) throws {
+        let flags = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FinanceError.denied }
+    }
+
+    func ids() throws -> [String] {
+        guard fm.fileExists(atPath: directory.path) else { return [] }
+        try checkDirectory(directory)
+        return try fm.contentsOfDirectory(atPath: directory.path).filter(valid).sorted()
+    }
+
+    private func aad(_ id: String, _ epoch: String) -> Data {
+        session.storageBinding + Data("portable_v1/\(book)/\(epoch)/\(id)".utf8)
+    }
+
+    private func inspect(_ ring: Data, _ ledger: Data, _ material: String, _ epoch: String) throws -> RecoveryKeyring {
+        try session.authorized {}
+        let scope = session.scope
+        guard let source = Int64(epoch), let current = Int64(scope.epoch), source > 0, source <= current
+        else { throw FinanceError.denied }
+        return try RecoveryKeyring.open(ring, material: material, owner: scope.owner, epoch: epoch, book: book, archive: ledger)
+    }
+
+    private func summary(_ view: RecoveryKeyring, _ id: String, _ epoch: String) -> PortableReview {
+        let ledger = view.ledger
+        return PortableReview(id: id, epoch: epoch, olderEpoch: epoch != session.scope.epoch,
+                              balances: ledger.balances, history: ledger.history.count, active: ledger.active.count,
+                              pending: ledger.pending?.count ?? 0, conflicts: ledger.conflicts.count, versions: view.version,
+                              missing: view.missing, verified: view.verified.count)
+    }
+
+    func preview(_ id: String, epoch: String, ring: Data, ledger: Data, material: String) throws -> PortableReview {
+        try summary(inspect(ring, ledger, material, epoch), id, epoch)
+    }
+
+    private func input(_ url: URL) throws -> FileHandle {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { throw FinanceError.invalid }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(fd)
+            throw FinanceError.invalid
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    private func read(_ url: URL, limit: Int) throws -> Data {
+        let handle = try input(url)
+        defer { try? handle.close() }
+        guard let bytes = try handle.read(upToCount: limit + 1), bytes.count <= limit else { throw FinanceError.corrupt }
+        return bytes
+    }
+
+    private func reopen(_ folder: URL, id: String, epoch: String, material: String) throws -> PortableReview {
+        try checkDirectory(folder)
+        let sealed = try read(folder.appendingPathComponent("ring"), limit: 551_028)
+        let ring = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: aad(id, epoch))
+        let ledger = try read(folder.appendingPathComponent("ledger"), limit: BackupContainer.maximumFileBytes)
+        var view = try inspect(ring, ledger, material, epoch)
+        guard Set(try fm.contentsOfDirectory(atPath: folder.path)) == Set(view.missing + ["ring", "ledger"])
+        else { throw FinanceError.corrupt }
+        for document in view.missing {
+            let file = try input(folder.appendingPathComponent(document))
+            defer { try? file.close() }
+            try view.verify(file, document: document) { try session.authorized {} }
+        }
+        try session.authorized {}
+        return summary(view, id, epoch)
+    }
+
+    func open(_ id: String, epoch: String, material: String) throws -> PortableReview {
+        guard valid(id) else { throw FinanceError.invalid }
+        try checkDirectory(directory)
+        return try reopen(directory.appendingPathComponent(id), id: id, epoch: epoch, material: material)
+    }
+
+    func commit(_ id: String, epoch: String, ring: Data, ledger: Data, material: String,
+                originals: [String: URL], capacity: Int, check: () throws -> Void) throws -> PortableReview {
+        var view = try inspect(ring, ledger, material, epoch)
+        guard valid(id), Set(originals.keys) == Set(view.missing),
+              let sealed = try AES.GCM.seal(ring, using: key, authenticating: aad(id, epoch)).combined
+        else { throw FinanceError.invalid }
+        try check()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try checkDirectory(directory)
+        let stage = directory.appendingPathComponent(".pending-" + financeID())
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: stage) }
+        var budget = capacity
+        func write(_ name: String, _ action: (FileHandle) throws -> Void) throws {
+            let path = stage.appendingPathComponent(name)
+            let fd = Darwin.open(path.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw FinanceError.denied }
+            let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? output.close() }
+            try action(output)
+            guard let size = Int(exactly: try output.offset()), size <= budget else { throw CocoaError(.fileWriteOutOfSpace) }
+            budget -= size
+            try output.synchronize()
+        }
+        try write("ring") { try $0.write(contentsOf: sealed) }
+        try write("ledger") { try $0.write(contentsOf: ledger) }
+        for (document, source) in originals {
+            try check()
+            let file = try input(source)
+            defer { try? file.close() }
+            try write(document) { output in
+                try view.verify(file, document: document, stage: output) {
+                    try session.authorized(writing: true) {}
+                    try check()
+                }
+            }
+        }
+        let review = try reopen(stage, id: id, epoch: epoch, material: material)
+        let destination = directory.appendingPathComponent(id)
+        let parent = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw FinanceError.denied }
+        defer { Darwin.close(parent) }
+        try session.authorized(writing: true) {
+            try check()
+            guard renamex_np(stage.path, destination.path, UInt32(RENAME_EXCL)) == 0 else { throw FinanceError.stale }
+            guard fsync(parent) == 0 else {
+                try fm.removeItem(at: destination)
+                throw FinanceError.corrupt
+            }
+        }
+        return review
+    }
+}

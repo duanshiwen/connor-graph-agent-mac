@@ -120,6 +120,7 @@ actor FinanceService {
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
     private var backupDraft: BackupDraft?
+    private var portableDraft: (id: String, epoch: String, ring: Data, expires: ContinuousClock.Instant)?
      private var restoreDraft: (id: String, sealed: Data, expires: ContinuousClock.Instant)?
      private var restoreCapacity = Int.max
      #if FINANCE_ISOLATED_TESTS
@@ -243,6 +244,7 @@ actor FinanceService {
         selectedMail = nil
         originalExport = nil
         originalDraft = nil
+        portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
         pending = nil
@@ -400,6 +402,7 @@ actor FinanceService {
         selectedMail = nil
         originalExport = nil
         originalDraft = nil
+        portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
         pending = nil
@@ -712,6 +715,7 @@ actor FinanceService {
         try session.authorized(writing: true) {}
         guard let draft = backupDraft, draft.id == id, draft.expires > now(), draft.material == reentered,
               let state, state.history.count == draft.preview.operationCount else { throw FinanceError.stale }
+        portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
         let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey)
@@ -735,6 +739,43 @@ actor FinanceService {
     }
 
     private var restores: RestoreStore { RestoreStore(local: file, binding: binding) }
+
+    private func portableStore(writing: Bool = false) throws -> PortableRestore {
+        try session.authorized(writing: writing) {}
+        guard let key, let state else { throw FinanceError.locked }
+        return PortableRestore(local: file, session: session, book: state.bookID, key: key)
+    }
+
+    func preparePortable(epoch: String, ring: Data, ledger: Data, material: String) throws -> PortableReview {
+        cancel()
+        let id = financeID()
+        let preview = try portableStore(writing: true).preview(id, epoch: epoch, ring: ring, ledger: ledger, material: material)
+        try session.authorized(writing: true) {
+            portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), now().advanced(by: .seconds(300)))
+        }
+        return preview
+    }
+
+    func confirmPortable(_ id: String, ring: Data, ledger: Data, material: String,
+                         originals: [String: URL]) throws -> PortableReview {
+        let draft = portableDraft
+        portableDraft = nil
+        guard let draft, draft.id == id, now() < draft.expires, draft.ring.elementsEqual(SHA256.hash(data: ring))
+        else { throw FinanceError.stale }
+        return try portableStore(writing: true).commit(id, epoch: draft.epoch, ring: ring, ledger: ledger,
+                                                       material: material, originals: originals, capacity: restoreCapacity) {
+            guard !Task.isCancelled, now() < draft.expires else { throw FinanceError.stale }
+        }
+    }
+
+    func portableIDs() throws -> [String] {
+        let ids = try portableStore().ids()
+        return try session.authorized { ids }
+    }
+
+    func openPortable(_ id: String, epoch: String, material: String) throws -> PortableReview {
+        try portableStore().open(id, epoch: epoch, material: material)
+    }
 
     func previewLocalBackup(_ archive: Data, material: String) throws -> BackupSummary {
         try prepareReadOnlyRestore(archive, material: material).preview
@@ -770,6 +811,7 @@ actor FinanceService {
     func confirmReadOnlyRestore(id: String) throws {
         try session.authorized(writing: true) {}
         guard let draft = restoreDraft, draft.id == id, now() < draft.expires else { throw FinanceError.stale }
+        portableDraft = nil
         restoreDraft = nil
         try restores.commit(id: id, sealed: draft.sealed, capacity: restoreCapacity) { publish in
             try session.authorized(writing: true) {
@@ -833,6 +875,7 @@ actor FinanceService {
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
+        portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
         pending = nil
@@ -892,6 +935,7 @@ actor FinanceService {
         }
         state = next
         cards.removeAll()
+        portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
         pending = nil

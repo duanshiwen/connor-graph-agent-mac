@@ -102,9 +102,11 @@ struct RecoveryKeyring: CustomDebugStringConvertible, CustomStringConvertible {
                     archiveKey: archiveKey, sourceKey: sourceKey, contentKeys: keys)
     }
 
-    mutating func verify(_ file: FileHandle, document: String) throws {
+    mutating func verify(_ file: FileHandle, document: String, stage: FileHandle? = nil,
+                         check: () throws -> Void = {}) throws {
         guard let expected = originals[document] else { throw FinanceError.invalid }
         let reader = try ChunkArchive(owner: owner, epoch: epoch, book: book, document: document)
-        verified[document] = try reader.verify(file, material: Self.encoded(archiveKey), expectedCiphertext: expected)
+        verified[document] = try reader.verify(file, material: Self.encoded(archiveKey), expectedCiphertext: expected,
+                                               stage: stage, check: check)
     }
 }

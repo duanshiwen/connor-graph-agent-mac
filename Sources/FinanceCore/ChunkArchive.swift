@@ -95,7 +95,8 @@ struct ChunkArchive {
         return summary
     }
 
-    func verify(_ input: FileHandle, material: String, expectedCiphertext: String? = nil) throws -> Summary {
+    func verify(_ input: FileHandle, material: String, expectedCiphertext: String? = nil,
+                stage: FileHandle? = nil, check: () throws -> Void = {}) throws -> Summary {
         var ciphertext = SHA256()
         func take(_ count: Int) throws -> Data {
             let bytes = try read(input, count)
@@ -105,14 +106,23 @@ struct ChunkArchive {
         func length() throws -> Int {
             try take(4).reduce(0) { ($0 << 8) | Int($1) }
         }
+        func emit(_ frame: Data) throws {
+            guard let stage else { return }
+            var count = UInt32(frame.count).bigEndian
+            try stage.write(contentsOf: withUnsafeBytes(of: &count) { Data($0) })
+            try stage.write(contentsOf: frame)
+        }
         guard try input.offset() == 0, try take(8) == Self.magic else { throw FinanceError.invalid }
+        try stage?.write(contentsOf: Self.magic)
         var index = Inventory()
         while true {
+            try check()
             let size = try length()
             if size == 0 { break }
             guard (69...(Self.block + 68)).contains(size) else { throw FinanceError.invalid }
             let frame = try take(size)
             try index.append(BackupContainer.open(frame, material: material), frame: frame)
+            try emit(frame)
         }
         let (summary, expected) = try index.finish(prefix)
         guard try length() == expected.count + 68 else { throw FinanceError.corrupt }
@@ -124,6 +134,8 @@ struct ChunkArchive {
             let actual = ciphertext.finalize().map { String(format: "%02x", $0) }.joined()
             guard actual == expectedCiphertext else { throw FinanceError.corrupt }
         }
+        try emit(Data())
+        try emit(manifest)
         return summary
     }
 }
