@@ -20,6 +20,20 @@ struct WalletImportView: View {
                     Button("选择账单文件") { picking = true }.frame(minHeight: 48)
                     Text("最多 16 MiB。只读取本次选择的文件，确认前不会入账。")
                 }
+                if model.walletSelection == nil && !journal.importBatches.isEmpty {
+                    Section("已确认的本机导入批次") {
+                        ForEach(journal.importBatches, id: \.id) { op in
+                            Text((op.command.walletImport?.version ?? "") + " · " + op.id)
+                            Button("预览撤回") {
+                                Task { await model.reviewWithdrawal(op.id, revision: journal.history.count) }
+                            }.frame(minHeight: 48)
+                        }
+                        if let result = model.withdrawalReview {
+                            Text("此批次没有可自动撤回的项目 · " + result.batch)
+                            ForEach(result.review, id: \.self) { id in Text("待人工复核 " + id) }
+                        }
+                    }
+                }
                 if model.walletSelection == nil && !journal.bankRecords.isEmpty {
                     let active = validLinks
                     Section("银行核对") {

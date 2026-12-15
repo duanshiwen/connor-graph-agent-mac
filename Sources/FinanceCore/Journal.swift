@@ -30,6 +30,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var adjustment: Reconciliation? = nil
     var scenario: CashScenarioRevision? = nil
     var observation: WatchRevision? = nil
+    var withdrawal: ImportWithdrawal? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -83,6 +84,11 @@ struct Journal: Codable, Sendable {
             return existing.id
         }
 
+        if let batch = mutation.withdrawal {
+            guard !sync, batch.revision == history.count,
+                  try withdrawal(batch.batch, request: mutation.requestID).command == mutation
+            else { throw FinanceError.stale }
+        }
         if let revision = mutation.observation {
             guard !sync, mutation == Mutation(requestID: mutation.requestID, bookID: bookID, currency: ledger.currency,
                                              changes: [], observation: revision) else { throw FinanceError.denied }

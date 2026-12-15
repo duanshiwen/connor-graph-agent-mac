@@ -993,6 +993,7 @@ actor FinanceService {
         backupDraft = nil
         pending = nil
         try session.authorized(writing: true) {}
+        if mutation.withdrawal != nil, !canImportWallet() { throw FinanceError.denied }
         if let link = mutation.originalLink, link.attaching { _ = try readOriginal(link.document) }
         var projected = try snapshot()
         let before = try projected.summary()
@@ -1037,6 +1038,9 @@ actor FinanceService {
         if let result = try receipt(for: preview.command) { return result }
         guard let draft = pending, draft.id == preview.id, draft.digest == preview.digest,
                draft.expires > now() else { throw FinanceError.stale }
+        if let withdrawal = draft.command.withdrawal {
+            guard canImportWallet(), withdrawal.revision == next.history.count else { throw FinanceError.stale }
+        }
         if let receipt = draft.command.walletImport {
             guard canImportWallet(), receipt.revision == next.history.count else { throw FinanceError.stale }
         }

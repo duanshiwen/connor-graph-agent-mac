@@ -13,6 +13,7 @@ final class FinanceViewModel {
     private(set) var locked = false
     private(set) var walletSelection: WalletSelection?
     private(set) var walletReview: WalletReview?
+    private(set) var withdrawalReview: WithdrawalReview?
     private(set) var walletEnabled = false
     var form = Booking()
     var message = ""
@@ -41,6 +42,7 @@ final class FinanceViewModel {
         hidden = true
         walletSelection = nil
         walletReview = nil
+        withdrawalReview = nil
         walletEnabled = false
         journal = nil
         statement = nil
@@ -87,6 +89,21 @@ final class FinanceViewModel {
             preview = draft
         } catch {
             if !locked { message = "请检查原件完整性、流水版本和写入权限。" }
+        }
+    }
+
+    func reviewWithdrawal(_ batch: String, revision: Int) async {
+        guard !busy, !locked, !hidden, walletEnabled, walletSelection == nil else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        withdrawalReview = nil
+        do {
+            let (review, approval) = try await service.reviewWithdrawal(batch, revision: revision)
+            guard !locked, !hidden else { await service.cancel(); return }
+            if let approval { preview = approval } else { withdrawalReview = review }
+        } catch {
+            if !locked { message = "无法确认批次来源或版本，请重新核对。" }
         }
     }
 
@@ -193,6 +210,7 @@ final class FinanceViewModel {
     }
 
     func cancel() async {
+        withdrawalReview = nil
         walletSelection = nil
         walletReview = nil
         preview = nil
@@ -214,6 +232,7 @@ final class FinanceViewModel {
             if !locked { message = "未确认入账，请重新预览。" }
         }
         walletReview = nil
+        withdrawalReview = nil
         self.preview = nil
     }
 
@@ -402,7 +421,26 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
-            if let plan = p.command.budget?.budget.plan {
+            if let withdrawal = p.command.withdrawal {
+                Section("撤回本机导入批次") {
+                    Text(withdrawal.batch)
+                    Text("仅处理下列项目。已撤销的项目跳过，旧操作记录保留。")
+                    LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
+                }
+                Section("拟撤销流水 · \(p.command.changes.count) 笔") {
+                    ForEach(p.command.changes, id: \.txID) { change in Text(change.txID) }
+                }
+                Section("仅解绑银行来源 · \(p.command.bankEvidence?.count ?? 0) 条") {
+                    ForEach(p.command.bankEvidence ?? [], id: \.bank) { row in
+                        Text(row.day + " · 第 \(row.line) 行 · " + model.money(row.amount))
+                        Text("银行凭据 " + row.bank)
+                        Text("保留流水 " + (journal.bankRecords[row.bank]?.target ?? ""))
+                    }
+                }
+                Section("待人工复核，保留不动 · \(withdrawal.review.count) 项") {
+                    ForEach(withdrawal.review, id: \.self) { id in Text(id) }
+                }
+            } else if let plan = p.command.budget?.budget.plan {
                 Section("核对各月预算") {
                     BudgetDetails(model: model, journal: journal, plan: plan)
                     Text("保存预算不会修改实际余额。")
@@ -481,7 +519,9 @@ struct FinanceWorkspace: View {
                     LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
                 }
             }
-            if let link = p.command.originalLink {
+            if p.command.withdrawal != nil {
+                Button("确认撤回以上项目", role: .destructive) { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if let link = p.command.originalLink {
                 Button(link.attaching ? "确认关联" : "确认解除关联") {
                     Task { await model.confirm() }
                 }.frame(minHeight: 48)

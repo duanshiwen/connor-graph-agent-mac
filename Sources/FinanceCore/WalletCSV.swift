@@ -313,7 +313,8 @@ extension Journal {
                   ledger.accounts[row.account] == .asset || ledger.accounts[row.account] == .liability,
                   postings[row.bank] == nil, !direct.contains(row.bank) else { throw FinanceError.stale }
             if let prior = records[row.bank] {
-                guard command.walletImport == nil, rows.count == 1, command.changes.isEmpty,
+                guard command.walletImport == nil,
+                      (rows.count == 1 && command.changes.isEmpty) || (command.withdrawal != nil && row.target == nil),
                       prior.sameSource(row), prior.line == row.line, (prior.target == nil) != (row.target == nil)
                 else { throw FinanceError.stale }
             } else {
