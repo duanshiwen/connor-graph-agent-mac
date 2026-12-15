@@ -134,8 +134,14 @@ actor FinanceService {
     private let now: @Sendable () -> ContinuousClock.Instant
 
     #if FINANCE_ISOLATED_TESTS
+    private var explanationAdapter: ExplanationAdapter?
+    private var inferenceGrant: InferenceGrant?
+    private var explanationDraft: ExplanationPreview?
+    private var explanationFlight: ExplanationPreview?
     init(isolated: Journal, file: URL, session: FinanceSession, sourceKey: SymmetricKey? = nil, testKey: SymmetricKey = SymmetricKey(size: .bits256),
+          explanation: ExplanationAdapter? = nil,
           now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        explanationAdapter = explanation
         self.session = session
         self.sourceKey = sourceKey
         self.now = now
@@ -448,6 +454,9 @@ actor FinanceService {
     }
 
     func revokeSummaryAccess() {
+        #if FINANCE_ISOLATED_TESTS
+        revokeInference()
+        #endif
         cards.removeAll()
         summaryGrant = nil
     }
@@ -498,6 +507,9 @@ actor FinanceService {
     func report() throws -> Statement { try snapshot().summary() }
 
     func cancel() {
+        #if FINANCE_ISOLATED_TESTS
+        revokeInference()
+        #endif
         selectedMail?.revoke()
         selectedMail = nil
         originalExport = nil
@@ -1035,6 +1047,9 @@ actor FinanceService {
             try Self.persist(next, key: key, binding: binding, file: file)
         }
         state = next
+        #if FINANCE_ISOLATED_TESTS
+        revokeInference()
+        #endif
         cards.removeAll()
         portableDraft = nil
         restoreDraft = nil
@@ -1043,4 +1058,109 @@ actor FinanceService {
         return op
     }
 }
+
+#if FINANCE_ISOLATED_TESTS
+extension FinanceService {
+    // Only the synthetic test initializer accepts this adapter. There is no network fallback.
+    struct ExplanationAdapter: Sendable {
+        let isolated: Bool
+        let inferenceAllowed: Bool
+        let explain: @Sendable ([String: String]) async throws -> String
+    }
+
+    enum Metric: String, CaseIterable, Sendable {
+        case income, expense, surplus, cashFlow = "cash_flow"
+    }
+
+    final class InferenceGrant: Sendable {
+        fileprivate let summary: SummaryGrant
+        fileprivate init(_ summary: SummaryGrant) { self.summary = summary }
+    }
+
+    final class ExplanationPreview: Sendable {
+        let provider = "本机隔离测试适配器"
+        let purpose = "解释区间收支"
+        let fields: [String: String]
+        fileprivate let revision: Int
+        fileprivate let expires: ContinuousClock.Instant
+        fileprivate let grant: InferenceGrant
+
+        fileprivate init(_ fields: [String: String], grant: InferenceGrant, revision: Int, expires: ContinuousClock.Instant) {
+            self.fields = fields
+            self.grant = grant
+            self.revision = revision
+            self.expires = expires
+        }
+    }
+
+    func cancelExplanation(_ preview: ExplanationPreview) {
+        if preview === explanationDraft || preview === explanationFlight { revokeInference() }
+    }
+
+    func revokeInference() {
+        inferenceGrant = nil
+        explanationDraft = nil
+        explanationFlight = nil
+    }
+
+    func authorizeInferenceFromNativeView(_ summary: SummaryGrant) throws -> InferenceGrant {
+        try session.authorized {
+            guard let adapter = explanationAdapter, adapter.isolated, adapter.inferenceAllowed,
+                  summary === summaryGrant, summary.book == state?.bookID else { throw FinanceError.denied }
+            revokeInference()
+            let grant = InferenceGrant(summary)
+            inferenceGrant = grant
+            return grant
+        }
+    }
+
+    func previewExplanation(_ grant: InferenceGrant, from: String, until: String,
+                            metrics: Set<Metric>) throws -> ExplanationPreview {
+        guard grant === inferenceGrant, grant.summary === summaryGrant else { throw FinanceError.denied }
+        explanationDraft = nil
+        guard explanationFlight == nil, !metrics.isEmpty, !Task.isCancelled else { throw FinanceError.denied }
+        let book = try snapshot()
+        let summary = try book.ledger.statement(from: from, until: until, liquid: book.liquid, unknown: book.unknown)
+        var fields = ["from": from, "until": until, "currency": book.ledger.currency.rawValue]
+        for metric in metrics {
+            switch metric {
+            case .income: fields[metric.rawValue] = String(summary.income)
+            case .expense: fields[metric.rawValue] = String(summary.expense)
+            case .surplus: fields[metric.rawValue] = String(summary.surplus)
+            case .cashFlow: fields[metric.rawValue] = String(summary.cashFlow)
+            }
+        }
+        return try session.authorized {
+            let preview = ExplanationPreview(fields, grant: grant, revision: book.history.count,
+                                             expires: now().advanced(by: .seconds(300)))
+            explanationDraft = preview
+            return preview
+        }
+    }
+
+    private func checkExplanation(_ preview: ExplanationPreview) throws -> ExplanationAdapter {
+        try session.authorized {
+            guard !Task.isCancelled, preview === explanationFlight,
+                  preview.grant === inferenceGrant, preview.grant.summary === summaryGrant,
+                  preview.grant.summary.book == state?.bookID, preview.revision == state?.history.count,
+                  preview.expires > now(), let adapter = explanationAdapter,
+                  adapter.isolated, adapter.inferenceAllowed else { throw FinanceError.denied }
+            return adapter
+        }
+    }
+
+    func confirmExplanationFromNativeView(_ preview: ExplanationPreview) async throws -> String {
+        guard preview === explanationDraft else { throw FinanceError.denied }
+        explanationDraft = nil
+        explanationFlight = preview
+        defer { if explanationFlight === preview { revokeInference() } }
+        do {
+            let adapter = try checkExplanation(preview)
+            let text = try await adapter.explain(preview.fields)
+            _ = try checkExplanation(preview)
+            return text
+        } catch { throw FinanceError.denied }
+    }
+}
+#endif
 #endif
