@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct EncryptedJournalFile: FileDocument {
+struct EncryptedJournalFile: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     let bytes: Data
 
@@ -15,7 +15,15 @@ private struct EncryptedJournalFile: FileDocument {
 
 extension FinanceService {
     func inspectPickedBackup(_ url: URL, material: String) throws -> RestoreDraft {
-        try session.authorized {}
+        try prepareReadOnlyRestore(pickedBackupData(url), material: material)
+    }
+
+    func inspectPickedOriginalBackup(_ url: URL, material: String) throws -> OriginalPreview {
+        try prepareOriginalRestore(pickedBackupData(url), material: material)
+    }
+
+    private func pickedBackupData(_ url: URL) throws -> Data {
+        try session.authorized(writing: true) {}
         guard url.isFileURL, url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
         defer { url.stopAccessingSecurityScopedResource() }
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -25,7 +33,7 @@ extension FinanceService {
         defer { try? handle.close() }
         guard let data = try handle.read(upToCount: BackupContainer.maximumFileBytes + 1), data.count == size
         else { throw FinanceError.corrupt }
-        return try prepareReadOnlyRestore(data, material: material)
+        return data
     }
 }
 

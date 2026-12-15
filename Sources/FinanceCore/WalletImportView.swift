@@ -157,6 +157,11 @@ struct OriginalLibrary: View {
     @State private var busy = false
     @State private var status = ""
     @State private var token = UUID()
+    @State private var export: FinanceService.OriginalExport?
+    @State private var file: EncryptedJournalFile?
+    @State private var saving = false
+    @State private var restoring = false
+    @State private var material = ""
 
     var body: some View {
         Form {
@@ -165,7 +170,20 @@ struct OriginalLibrary: View {
             } else {
                 Section("本机加密原件") {
                     Text("支持 PDF、图片、CSV 和 XLSX，每份最多 16 MiB。只保存原件，不解析或入账，不含在当前账本备份中。")
-                    if let draft {
+                    if let export {
+                        Text("备份单份原件 " + String(export.originalID.prefix(12)) + "。请分开保管文件和恢复码，丢失后无法找回。")
+                        Text(export.material).font(.system(.body, design: .monospaced))
+                        SecureField("五分钟内重新输入恢复码", text: $material)
+                        Button("确认并选择保存位置") {
+                            run {
+                                defer { material = ""; self.export = nil }
+                                let bytes = try await service.confirmOriginalExport(export.id, reentered: material)
+                                file = EncryptedJournalFile(bytes)
+                                saving = true
+                            }
+                        }.disabled(material.isEmpty).frame(minHeight: 48)
+                        Button("取消", role: .cancel) { discard() }.frame(minHeight: 48)
+                    } else if let draft {
                         Text("待保存 " + String(draft.byteCount) + " 字节，共 " + String(draft.partCount) + " 块")
                         Button("确认加密保存到本机") {
                             run {
@@ -177,13 +195,25 @@ struct OriginalLibrary: View {
                         }.frame(minHeight: 48)
                         Button("取消", role: .cancel) { discard() }.frame(minHeight: 48)
                     } else {
-                        Button("选择原件") { picking = true }.frame(minHeight: 48)
+                        Button("选择原件") { material = ""; restoring = false; picking = true }.frame(minHeight: 48)
                     }
                     if !status.isEmpty { Text(status) }
                 }
-                if draft == nil {
+                if draft == nil && export == nil {
+                    Section("单原件备份与恢复") {
+                        Text("含标识最多 16 MiB。仅接受当前账号、代次和账本的备份。确认后另存一份，不覆盖已有原件。")
+                        SecureField("输入原件恢复码", text: $material)
+                        Button("选择备份并核对") { restoring = true; picking = true }
+                            .disabled(material.isEmpty).frame(minHeight: 48)
+                    }
                     Section("原件完整性") {
                         ForEach(ids, id: \.self) { id in
+                            Button("备份 " + String(id.prefix(12))) {
+                                run {
+                                    material = ""
+                                    export = try await service.beginOriginalExport(id)
+                                }
+                            }.frame(minHeight: 48)
                             Button("校验 " + String(id.prefix(12))) {
                                 run {
                                     let gaps = try await service.missingOriginalParts(id)
@@ -208,10 +238,24 @@ struct OriginalLibrary: View {
             catch { status = "暂时无法读取原件目录。" }
         }
         .onDisappear { discard() }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf, .image, .commaSeparatedText,
+        .privacySensitive()
+        .fileExporter(isPresented: $saving, document: file, contentType: .data, defaultFilename: "ConnorOriginal.cnfb") { result in
+            file = nil
+            switch result {
+            case .success: status = "已导出加密原件。"
+            case .failure: status = "未保存，请检查空间和权限。"
+            }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: restoring ? [.data] : [.pdf, .image, .commaSeparatedText,
             UTType(filenameExtension: "xlsx")].compactMap { $0 }) { result in
             guard case let .success(url) = result, !hidden else { return }
-            run { draft = try await service.preparePickedOriginal(url) }
+            run {
+                defer { material = "" }
+                if restoring {
+                    draft = try await service.inspectPickedOriginalBackup(url, material: material)
+                    status = "已校验备份，确认后将另存一份。"
+                } else { draft = try await service.preparePickedOriginal(url) }
+            }
         }
     }
 
@@ -231,6 +275,11 @@ struct OriginalLibrary: View {
     private func discard() {
         token = UUID()
         if let draft { Task { await service.cancelOriginal(draft.id) } }
+        if export != nil { Task { await service.cancel() } }
+        file = nil
+        saving = false
+        export = nil
+        material = ""
         draft = nil
         status = ""
     }
