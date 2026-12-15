@@ -176,6 +176,48 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         do { _ = try await service.previewOriginalText(id); XCTFail() } catch {}
     }
 
+    func testSixNativeOriginalExports() async throws {
+        struct Vector: Decodable {
+            let platform, user, epoch, book, key: String
+            let plaintext, archive, payload: Data
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "original-interop-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+        XCTAssertEqual(vectors.map(\.platform), ["mac", "ios", "android", "harmony", "windows", "linux"])
+        let expected = try XCTUnwrap(vectors.first)
+        XCTAssertEqual(Set(vectors.map { $0.archive.dropFirst(8).prefix(12) }).count, 6)
+        for vector in vectors {
+            XCTAssertEqual(vector.payload, expected.payload, vector.platform)
+            XCTAssertEqual(vector.plaintext, expected.plaintext, vector.platform)
+            XCTAssertEqual(try BackupContainer.open(vector.archive, material: vector.key), expected.payload, vector.platform)
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+            defer { try? FileManager.default.removeItem(at: root) }
+            let empty = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset], liquid: ["bank"])
+            var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(empty)) as? [String: Any])
+            fields["bookID"] = expected.book
+            let journal = try JSONDecoder().decode(Journal.self, from: JSONSerialization.data(withJSONObject: fields))
+            let local = SymmetricKey(size: .bits256)
+            func open() throws -> FinanceService {
+                let scope = FinanceSession.Scope(owner: expected.user, device: "test", session: financeID(),
+                                                 epoch: expected.epoch, generation: 1)
+                let auth = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+                return FinanceService(isolated: journal, file: root.appendingPathComponent("ledger"), session: auth, testKey: local)
+            }
+            let service = try open()
+            let draft = try await service.prepareOriginalRestore(vector.archive, material: vector.key)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.path), vector.platform)
+            try await service.confirmOriginal(draft.id)
+            await service.lock()
+            let reopened = try open()
+            let ids = try await reopened.originalIDs()
+            XCTAssertEqual(ids, [draft.id], vector.platform)
+            let bytes = try await reopened.readOriginal(draft.id)
+            XCTAssertEqual(bytes, expected.plaintext, vector.platform)
+            let state = try await reopened.snapshot()
+            XCTAssertTrue(state.history.isEmpty, vector.platform)
+        }
+    }
+
     func testSharedOriginalArchive() async throws {
         struct Sample: Decodable {
             let user, epoch, book, key: String
