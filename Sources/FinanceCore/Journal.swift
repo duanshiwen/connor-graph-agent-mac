@@ -28,8 +28,10 @@ struct Journal: Codable, Sendable {
         let time: Date
         let command: Mutation
         let reversals: [Posting]
+        let sequence: Int?
     }
 
+    private(set) var initialAccounts: [String: AccountKind]?
     let schemaVersion: String
     let bookID: String
     var ledger: Ledger
@@ -47,6 +49,7 @@ struct Journal: Codable, Sendable {
 
     init(currency: Currency, timezone: String, accounts: [String: AccountKind], liquid: Set<String>) {
         schemaVersion = "1"
+        initialAccounts = accounts
         bookID = financeID()
         ledger = Ledger(currency: currency, timezone: timezone, accounts: accounts, transactions: [])
         self.liquid = liquid
@@ -71,7 +74,7 @@ struct Journal: Codable, Sendable {
                   mutation.walletImport == nil, mutation.adjustment == nil, mutation.schedule == nil, mutation.budget == nil,
                   report.id == mutation.requestID, try monthReport(report.inputs, id: report.id) == report
             else { throw FinanceError.stale }
-            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [])
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [], sequence: history.count + 1)
             return operationID
         }
         if mutation.schedule != nil || mutation.budget != nil {
@@ -88,7 +91,7 @@ struct Journal: Codable, Sendable {
                 if budgetRequests == nil { budgetRequests = [:] }
                 budgetRequests?[revision.budget.id] = mutation.requestID
             }
-            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [])
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [], sequence: history.count + 1)
             return operationID
         }
         if let revision = mutation.claims {
@@ -97,7 +100,7 @@ struct Journal: Codable, Sendable {
                   try claimRevision(revision.claims) == revision else { throw FinanceError.stale }
             claimHead = operationID
             claimRevisionID = mutation.requestID
-            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [])
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [], sequence: history.count + 1)
             return operationID
         }
         if let check = mutation.reconciliation {
@@ -141,8 +144,51 @@ struct Journal: Codable, Sendable {
         _ = try candidate.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown)
         ledger = candidate
         for id in changed { heads[id] = op }
-        history[mutation.requestID] = Operation(id: op, time: Date(), command: mutation, reversals: reversals)
+        history[mutation.requestID] = Operation(id: op, time: Date(), command: mutation, reversals: reversals, sequence: history.count + 1)
         if sync { pendingSeal.append(op) }
         return op
+    }
+}
+
+extension Journal {
+    // Replay into an isolated value; never treat imported heads or cached
+    // balances as authoritative. Pre-sequence local v1 operations are tried
+    // in their original timestamp order and still must pass every check.
+    func verifiedReplay() throws -> Journal {
+        guard schemaVersion == "1", !bookID.isEmpty,
+              Set(history.values.map(\.id)).count == history.count,
+              Set(pendingSeal).count == pendingSeal.count,
+              openingDates.allSatisfy({ ledger.accounts[$0.key] != nil && validDate($0.value) }),
+              archived.isSubset(of: ledger.accounts.keys) else { throw FinanceError.corrupt }
+        var result = self
+        result.ledger = Ledger(currency: ledger.currency, timezone: ledger.timezone,
+                               accounts: initialAccounts ?? ledger.accounts, transactions: [])
+        result.heads = [:]
+        result.history = [:]
+        result.pendingSeal = []
+        result.scheduleRequests = nil
+        result.budgetRequests = nil
+        result.claimHead = nil
+        result.claimRevisionID = nil
+        let queued = Set(pendingSeal)
+        let ordered = history.values.sorted {
+            ($0.sequence ?? 0, $0.time, $0.id) < ($1.sequence ?? 0, $1.time, $1.id)
+        }
+        for (i, entry) in ordered.enumerated() {
+            let request = entry.command.requestID
+            guard !entry.id.isEmpty, history[request]?.id == entry.id,
+                  entry.sequence == nil || entry.sequence == i + 1 else { throw FinanceError.corrupt }
+            let op = try result.apply(entry.command, sync: queued.contains(entry.id), operationID: entry.id)
+            guard op == entry.id, result.history[request]?.reversals == entry.reversals else { throw FinanceError.corrupt }
+            result.history[request] = entry
+        }
+        guard result.ledger == ledger, result.heads == heads, result.pendingSeal == pendingSeal,
+              result.scheduleRequests == scheduleRequests, result.budgetRequests == budgetRequests,
+              result.claimHead == claimHead, result.claimRevisionID == claimRevisionID,
+              try result.summary() == summary() else { throw FinanceError.corrupt }
+        _ = try result.currentClaims()
+        for id in (result.scheduleRequests ?? [:]).keys { _ = try result.scheduleReview(id) }
+        for id in (result.budgetRequests ?? [:]).keys { _ = try result.currentBudget(id) }
+        return result
     }
 }
