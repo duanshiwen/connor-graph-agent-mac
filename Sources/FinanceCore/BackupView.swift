@@ -58,7 +58,7 @@ struct BackupView: View {
                 Text("显示金额后可查看备份。")
             } else {
                 Section("本机加密账本") {
-                    Text("仅备份当前账本和本机业务日志，不含凭证原件、设备授权或审批。请分开保管文件和恢复码。")
+                    Text("可单独备份本机业务日志，或同时带上当前账本的全部本机原件。总载荷最多 16 MiB，不包含设备授权或审批。请分开保管文件和恢复码。")
                     if !message.isEmpty { Text(message) }
                     if let draft {
                         summary(draft.preview)
@@ -69,14 +69,16 @@ struct BackupView: View {
                             .disabled(material.isEmpty).frame(minHeight: 48)
                         Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
                     } else if inspection == nil && opened == nil {
-                        Button("准备加密备份") { begin() }.frame(minHeight: 48)
+                        Button("备份日志和本机原件") { begin(includingOriginals: true) }.frame(minHeight: 48)
+                        Button("仅备份日志") { begin(includingOriginals: false) }.frame(minHeight: 48)
+                        Text("联合备份仅供相同账号和账本隔离核验，不能替代完整换机恢复。若原件损坏、缺块或超出限制，联合备份将停止。")
                     }
                 }
                 if draft == nil {
                     if let inspection {
                         Section("隔离恢复预览") {
                             summary(inspection.preview)
-                            Text("确认后会新建只读副本，保留业务日志，不复制授权和来源密钥，不覆盖原账本，也不会同步。重开时仍需原恢复码。")
+                            Text("确认后新建隔离只读副本。随附原件保留原编号，仅限核验。不复制授权和来源密钥，不覆盖原账本，也不会同步。重开时仍需原恢复码。")
                             Button("确认恢复到新只读副本") { restore(inspection.id) }.frame(minHeight: 48)
                             Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
                         }
@@ -84,6 +86,19 @@ struct BackupView: View {
                         Section("只读副本 · " + String(opened.id.prefix(8))) {
                             summary(opened.summary)
                             Button("关闭副本") { clear() }.frame(minHeight: 48)
+                        }
+                        if !opened.originalDigests.isEmpty {
+                            Section("已核验原件 · SHA-256") {
+                                ForEach(opened.originalDigests.keys.sorted(), id: \.self) { id in
+                                    if let digest = opened.originalDigests[id] {
+                                        VStack(alignment: .leading) {
+                                            Text(verbatim: id)
+                                            Text(verbatim: digest.map { String(format: "%02x", $0) }.joined())
+                                                .font(.system(.caption, design: .monospaced))
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Section("账户余额") {
                             ForEach(opened.statement.balances.keys.sorted(), id: \.self) { name in
@@ -138,6 +153,11 @@ struct BackupView: View {
     }
 
     @ViewBuilder private func summary(_ value: BackupSummary) -> some View {
+        if let ids = value.originalIDs {
+            DisclosureGroup("随附本机原件 " + String(ids.count) + " 份") {
+                ForEach(ids, id: \.self) { id in Text(verbatim: id) }
+            }
+        } else { Text("仅含日志，未包含原件。") }
         if value.olderEpoch { Text("来自旧代账本，仅限本机隔离只读。") }
         Text("流水 \(value.postingCount) 笔 · 操作 \(value.operationCount) 条 · 待封装 \(value.pendingCount) 条")
         if let net = value.netAssets {
@@ -191,14 +211,14 @@ struct BackupView: View {
         }
     }
 
-    private func begin() {
+    private func begin(includingOriginals: Bool) {
         let token = generation
         busy = true
         material = ""
         message = ""
         inspection = nil
         Task {
-            let result = try? await service.beginLocalBackup()
+            let result = try? await service.beginLocalBackup(includingOriginals: includingOriginals)
             guard token == generation else { return }
             busy = false
             draft = result
@@ -215,7 +235,7 @@ struct BackupView: View {
             busy = false
             material = ""
             guard let data else {
-                message = "恢复码不符、预览过期或备份超出限制，请重新准备。"
+                message = "请检查恢复码、预览有效期、原件完整性和备份大小后重试。"
                 self.draft = nil
                 return
             }
