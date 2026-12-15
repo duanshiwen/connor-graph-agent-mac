@@ -7,10 +7,12 @@ struct BackupSummary: Sendable, Equatable {
     let currency: Currency
     let operationCount, postingCount, pendingCount: Int
     let missingDocuments: [String]
+    let originalIDs: [String]?
     let missingSourceKey, missingMappings: Bool
     let netAssets: Int64?
 
-    init(journal: Journal, sourceAvailable: Bool, epoch: String, olderEpoch: Bool) throws {
+    init(journal: Journal, sourceAvailable: Bool, epoch: String, olderEpoch: Bool, originalIDs: [String]? = nil) throws {
+        self.originalIDs = originalIDs
         self.epoch = epoch
         self.olderEpoch = olderEpoch
         currency = journal.ledger.currency
@@ -22,7 +24,7 @@ struct BackupSummary: Sendable, Equatable {
         // not recoverable mappings or full original files.
         missingMappings = journal.history.values.contains { $0.command.walletImport != nil }
         let claims = journal.history.values.flatMap { $0.command.claims?.claims ?? [] }
-        missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).sorted()
+        missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).subtracting(originalIDs ?? []).sorted()
         netAssets = try journal.summary().netAssets
     }
 }

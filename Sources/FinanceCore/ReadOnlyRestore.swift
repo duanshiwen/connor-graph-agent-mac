@@ -6,18 +6,22 @@ struct ReadOnlyRestore: Sendable {
     let id: String
     let summary: BackupSummary
     let statement: Statement
+    let originalDigests: [String: Data]
 }
 
 struct RestoreStore {
     private struct Copy: Codable {
         let originalEpoch: String
         let journal: Journal
+        let originals: [String: Data]?
     }
 
     private let directory: URL
     private let binding: Data
     private let fm = FileManager.default
-    private static let limit = 16 * 1024 * 1024 + 28
+    // Local JSON stores the authenticated original bytes as base64. The
+    // portable container itself remains capped at 16 MiB.
+    private static let limit = 24 * 1024 * 1024 + 28
 
     init(local: URL, binding: Data) {
         directory = local.appendingPathExtension("readonly")
@@ -48,9 +52,9 @@ struct RestoreStore {
         return (key, context)
     }
 
-    func seal(_ journal: Journal, epoch: String, material: String, id: String) throws -> Data {
+    func seal(_ journal: Journal, epoch: String, material: String, id: String, originals: [String: Data]? = nil) throws -> Data {
         let (key, context) = try derive(material, id: id)
-        let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal))
+        let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal, originals: originals))
         guard raw.count <= Self.limit - 28,
               let sealed = try AES.GCM.seal(raw, using: key, authenticating: context).combined else {
             throw FinanceError.invalid
@@ -58,7 +62,7 @@ struct RestoreStore {
         return sealed
     }
 
-    func open(_ id: String, scope: FinanceSession.Scope, material: String) throws -> ReadOnlyRestore {
+    func open(_ id: String, scope: FinanceSession.Scope, material: String, book: String? = nil) throws -> ReadOnlyRestore {
         let (key, context) = try derive(material, id: id)
         try validateDirectory()
         let url = directory.appendingPathComponent(id)
@@ -72,10 +76,12 @@ struct RestoreStore {
         let copy = try JSONDecoder().decode(Copy.self, from: clear)
         guard let epoch = Int64(copy.originalEpoch), let current = Int64(scope.epoch),
               epoch > 0, epoch <= current else { throw FinanceError.denied }
+        if copy.originals != nil, copy.journal.bookID != book { throw FinanceError.denied }
         let replay = try copy.journal.verifiedReplay()
         let summary = try BackupSummary(journal: replay, sourceAvailable: false, epoch: copy.originalEpoch,
-                                        olderEpoch: epoch < current)
-        return try ReadOnlyRestore(id: id, summary: summary, statement: replay.summary())
+                                        olderEpoch: epoch < current, originalIDs: copy.originals?.keys.sorted())
+        return try ReadOnlyRestore(id: id, summary: summary, statement: replay.summary(),
+                                  originalDigests: (copy.originals ?? [:]).mapValues { Data(SHA256.hash(data: $0)) })
     }
 
     func commit(id: String, sealed: Data, capacity: Int = .max, publish: (() throws -> Void) throws -> Void) throws {

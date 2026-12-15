@@ -694,12 +694,14 @@ actor FinanceService {
         fileprivate let expires: ContinuousClock.Instant
     }
 
-    func beginLocalBackup() throws -> BackupDraft {
+    func beginLocalBackup(includingOriginals: Bool = false) throws -> BackupDraft {
         cancel()
         try session.authorized(writing: true) {}
         let journal = try snapshot().verifiedReplay()
+        let ids = try includingOriginals ? originalIDs() : nil
+        guard (ids?.count ?? 0) <= 4096 else { throw FinanceError.invalid }
         let info = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
-                                     epoch: session.scope.epoch, olderEpoch: false)
+                                     epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
         let draft = BackupDraft(id: financeID(), material: BackupContainer.newRecoveryMaterial(),
                                 preview: info, expires: now().advanced(by: .seconds(300)))
         try session.authorized(writing: true) { backupDraft = draft }
@@ -713,7 +715,14 @@ actor FinanceService {
         restoreDraft = nil
         backupDraft = nil
         let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey)
-        let archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
+        var archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
+        if let ids = draft.preview.originalIDs {
+            guard try ids == originalIDs() else { throw FinanceError.stale }
+            let body = try OriginalBundle.encode(archive: archive, ids: ids) { try readOriginal($0) }
+            let outer = try BackupContainer.seal(body, material: draft.material)
+            guard !archive[8..<20].elementsEqual(outer[8..<20]) else { throw FinanceError.corrupt }
+            archive = outer
+        }
         try session.authorized(writing: true) {
             guard now() < draft.expires else { throw FinanceError.stale }
         }
@@ -734,11 +743,26 @@ actor FinanceService {
     func prepareReadOnlyRestore(_ archive: Data, material: String) throws -> RestoreDraft {
         cancel()
         try session.authorized {}
-        let bytes = try BackupContainer.open(archive, material: material)
+        var bytes = try BackupContainer.open(archive, material: material)
+        var originals: [String: Data]?
+        if bytes.starts(with: OriginalBundle.magic) {
+            let bundle = try OriginalBundle.decode(bytes)
+            guard !archive.dropFirst(8).prefix(12).elementsEqual(bundle.archive[8..<20]) else {
+                throw FinanceError.corrupt
+            }
+            bytes = try BackupContainer.open(bundle.archive, material: material)
+            originals = bundle.documents
+        }
         let payload = try JSONDecoder().decode(AppleBackup.self, from: bytes)
-        let preview = try payload.inspect(scope: session.scope)
+        var preview = try payload.inspect(scope: session.scope)
+        if let originals {
+            guard payload.journal.bookID == state?.bookID else { throw FinanceError.denied }
+            preview = try BackupSummary(journal: payload.journal, sourceAvailable: !preview.missingSourceKey,
+                                        epoch: preview.epoch, olderEpoch: preview.olderEpoch,
+                                        originalIDs: originals.keys.sorted())
+        }
         let id = financeID()
-        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id)
+        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals)
         try session.authorized { restoreDraft = (id, sealed, now().advanced(by: .seconds(300))) }
         return RestoreDraft(id: id, preview: preview)
     }
@@ -761,7 +785,7 @@ actor FinanceService {
 
     func openReadOnlyCopy(id: String, material: String) throws -> ReadOnlyRestore {
         try session.authorized {}
-        let result = try restores.open(id, scope: session.scope, material: material)
+        let result = try restores.open(id, scope: session.scope, material: material, book: state?.bookID)
         try session.authorized {}
         return result
     }
