@@ -102,7 +102,7 @@ public final class FinanceSelectedMail: @unchecked Sendable {
 
 // Only a native, already authenticated workspace may hold this actor. Never hand it to Base or an Agent.
 actor FinanceService {
-    struct Preview: Identifiable, Sendable {
+    struct Preview: Identifiable, Equatable, Sendable {
         let id: String
         let digest: Data
         let command: Mutation
@@ -115,6 +115,8 @@ actor FinanceService {
     private let lockFD: Int32
     private var key: SymmetricKey?
     private var state: Journal?
+    // Set only when publishing the corresponding state under this actor's file lock.
+    private var confirmedStatement: (revision: Int, value: Statement)?
     private var sourceKey: SymmetricKey?
     private var walletFile: (WalletSelection, Data)?
     private var summaryGrant: SummaryGrant?
@@ -129,7 +131,7 @@ actor FinanceService {
     private var selectedMail: FinanceSelectedMail?
     private var originalExport: OriginalExport?
     private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
-    private var pending: Preview?
+    private var pending: (preview: Preview, projection: Journal.Projection)?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
 
@@ -259,6 +261,7 @@ actor FinanceService {
         sourceKey = nil
         walletFile = nil
         key = nil
+        confirmedStatement = nil
         state = nil
     }
 
@@ -1024,16 +1027,33 @@ actor FinanceService {
         try session.authorized(writing: true) {}
         if mutation.withdrawal != nil, !canImportWallet() { throw FinanceError.denied }
         if let link = mutation.originalLink, link.attaching { _ = try readOriginal(link.document) }
+        guard let key else { throw FinanceError.locked }
         var projected = try snapshot()
-        let before = try projected.summary()
-        _ = try projected.apply(mutation, sync: false)
+        let revision = projected.history.count
+        let before: Statement
+        if let cached = confirmedStatement, cached.revision == revision {
+            before = cached.value
+        } else {
+            before = try projected.summary()
+        }
+        var after = before
+        _ = try projected.apply(mutation, sync: false) { after = $0 }
         let id = financeID()
         let digest = try fingerprint(mutation, revision: id)
-        let preview = try Preview(id: id, digest: digest, command: mutation, before: before,
-                                   after: projected.summary(), expires: now().advanced(by: .seconds(300)))
-        try session.authorized(writing: true) {}
-        pending = preview
-        return preview
+        // An already committed request has a durable receipt and needs no candidate.
+        let projection = try projected.history.count == revision ? nil :
+            Journal.Projection(projected, request: mutation.requestID, revision: revision,
+                               key: key, digest: projectionAAD(digest, revision: revision))
+        return try session.authorized(writing: true) {
+            let preview = Preview(id: id, digest: digest, command: mutation, before: before,
+                                  after: after, expires: now().advanced(by: .seconds(300)))
+            if let projection { pending = (preview, projection) }
+            return preview
+        }
+    }
+
+    private func projectionAAD(_ digest: Data, revision: Int) -> Data {
+        Data("finance_preview_v1/\(revision)/".utf8) + binding + digest
     }
 
     private func fingerprint(_ mutation: Mutation, revision: String) throws -> Data {
@@ -1061,25 +1081,28 @@ actor FinanceService {
 
     func confirmFromNativeView(_ preview: Preview) throws -> String {
         try session.authorized(writing: true) {}
-        guard let key, var next = state else { throw FinanceError.locked }
+        guard let key, let current = state else { throw FinanceError.locked }
         guard try fingerprint(preview.command, revision: preview.id) == preview.digest
         else { throw FinanceError.stale }
         if let result = try receipt(for: preview.command) { return result }
-        guard let draft = pending, draft.id == preview.id, draft.digest == preview.digest,
-               draft.expires > now() else { throw FinanceError.stale }
+        guard let (draft, projection) = pending, draft == preview, draft.expires > now(),
+              current.history.count == projection.revision else { throw FinanceError.stale }
         if let withdrawal = draft.command.withdrawal {
-            guard canImportWallet(), withdrawal.revision == next.history.count else { throw FinanceError.stale }
+            guard canImportWallet(), withdrawal.revision == current.history.count else { throw FinanceError.stale }
         }
         if let receipt = draft.command.walletImport {
-            guard canImportWallet(), receipt.revision == next.history.count else { throw FinanceError.stale }
+            guard canImportWallet(), receipt.revision == current.history.count else { throw FinanceError.stale }
         }
         if let link = draft.command.originalLink, link.attaching { _ = try readOriginal(link.document) }
-        let op = try next.apply(draft.command, sync: false)
+        let result = try projection.finalize(draft.command, at: Date(), key: key,
+                                             digest: projectionAAD(draft.digest, revision: current.history.count),
+                                             binding: binding)
         try session.authorized(writing: true) {
             guard draft.expires > now() else { throw FinanceError.stale }
-            try Self.persist(next, key: key, binding: binding, file: file)
+            try result.bytes.write(to: file, options: .atomic)
         }
-        state = next
+        state = result.journal
+        confirmedStatement = (result.journal.history.count, draft.after)
         #if FINANCE_ISOLATED_TESTS
         revokeInference()
         #endif
@@ -1088,7 +1111,7 @@ actor FinanceService {
         restoreDraft = nil
         backupDraft = nil
         pending = nil
-        return op
+        return result.id
     }
 }
 

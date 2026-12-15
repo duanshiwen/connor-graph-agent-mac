@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 func financeID() -> String { UUID().uuidString.lowercased() }
 
@@ -73,7 +76,8 @@ struct Journal: Codable, Sendable {
         try ledger.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown)
     }
 
-    mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID()) throws -> String {
+    mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID(),
+                        validatedStatement: (Statement) -> Void = { _ in }) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
@@ -223,13 +227,67 @@ struct Journal: Codable, Sendable {
         }
         candidate.transactions.removeAll { changed.contains($0.id) }
         candidate.transactions += mutation.changes.compactMap(\.replacement)
-        _ = try candidate.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown)
+        validatedStatement(try candidate.statement(from: "0001-01-01", until: "9999-12-31", liquid: liquid, unknown: unknown))
         ledger = candidate
         for id in changed { heads[id] = op }
         history[mutation.requestID] = Operation(id: op, time: Date(), command: mutation, reversals: reversals, sequence: history.count + 1)
         if sync { pendingSeal.append(op) }
         return op
     }
+
+    #if canImport(CryptoKit)
+    // Only a projected journal can be finalized, and only for its last operation.
+    struct Projection {
+        private let value: Journal
+        private let operation: Operation
+        private let slot: Range<Int>
+        private let marker: Data
+        private let sealed: AES.GCM.SealedBox
+        let revision: Int
+
+        init(_ value: Journal, request: String, revision: Int, key: SymmetricKey, digest: Data) throws {
+            guard let operation = value.history[request], operation.sequence == revision + 1,
+                  value.history.count == revision + 1 else { throw FinanceError.stale }
+            let encoder = JSONEncoder()
+            let token = financeID()
+            // Only the date at this exact coding path can emit the random token.
+            // Every other date keeps the journal's default reference-date encoding.
+            encoder.dateEncodingStrategy = .custom { date, encoder in
+                if encoder.codingPath.map(\.stringValue) == ["history", request, "time"] {
+                    var container = encoder.singleValueContainer()
+                    try container.encode(token)
+                } else { try date.encode(to: encoder) }
+            }
+            var bytes = try encoder.encode(value)
+            defer { bytes.resetBytes(in: bytes.indices) }
+            let marker = try JSONEncoder().encode(token)
+            guard let slot = bytes.range(of: marker), bytes.range(of: marker, options: .backwards) == slot
+            else { throw FinanceError.corrupt }
+            self.sealed = try AES.GCM.seal(bytes, using: key, authenticating: digest)
+            self.marker = marker
+            self.slot = slot
+            self.value = value
+            self.operation = operation
+            self.revision = revision
+        }
+
+        func finalize(_ command: Mutation, at date: Date, key: SymmetricKey, digest: Data,
+                      binding: Data) throws -> (journal: Journal, id: String, bytes: Data) {
+            guard operation.command == command else { throw FinanceError.stale }
+            var bytes = try AES.GCM.open(sealed, using: key, authenticating: digest)
+            defer { bytes.resetBytes(in: bytes.indices) }
+            guard bytes.startIndex <= slot.lowerBound, slot.upperBound <= bytes.endIndex,
+                  bytes[slot].elementsEqual(marker) else { throw FinanceError.corrupt }
+            bytes.replaceSubrange(slot, with: try JSONEncoder().encode(date))
+            guard let output = try AES.GCM.seal(bytes, using: key, authenticating: binding).combined
+            else { throw FinanceError.corrupt }
+            var next = value
+            next.history[command.requestID] = Operation(id: operation.id, time: date, command: operation.command,
+                                                       reversals: operation.reversals, sequence: operation.sequence)
+            return (next, operation.id, output)
+        }
+    }
+    #endif
 }
 
 extension Journal {
