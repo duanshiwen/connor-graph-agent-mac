@@ -40,8 +40,30 @@ final class RecoveryKeyringTests: XCTestCase {
         }
         let fresh = try write(source, keys, files)
         let payload = try BackupContainer.open(v.archive, material: v.key)
-        XCTAssertTrue(try BackupContainer.open(fresh.sealed, material: fresh.material) == payload)
-        for (data, key) in [(v.archive, v.key), (fresh.sealed, fresh.material)] {
+        let output = try BackupContainer.open(fresh.sealed, material: fresh.material)
+        XCTAssertTrue(output == payload)
+        var archives = [(v.archive, v.key), (fresh.sealed, fresh.material)]
+        if let directory = ProcessInfo.processInfo.environment["CONNOR_KEYRING_INTEROP"] {
+            let root = URL(fileURLWithPath: directory, isDirectory: true)
+            let local = root.appendingPathComponent("mac.bin")
+            if FileManager.default.fileExists(atPath: local.path) {
+                for platform in ["mac", "ios", "android", "harmony", "windows", "linux"] {
+                    let packet = try Data(contentsOf: root.appendingPathComponent(platform + ".bin"))
+                    XCTAssertTrue(try BackupContainer.open(packet, material: v.key) == payload)
+                    archives.append((packet, v.key))
+                }
+                for i in 1...4 {
+                    let packet = try Data(contentsOf: root.appendingPathComponent("bad0\(i).bin"))
+                    _ = try BackupContainer.open(packet, material: v.key)
+                    XCTAssertThrowsError(try read(packet, v.key, replay.archive))
+                }
+            } else {
+                // The real writer generates independent recovery material. Rewrap
+                // its output with the shared synthetic key only for this exchange.
+                try BackupContainer.seal(output, material: v.key).write(to: local, options: .withoutOverwriting)
+            }
+        }
+        for (data, key) in archives {
             var view = try read(data, key, replay.archive)
             XCTAssertEqual(view.version, keys.count)
             XCTAssertEqual(view.ledger.active.count, 8)
