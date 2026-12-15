@@ -79,6 +79,7 @@ extension StatementCSV {
         var changes = [Revision](), added = [Int](), excluded = [Int]()
         var duplicates = [Int](), invalid = [Int](), review = [Int]()
         for (index, raw) in table.enumerated().dropFirst(header + 1) {
+            if index.isMultiple(of: 64) { try Task.checkCancellation() }
             let line = index + 1
             let row = trim(raw)
             guard row.first != "交易时间" else { throw FinanceError.unsupported }

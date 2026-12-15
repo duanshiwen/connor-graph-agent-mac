@@ -164,6 +164,7 @@ actor FinanceService {
     private var confirmedStatement: (revision: Int, value: Statement)?
     private var sourceKey: SymmetricKey?
     private var walletFile: (WalletSelection, Data)?
+    private var preflight: WalletPreflight?
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
     private var backupDraft: BackupDraft?
@@ -343,6 +344,7 @@ actor FinanceService {
         revokeSummaryAccess()
         sourceKey = nil
         walletFile = nil
+        preflight = nil
         key = nil
         confirmedStatement = nil
         state = nil
@@ -751,6 +753,7 @@ actor FinanceService {
         backupDraft = nil
         pending = nil
         walletFile = nil
+        preflight = nil
     }
 
     struct OriginalPreview: Sendable {
@@ -1012,7 +1015,81 @@ actor FinanceService {
         return selection
     }
 
+    private func checkpoint<T>(_ action: (WalletPreflight.Store) throws -> T) throws -> T {
+        try Self.publication.withLock {
+            try session.authorized(writing: true) {
+                try checkCurrentFile()
+                guard let key, let state, sourceKey?.bitCount == 256 else { throw FinanceError.denied }
+                let store = try WalletPreflight.Store(ledger: file, scope: session.scope, book: state.bookID, key: key)
+                return try action(store)
+            }
+        }
+    }
+
+    func pausedWallet() throws -> WalletPreflight.Progress? {
+        try checkpoint { try $0.read()?.progress }
+    }
+
+    func beginWalletCheck(id: String, mapping: WalletMapping) throws -> WalletPreflight.Progress {
+        guard canImportWallet(), let sourceKey, let (selection, bytes) = walletFile,
+              selection.id == id, selection.wallet == .wechat, preflight == nil,
+              Set(mapping.channels.keys).isSubset(of: selection.channels) else { throw FinanceError.denied }
+        let saved = try checkpoint { try $0.read() }
+        let work = try WalletPreflight(selection: id, bytes: bytes, mapping: mapping, key: sourceKey, saved: saved)
+        try checkpoint {
+            try Task.checkCancellation()
+            try $0.write(work.checkpoint, replacing: saved)
+        }
+        preflight = work
+        return work.checkpoint.progress
+    }
+
+    func checkWalletPage(_ current: WalletPreflight.Progress) throws -> WalletPreflight.Progress {
+        guard var work = preflight, work.checkpoint.progress == current, let sourceKey,
+              let (selection, bytes) = walletFile, selection.id == work.selection else { throw FinanceError.stale }
+        try Task.checkCancellation()
+        let next = try work.next(bytes: bytes, journal: snapshot(), key: sourceKey)
+        try checkpoint {
+            try Task.checkCancellation()
+            try $0.write(next, replacing: work.checkpoint)
+        }
+        work.checkpoint = next
+        preflight = work
+        return next.progress
+    }
+
+    func pauseWalletCheck(_ id: String) throws {
+        guard preflight?.checkpoint.progress.id == id else { throw FinanceError.stale }
+        preflight = nil
+        walletFile = nil
+    }
+
+    func cancelWalletCheck(_ id: String) throws {
+        try checkpoint { store in
+            guard let saved = try store.read(), saved.progress.id == id else { throw FinanceError.stale }
+            try store.write(nil, replacing: saved)
+        }
+        if preflight?.checkpoint.progress.id == id { preflight = nil; walletFile = nil }
+    }
+
+    func finishWalletCheck(_ current: WalletPreflight.Progress) throws -> WalletReview {
+        guard let work = preflight, work.checkpoint.progress == current, current.complete,
+              try pausedWallet() == current else { throw FinanceError.stale }
+        preflight = nil
+        do {
+            try Task.checkCancellation()
+            // Full preview sees the latest journal and duplicates spanning pages.
+            let result = try reviewWallet(id: work.selection, mapping: work.mapping)
+            try checkpoint {
+                try Task.checkCancellation()
+                try $0.write(nil, replacing: work.checkpoint)
+            }
+            return result
+        } catch { cancel(); throw error }
+    }
+
     func reviewWallet(id: String, mapping: WalletMapping) throws -> WalletReview {
+        guard preflight == nil else { throw FinanceError.stale }
         guard canImportWallet(), let sourceKey, let (selection, bytes) = walletFile,
               selection.id == id, Set(mapping.channels.keys).isSubset(of: selection.channels)
         else { throw FinanceError.denied }
