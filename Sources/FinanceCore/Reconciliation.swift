@@ -7,9 +7,9 @@ struct Reconciliation: Codable, Equatable, Sendable {
     let account, through, balance: String
     let basis: Data
 
-    init(_ journal: Journal, account: String, through: String, balance: String) throws {
+    init(_ journal: Journal, account: String, through: String, balance: String, adjusting: Bool = false) throws {
         let comparison = try BalanceComparison(journal, account: account, through: through, balance: balance)
-        guard comparison.difference == 0 else { throw FinanceError.unbalanced }
+        guard (comparison.difference != 0) == adjusting else { throw FinanceError.unbalanced }
         self.account = account
         self.through = through
         self.balance = balance
@@ -27,6 +27,25 @@ struct Reconciliation: Codable, Equatable, Sendable {
 
     func matches(_ journal: Journal) -> Bool {
         (try? Reconciliation(journal, account: account, through: through, balance: balance)) == self
+    }
+}
+
+extension Reconciliation {
+    static let equity = "adjustment"
+
+    func adjustment(in journal: Journal, id: String = financeID(), request: String = financeID()) throws -> Mutation {
+        let accounts = journal.ledger.accounts
+        guard accounts[Self.equity] == nil || accounts[Self.equity] == .equity,
+              !journal.archived.contains(account), !journal.archived.contains(Self.equity),
+              journal.heads[id] == nil, !journal.ledger.transactions.contains(where: { $0.id == id }),
+              try Reconciliation(journal, account: account, through: through, balance: balance, adjusting: true) == self
+        else { throw FinanceError.stale }
+        let c = try BalanceComparison(journal, account: account, through: through, balance: balance)
+        let amount = accounts[account] == .liability ? -c.difference : c.difference
+        let tx = try Posting(id: id, business_date: through,
+                             entries: [Entry(account, amount), Entry(Self.equity, -amount)], note: "余额调整")
+        return Mutation(requestID: request, bookID: journal.bookID, currency: journal.ledger.currency,
+                        changes: [Revision(txID: id, parent: nil, replacement: tx)], adjustment: self)
     }
 }
 
@@ -64,7 +83,7 @@ struct AccountComparisonView: View {
     let journal: Journal
     let account: String
     let hidden: Bool
-    let prepare: (Reconciliation) -> Void
+    let prepare: (Reconciliation, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var through = ""
     @State private var balance = ""
@@ -99,10 +118,16 @@ struct AccountComparisonView: View {
                                 guard let check = try? Reconciliation(journal, account: account,
                                                                      through: through, balance: balance) else { return }
                                 dismiss()
-                                prepare(check)
+                                prepare(check, false)
                             }.frame(minHeight: 48)
                         } else {
-                            Text("差额尚未解决，请先检查流水。账面余额不会自动调整。")
+                            Text("请先检查缺失或重复流水。余额调整只改变账面余额，不计收支，入账后需重新核对。")
+                            Button("单独预览余额调整") {
+                                guard let check = try? Reconciliation(journal, account: account, through: through,
+                                                                     balance: balance, adjusting: true) else { return }
+                                dismiss()
+                                prepare(check, true)
+                            }.frame(minHeight: 48)
                         }
                     }
                 }

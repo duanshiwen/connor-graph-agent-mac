@@ -44,4 +44,34 @@ final class ComparisonTests: XCTestCase {
         XCTAssertThrowsError(try j.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
                                                    changes: [], reconciliation: check), sync: false))
     }
+    func testExplicitAdjustments() throws {
+        let day = "2024-02-29"
+        var j = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                        accounts: ["bank": .asset, "card": .liability], liquid: ["bank"])
+        let tx = try Posting(id: "a", business_date: day, entries: [Entry("bank", -200), Entry("card", 200)])
+        _ = try j.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                                 changes: [Revision(txID: tx.id, parent: nil, replacement: tx)]), sync: false)
+        let before = try j.summary()
+        for (id, target, amount) in [("card", "-1.50", Int64(-50)), ("bank", "0", Int64(200))] {
+            let check = try Reconciliation(j, account: id, through: day, balance: target, adjusting: true)
+            let command = try check.adjustment(in: j)
+            XCTAssertEqual(command.changes.first?.replacement?.entries.first?.amount, amount)
+            XCTAssertThrowsError(try j.apply(command, sync: true))
+            let op = try j.apply(command, sync: false)
+            XCTAssertEqual(try j.apply(command, sync: false), op)
+            XCTAssertThrowsError(try check.adjustment(in: j))
+            XCTAssertEqual(try BalanceComparison(j, account: id, through: day, balance: target).difference, 0)
+            XCTAssertThrowsError(try Reconciliation(j, account: id, through: day, balance: target, adjusting: true))
+        }
+        let after = try j.summary()
+        XCTAssertEqual(after.cashFlow, before.cashFlow)
+        XCTAssertEqual(after.income, before.income)
+        XCTAssertEqual(after.expense, before.expense)
+        XCTAssertEqual(after.balances["adjustment"], -150)
+        XCTAssertFalse(j.history.values.contains { $0.command.reconciliation != nil })
+        let invalid = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                              accounts: ["bank": .asset, "adjustment": .income], liquid: ["bank"])
+        let check = try Reconciliation(invalid, account: "bank", through: day, balance: "1", adjusting: true)
+        XCTAssertThrowsError(try check.adjustment(in: invalid))
+    }
 }

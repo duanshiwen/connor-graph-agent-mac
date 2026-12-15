@@ -14,6 +14,7 @@ struct Mutation: Codable, Sendable, Equatable {
     let currency: Currency
     let changes: [Revision]
     var reconciliation: Reconciliation? = nil
+    var adjustment: Reconciliation? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -61,6 +62,19 @@ struct Journal: Codable, Sendable {
         let op = financeID()
         var changed = Set<String>(), reversals = [Posting]()
         var candidate = ledger
+        if let adjustment = mutation.adjustment {
+            guard !sync, let id = mutation.changes.first?.txID,
+                  try adjustment.adjustment(in: self, id: id, request: mutation.requestID) == mutation
+            else { throw FinanceError.stale }
+            var accounts = ledger.accounts
+            accounts[Reconciliation.equity] = .equity
+            candidate = Ledger(currency: ledger.currency, timezone: ledger.timezone, accounts: accounts,
+                               transactions: ledger.transactions)
+        }
+        if mutation.adjustment == nil, ledger.accounts[Reconciliation.equity] == .equity,
+           mutation.changes.contains(where: { change in
+               change.replacement?.entries.contains(where: { $0.account == Reconciliation.equity }) == true
+           }) { throw FinanceError.denied }
         let current = Dictionary(uniqueKeysWithValues: ledger.transactions.map { ($0.id, $0) })
         for change in mutation.changes {
             guard changed.insert(change.txID).inserted, heads[change.txID] == change.parent else {
