@@ -1,0 +1,196 @@
+#if FINANCE_ISOLATED_TESTS
+import CryptoKit
+import Foundation
+
+struct ImportBatchEvent: Sendable {
+    struct Header: Equatable, Codable, Sendable {
+        let book, batch, operation, command: String
+    }
+
+    struct Descriptor: Equatable, Codable, Sendable {
+        let digest: String
+        let count: Int
+        let total: Int64
+    }
+
+    struct Part: Equatable, Codable, Sendable {
+        let descriptor: Descriptor
+        let rows: [Posting]
+    }
+
+    enum Payload: Sendable {
+        case part(Int, Part)
+        case commit([Descriptor])
+        case cancel
+    }
+
+    let header: Header
+    let payload: Payload
+
+    private static func id(_ text: String) -> Bool {
+        guard let uuid = UUID(uuidString: text) else { return false }
+        return uuid.uuidString.lowercased() == text && uuid.uuid.6 >> 4 == 4 && uuid.uuid.8 >> 6 == 2
+    }
+
+    private static func digest(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func account(_ text: String) -> Bool {
+        (1...64).contains(text.utf8.count) && text.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    static func add(_ value: Int64, to total: inout Int64) throws {
+        guard value > 0, value <= Int64.max - total else { throw FinanceError.overflow }
+        total += value
+    }
+
+    init(_ data: Data) throws {
+        guard data.count <= 1 << 20, data.first != nil, data.allSatisfy({ $0 < 128 && $0 != 0 }),
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw FinanceError.invalid }
+        // This closed profile has one flat object and no allowed scalar contains
+        // a colon. Counting separators catches duplicate keys before projection,
+        // even when a repeated key is escaped in the incoming JSON.
+        let compact = data.filter { ![9, 10, 13, 32].contains($0) }
+        guard compact.filter({ $0 == 58 }).count == obj.count,
+              compact.range(of: Data(",}".utf8)) == nil, compact.range(of: Data(",]".utf8)) == nil
+        else { throw FinanceError.invalid }
+        let common: Set<String> = ["kind", "schema_version", "rules_version", "currency", "book_id",
+                                   "batch_id", "op_id", "command_id"]
+        guard obj["schema_version"] as? String == "1", obj["rules_version"] as? String == "1",
+              obj["currency"] as? String == "CNY", let kind = obj["kind"] as? String,
+              let book = obj["book_id"] as? String, let batch = obj["batch_id"] as? String,
+              let op = obj["op_id"] as? String, let command = obj["command_id"] as? String,
+              [book, batch, op, command].allSatisfy(Self.id), Set([book, batch, op, command]).count == 4
+        else { throw FinanceError.unsupported }
+        header = Header(book: book, batch: batch, operation: op, command: command)
+        var total: Int64 = 0
+        switch kind {
+        case "import.cancel":
+            guard Set(obj.keys) == common else { throw FinanceError.invalid }
+            payload = .cancel
+        case "import.part":
+            guard Set(obj.keys) == common.union(["index", "rows", "digest"]),
+                  let text = obj["index"] as? String, let index = Int(text), String(index) == text, (0..<100).contains(index),
+                  let rows = obj["rows"] as? [[String]], (1...500).contains(rows.count),
+                  let hash = obj["digest"] as? String, Self.digest(hash),
+                  SHA256.hash(data: try JSONEncoder().encode(rows)).map({ String(format: "%02x", $0) }).joined() == hash
+            else { throw FinanceError.invalid }
+            let postings = try rows.map { row -> Posting in
+                guard row.count == 6, Self.id(row[0]), validDate(row[1]), row[1] < "9999-12-31", Self.digest(row[2]),
+                      Self.account(row[3]), Self.account(row[4]), row[3] != row[4],
+                      let amount = Int64(row[5]), String(amount) == row[5] else { throw FinanceError.invalid }
+                try Self.add(amount, to: &total)
+                return try Posting(id: row[0], business_date: row[1],
+                                   entries: [Entry(row[3], amount), Entry(row[4], -amount)], strong_key: row[2])
+            }
+            let descriptor = Descriptor(digest: hash, count: rows.count, total: total)
+            payload = .part(index, Part(descriptor: descriptor, rows: postings))
+        case "import.commit":
+            guard Set(obj.keys) == common.union(["parts", "count", "total"]),
+                  let values = obj["parts"] as? [[String]], (1...100).contains(values.count) else { throw FinanceError.invalid }
+            var count = 0
+            let descriptors = try values.enumerated().map { index, row -> Descriptor in
+                guard row.count == 4, row[0] == String(index), Self.digest(row[1]),
+                      let n = Int(row[2]), String(n) == row[2], (1...500).contains(n),
+                      let amount = Int64(row[3]), String(amount) == row[3], amount >= Int64(n)
+                else { throw FinanceError.invalid }
+                count += n
+                try Self.add(amount, to: &total)
+                return Descriptor(digest: row[1], count: n, total: amount)
+            }
+            guard count <= 10_000, obj["count"] as? String == String(count),
+                  obj["total"] as? String == String(total) else { throw FinanceError.invalid }
+            payload = .commit(descriptors)
+        default: throw FinanceError.unsupported
+        }
+    }
+}
+
+struct ImportBatchProjection: Codable, Sendable {
+    enum Status: Equatable, Sendable {
+        case waiting, missing([Int]), committed, cancelled
+    }
+
+    private struct Batch: Codable, Sendable {
+        let header: ImportBatchEvent.Header
+        var parts = [Int: ImportBatchEvent.Part]()
+        var manifest: [ImportBatchEvent.Descriptor]?
+        var cancelled = false
+
+        var status: Status {
+            if cancelled { return .cancelled }
+            guard let manifest else { return .waiting }
+            let gaps = manifest.indices.filter { parts[$0] == nil }
+            return gaps.isEmpty ? .committed : .missing(gaps)
+        }
+    }
+
+    private var batches = [String: Batch]()
+    private(set) var journal: Journal
+
+    init(seed: Journal) throws {
+        guard seed.ledger.currency == .CNY, seed.history.isEmpty, seed.ledger.transactions.isEmpty,
+              seed.pendingSeal.isEmpty else { throw FinanceError.denied }
+        journal = try seed.verifiedReplay()
+    }
+
+    func status(_ id: String) -> Status? { batches[id]?.status }
+
+    mutating func consume(_ event: ImportBatchEvent) throws -> Status {
+        let h = event.header
+        guard h.book == journal.bookID else { throw FinanceError.denied }
+        var batch = batches[h.batch] ?? Batch(header: h)
+        guard batch.header == h,
+              !batches.values.contains(where: { $0.header.batch != h.batch &&
+                  ($0.header.command == h.command || $0.header.operation == h.operation) })
+        else { throw FinanceError.corrupt }
+        switch event.payload {
+        case .cancel:
+            guard batch.manifest == nil else { throw FinanceError.stale }
+            batch.parts = [:]
+            batch.cancelled = true
+        case let .part(index, part):
+            guard !batch.cancelled else { throw FinanceError.stale }
+            if let prior = batch.parts[index] {
+                guard prior == part else { throw FinanceError.corrupt }
+                return batch.status
+            }
+            batch.parts[index] = part
+        case .commit(let manifest):
+            guard !batch.cancelled else { throw FinanceError.stale }
+            if let prior = batch.manifest {
+                guard prior == manifest else { throw FinanceError.corrupt }
+                return batch.status
+            }
+            batch.manifest = manifest
+        }
+        var tx = Set<String>(), sources = Set<String>(), changes = [Revision]()
+        var sum: Int64 = 0
+        for index in batch.parts.keys.sorted() {
+            guard let part = batch.parts[index] else { throw FinanceError.corrupt }
+            if let manifest = batch.manifest {
+                guard manifest.indices.contains(index), manifest[index] == part.descriptor else { throw FinanceError.corrupt }
+            }
+            try ImportBatchEvent.add(part.descriptor.total, to: &sum)
+            guard changes.count + part.rows.count <= 10_000 else { throw FinanceError.overflow }
+            for posting in part.rows {
+                guard let source = posting.strong_key, tx.insert(posting.id).inserted, sources.insert(source).inserted,
+                      posting.entries.count == 2, journal.ledger.accounts[posting.entries[0].account] == .expense,
+                      journal.ledger.accounts[posting.entries[1].account] == .asset else { throw FinanceError.invalid }
+                changes.append(Revision(txID: posting.id, parent: nil, replacement: posting))
+            }
+        }
+        if batch.status == .committed {
+            var candidate = journal
+            let command = Mutation(requestID: h.command, bookID: h.book, currency: .CNY, changes: changes)
+            _ = try candidate.apply(command, sync: false, operationID: h.operation)
+            journal = candidate
+        }
+        batches[h.batch] = batch
+        return batch.status
+    }
+}
+#endif
