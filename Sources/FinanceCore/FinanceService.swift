@@ -374,6 +374,23 @@ actor FinanceService {
         return WalletReview(rows: rows, approval: approval, previous: previous)
     }
 
+    func prepareSchedule(_ schedule: PaymentSchedule) throws -> Preview {
+        cancel()
+        try session.authorized(writing: true) {}
+        let journal = try snapshot()
+        let revision = try journal.scheduleRevision(schedule)
+        return try prepare(Mutation(requestID: financeID(), bookID: journal.bookID,
+                                    currency: journal.ledger.currency, changes: [], schedule: revision))
+    }
+
+    func prepareBudget(_ budget: MonthlyBudget) throws -> Preview {
+        cancel()
+        try session.authorized(writing: true) {}
+        let journal = try snapshot()
+        return try prepare(Mutation(requestID: financeID(), bookID: journal.bookID,
+                                    currency: journal.ledger.currency, changes: [], budget: journal.budgetRevision(budget)))
+    }
+
     func prepareClaims(_ claims: [ExpenseClaim]) throws -> Preview {
         cancel()
         try session.authorized(writing: true) {}

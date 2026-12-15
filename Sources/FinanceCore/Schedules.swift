@@ -139,3 +139,116 @@ extension FinanceAnalysis {
         return result
     }
 }
+
+struct ScheduleRevision: Codable, Equatable, Sendable {
+    let previous: String?
+    let schedule: PaymentSchedule
+    let postingHeads: [String: String]
+}
+
+struct ScheduleReview: Sendable {
+    let schedule: PaymentSchedule
+    let stale: Set<PaymentSchedule.Identity>
+}
+
+extension PaymentSchedule {
+    fileprivate mutating func invalidate(_ i: Int) { occurrences[i].matched = nil }
+}
+
+extension Journal {
+    func scheduleReview(_ id: String) throws -> ScheduleReview? {
+        guard let request = scheduleRequests?[id] else { return nil }
+        guard let revision = history[request]?.command.schedule,
+              revision.schedule.plan.id == id else { throw FinanceError.corrupt }
+        var schedule = revision.schedule
+        var stale = Set<PaymentSchedule.Identity>()
+        for (i, item) in schedule.occurrences.enumerated() {
+            guard let tx = item.matched else { continue }
+            if heads[tx] == nil || heads[tx] != revision.postingHeads[tx] {
+                schedule.invalidate(i)
+                stale.insert(item.id)
+            }
+        }
+        try schedule.validate(in: self)
+        return ScheduleReview(schedule: schedule, stale: stale)
+    }
+
+    func scheduleRevision(_ next: PaymentSchedule) throws -> ScheduleRevision {
+        try next.validate(in: self)
+        let id = next.plan.id
+        let previous = scheduleRequests?[id]
+        if let old = try scheduleReview(id)?.schedule {
+            if old.plan.version == next.plan.version {
+                guard old.plan == next.plan else { throw FinanceError.stale }
+                for (prior, current) in zip(old.occurrences, next.occurrences) {
+                    guard !prior.notified || current.notified else { throw FinanceError.stale }
+                }
+            } else {
+                guard let prior = Int64(old.plan.version), let new = Int64(next.plan.version), new > prior else {
+                    throw FinanceError.stale
+                }
+            }
+        }
+        let matches = Set(next.occurrences.compactMap(\.matched))
+        var basis = [String: String]()
+        for tx in matches {
+            guard let head = heads[tx] else { throw FinanceError.stale }
+            basis[tx] = head
+        }
+        for other in (scheduleRequests ?? [:]).keys where other != id {
+            if let plan = try scheduleReview(other)?.schedule,
+               !matches.isDisjoint(with: plan.occurrences.compactMap(\.matched)) { throw FinanceError.duplicate }
+        }
+        return ScheduleRevision(previous: previous, schedule: next, postingHeads: basis)
+    }
+}
+
+struct MonthlyBudget: Codable, Sendable, Equatable {
+    let id: String
+    let firstMonth, lastMonth: String
+    let expense: String?
+    let cap: Int64
+    let carryPositive: Bool
+
+    func remaining(in journal: Journal) throws -> [Int64] {
+        if let expense, journal.ledger.accounts[expense] != .expense { throw FinanceError.invalid }
+        guard !id.isEmpty, validDate(firstMonth + "-01"), validDate(lastMonth + "-01"),
+              firstMonth <= lastMonth, cap >= 0 else { throw FinanceError.invalid }
+        var spent = [String: Decimal]()
+        for tx in journal.ledger.transactions {
+            let month = String(tx.business_date.prefix(7))
+            if month < firstMonth || month > lastMonth { continue }
+            for entry in tx.entries where journal.ledger.accounts[entry.account] == .expense &&
+                (expense == nil || expense == entry.account) {
+                spent[month, default: 0] += Decimal(entry.amount)
+            }
+        }
+        var month = firstMonth
+        var amounts = [Int64]()
+        while month <= lastMonth {
+            amounts.append(try checked(spent[month] ?? 0))
+            if month == lastMonth { break }
+            guard let y = Int(month.prefix(4)), let m = Int(month.suffix(2)) else { throw FinanceError.invalid }
+            month = String(format: "%04d-%02d", y + m / 12, m % 12 + 1)
+        }
+        return try FinanceAnalysis.monthlyBudget(cap: cap, spent: amounts, carryPositive: carryPositive)
+    }
+}
+
+struct BudgetRevision: Codable, Sendable, Equatable {
+    let budget: MonthlyBudget
+    let previous: String?
+    let remaining: [Int64]
+}
+
+extension Journal {
+    func budgetRevision(_ budget: MonthlyBudget) throws -> BudgetRevision {
+        try BudgetRevision(budget: budget, previous: budgetRequests?[budget.id], remaining: budget.remaining(in: self))
+    }
+
+    func currentBudget(_ id: String) throws -> BudgetRevision? {
+        guard let request = budgetRequests?[id] else { return nil }
+        guard let budget = history[request]?.command.budget?.budget, budget.id == id else { throw FinanceError.corrupt }
+        return try budgetRevision(budget)
+    }
+}

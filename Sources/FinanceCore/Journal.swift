@@ -13,6 +13,8 @@ struct Mutation: Codable, Sendable, Equatable {
     let bookID: String
     let currency: Currency
     let changes: [Revision]
+    var schedule: ScheduleRevision? = nil
+    var budget: BudgetRevision? = nil
     var claims: ClaimRevision? = nil
     var walletImport: WalletReceipt? = nil
     var reconciliation: Reconciliation? = nil
@@ -34,6 +36,8 @@ struct Journal: Codable, Sendable {
     var unknown: Set<String> = []
     var openingDates: [String: String] = [:]
     var archived: Set<String> = []
+    private(set) var scheduleRequests: [String: String]?
+    private(set) var budgetRequests: [String: String]?
     private(set) var claimHead: String?
     private(set) var claimRevisionID: String?
     private(set) var heads = [String: String]()
@@ -54,12 +58,30 @@ struct Journal: Codable, Sendable {
     mutating func apply(_ mutation: Mutation, sync: Bool, operationID: String = financeID()) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil) else { throw FinanceError.denied }
+              !mutation.requestID.isEmpty, (!mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
+                 mutation.schedule != nil || mutation.budget != nil) else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if mutation.schedule != nil || mutation.budget != nil {
+            guard !sync, mutation.changes.isEmpty, mutation.claims == nil, mutation.reconciliation == nil,
+                  mutation.walletImport == nil, mutation.adjustment == nil else { throw FinanceError.denied }
+            if let revision = mutation.schedule {
+                guard mutation.budget == nil, try scheduleRevision(revision.schedule) == revision else {
+                    throw FinanceError.stale
+                }
+                if scheduleRequests == nil { scheduleRequests = [:] }
+                scheduleRequests?[revision.schedule.plan.id] = mutation.requestID
+            } else if let revision = mutation.budget {
+                guard try budgetRevision(revision.budget) == revision else { throw FinanceError.stale }
+                if budgetRequests == nil { budgetRequests = [:] }
+                budgetRequests?[revision.budget.id] = mutation.requestID
+            }
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [])
+            return operationID
+        }
         if let revision = mutation.claims {
             guard !sync, mutation.changes.isEmpty, mutation.reconciliation == nil,
                   mutation.walletImport == nil, mutation.adjustment == nil,
