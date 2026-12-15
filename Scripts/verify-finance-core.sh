@@ -26,7 +26,7 @@ swift test -Xswiftc -DFINANCE_ISOLATED_TESTS
 for sdk in iphoneos iphonesimulator; do
     target=arm64-apple-ios17.0
     if [[ $sdk = iphonesimulator ]]; then target=$target-simulator; fi
-    xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -emit-library -module-name FinanceCore \
+    xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -emit-library -module-name FinanceCore -package-name FinanceCore \
         -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" Sources/FinanceCore/*.swift -o "$sdk.dylib"
     xcrun vtool -show-build "$sdk.dylib"
 done

@@ -34,8 +34,11 @@ final class FinanceViewModel {
     }
 
     func lock() {
+        guard !locked else { return }
         service.session.revoke()
         locked = true
+        busy = false
+        hidden = true
         walletSelection = nil
         walletReview = nil
         walletEnabled = false
@@ -196,6 +199,11 @@ struct FinanceWorkspace: View {
     init(service: FinanceService, selectedMail: FinanceSelectedMail? = nil) {
         self.selectedMail = selectedMail
         _model = State(initialValue: FinanceViewModel(service: service))
+    }
+
+    init(model: FinanceViewModel, selectedMail: FinanceSelectedMail?) {
+        _model = State(initialValue: model)
+        self.selectedMail = selectedMail
     }
 
     var body: some View {
