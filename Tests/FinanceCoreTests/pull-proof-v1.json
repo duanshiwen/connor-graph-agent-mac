@@ -1,0 +1,10 @@
+{
+  "userId": "42",
+  "epoch": "1",
+  "deviceId": "00112233-4455-4677-8899-aabbccddeeff",
+  "challenge": "00000000-0000-4000-8000-000000000099",
+  "path": "/api/v1/sync/finance/v1/pull?epoch=1&after=1&limit=100&through=2",
+  "publicKey": "4oqJcHUzMr1y/vQT5rCy7xtKrdp6osFB8jNxKmh2s1E=",
+  "proof": "finance_v1\n42\n1\n00112233-4455-4677-8899-aabbccddeeff\n00000000-0000-4000-8000-000000000099\nGET\n/api/v1/sync/finance/v1/pull?epoch=1&after=1&limit=100&through=2\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "signature": "1FGAeDrZV8s41KcvCN712Q3iwoq+5caCZntn5gs+wUZWvh3Xh2lc0xHttzMTU/CMV20hAcxSkLgbYMgJXz/WCQ=="
+}

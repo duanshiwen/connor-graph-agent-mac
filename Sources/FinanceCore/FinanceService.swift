@@ -309,6 +309,57 @@ actor FinanceService {
         try inboxTransaction(write: false) { $0 }
     }
 
+#if FINANCE_ISOLATED_TESTS
+    private var pulling = false
+
+    // Integration harness only. No URLSession, account credentials, device
+    // enrollment or background scheduling are available from this code path.
+    func pullSynthetic(scope: FinanceSession.Scope, transport: SyntheticFinancePull,
+                       limit: Int = 100, pageBudget: Int = 100) async throws -> Int64 {
+        guard scope == session.scope, scope == transport.scope, !pulling,
+              (1...100).contains(limit), (1...1000).contains(pageBudget) else { throw FinanceError.denied }
+        pulling = true
+        defer { pulling = false }
+        func check() throws {
+            try Task.checkCancellation()
+            try session.authorized(writing: true) {}
+        }
+        var used = Set<String>()
+        for _ in 0..<pageBudget {
+            try check()
+            let (after, high) = try inboxTransaction(write: false) { ($0.received, $0.highWater) }
+            let through = after < high ? high : nil
+            var retries = 0
+            while true {
+                do {
+                    try check()
+                    let started = now()
+                    let token = try await transport.challenge()
+                    try check()
+                    guard used.insert(token).inserted, now() < started.advanced(by: .seconds(120))
+                    else { throw FinanceError.stale }
+                    let data = try await transport.request(token, after: after, through: through, limit: limit)
+                    try check()
+                    let (received, barrier) = try inboxTransaction(write: true) { inbox in
+                        guard inbox.received == after, inbox.highWater == high else { throw FinanceError.stale }
+                        try inbox.accept(after: String(after), data: data)
+                        guard inbox.received - after <= Int64(limit),
+                              through == nil || (inbox.highWater == through && inbox.received > after)
+                        else { throw FinanceError.stale }
+                        return (inbox.received, inbox.highWater)
+                    }
+                    if received == barrier { return received }
+                    break
+                } catch SyntheticFinancePull.Failure.transient where retries < 2 {
+                    retries += 1
+                    // A timed-out request may already have consumed its challenge.
+                }
+            }
+        }
+        throw FinanceError.stale
+    }
+#endif
+
     // Only a native host with explicit read consent may obtain this local
     // capability. Neither grants nor cards are Codable or transportable.
     final class SummaryGrant: Sendable {
