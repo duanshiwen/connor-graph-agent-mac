@@ -74,6 +74,21 @@ final class FinanceViewModel {
         }
     }
 
+    func reviewBank(_ bank: String) async {
+        guard !busy, !locked, !hidden, walletEnabled, let journal else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            let command = try journal.bankDecision(bank)
+            let draft = try await service.prepare(command)
+            guard !locked, !hidden else { await service.cancel(); return }
+            preview = draft
+        } catch {
+            if !locked { message = "请核对订单、日期、账户、金额，以及是否已有其他关联。" }
+        }
+    }
+
     func prepareReport(_ inputs: MonthReport.Inputs) async {
         guard !busy, !locked, !hidden else { return }
         message = ""
@@ -335,6 +350,15 @@ struct FinanceWorkspace: View {
                 ReportDetail(report: report, journal: journal)
             } else {
                 Section("确认变动") {
+                    if let evidence = p.command.bankEvidence?.first {
+                        Text(evidence.target == nil ? "解除银行关联" : "关联钱包流水")
+                        Text(evidence.day + " · " + evidence.account + " · " + model.money(evidence.amount))
+                        Text("银行凭据 " + String(evidence.bank.prefix(12)))
+                        if let target = evidence.target ?? journal.bankRecords[evidence.bank]?.target {
+                            Text("钱包流水 " + target)
+                        }
+                        Text("仅变更核对记录，余额保持不变。")
+                    }
                     if let adjustment = p.command.adjustment {
                         LabeledContent("目标账单余额", value: journal.ledger.currency.rawValue + " " + adjustment.balance)
                         Text("将差额计入调整权益，不计收入、支出或现金流。入账后请重新核对。")
@@ -364,7 +388,9 @@ struct FinanceWorkspace: View {
                     LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
                 }
             }
-            if p.command.report != nil {
+            if p.command.bankEvidence != nil {
+                Button("确认核对变更") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.report != nil {
                 Button("确认保存月报") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else {
                 Button(p.command.adjustment != nil ? "确认余额调整" : (p.command.reconciliation == nil ? "确认入账" : "确认核对")) { Task { await model.confirm() } }

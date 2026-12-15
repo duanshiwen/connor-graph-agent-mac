@@ -20,6 +20,26 @@ struct WalletImportView: View {
                     Button("选择账单文件") { picking = true }.frame(minHeight: 48)
                     Text("最多 16 MiB。只读取本次选择的文件，确认前不会入账。")
                 }
+                if model.walletSelection == nil && !journal.bankRecords.isEmpty {
+                    let active = validLinks
+                    Section("银行核对") {
+                        Text("仅关联同一订单、日期、扣款账户和金额的有效钱包支出。解除后重新导入不会自动恢复。")
+                        ForEach(bankRows, id: \.bank) { row in
+                            VStack(alignment: .leading) {
+                                Text(row.day + " · " + row.account + " · " + model.money(row.amount))
+                                Text("银行凭据 " + String(row.bank.prefix(12)) + " · 第 " + String(row.line) + " 行")
+                                if let id = row.target {
+                                    Text(active.contains(id) ? "已关联 " + id : "原流水已变更，关联失效")
+                                } else {
+                                    Text("待核对")
+                                }
+                                Button(row.target == nil ? "核对钱包流水" : "解除关联") {
+                                    Task { await model.reviewBank(row.bank) }
+                                }.frame(minHeight: 48)
+                            }
+                        }
+                    }
+                }
                 if let selection = model.walletSelection {
                     Section(selection.wallet.version) {
                         if selection.wallet == .bank {
@@ -60,6 +80,18 @@ struct WalletImportView: View {
             expense = ""
             mappings = [:]
         }
+    }
+
+    private var bankRows: [BankEvidence] {
+        journal.bankRecords.values.sorted { ($0.day, $0.bank) > ($1.day, $1.bank) }
+    }
+
+    private var validLinks: Set<String> {
+        let records = journal.bankRecords
+        let links = Dictionary(grouping: records.values, by: { $0.target })
+        return Set(journal.ledger.transactions.compactMap { tx in
+            links[tx.id]?.first?.matches(tx, in: journal) == true ? tx.id : nil
+        })
     }
 
     private func accounts(_ kinds: [AccountKind]) -> [String] {
