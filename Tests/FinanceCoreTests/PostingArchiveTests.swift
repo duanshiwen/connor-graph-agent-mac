@@ -64,7 +64,11 @@ final class PostingArchiveTests: XCTestCase {
         }
         let plain = try BackupContainer.open(v.archive, material: v.key)
         let fresh = try write(v.operations, h.pending)
-        for bytes in [fresh, v.archive] {
+        let archives = try interop(v.archive, fresh, "CONNOR_REPLAY_V4_INTEROP") { invalid in
+            _ = try BackupContainer.open(invalid, material: v.key)
+            XCTAssertThrowsError(try read(invalid))
+        }
+        for bytes in archives {
             XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
             let view = try read(bytes)
             XCTAssertEqual(view.history, v.operations)
