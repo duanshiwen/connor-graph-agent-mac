@@ -431,6 +431,7 @@ struct FinanceWorkspace: View {
         case trends = "收支趋势"
         case preferences = "账本规则与偏好"
         case sync = "同步中心"
+        case portable = "隔离恢复"
         var id: String { rawValue }
     }
 
@@ -485,6 +486,7 @@ struct FinanceWorkspace: View {
                                 if model.hidden { Text("显示金额后可查看同步进度。") }
                                 else { SyncCenter(service: model.service, book: j.bookID) }
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
+                            case .portable: PortableWorkspace(service: model.service, hidden: model.hidden)
                             }
                         }
                     }

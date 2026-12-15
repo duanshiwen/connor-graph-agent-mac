@@ -11,6 +11,7 @@ final class PortablePartsTests: XCTestCase, @unchecked Sendable {
 
     override func tearDown() { try? fm.removeItem(at: root) }
 
+    @MainActor
     func testDirectoryBoundOriginalSelectionAndConfirmation() async throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v4", withExtension: "json"))
         let v = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: url))
@@ -70,6 +71,33 @@ final class PortablePartsTests: XCTestCase, @unchecked Sendable {
         let slots = try await service.portableSlots()
         XCTAssertEqual(slots.count, 2)
         XCTAssertEqual(try Data(contentsOf: sibling), bytes)
+        let model = PortableModel(service: service)
+        model.epoch = v.epoch
+        model.material = ring.material
+        await model.inspect(selection)
+        XCTAssertEqual(model.inspection?.ready, true)
+        XCTAssertEqual(model.material, "")
+        await model.confirm()
+        XCTAssertNil(model.opened)
+        model.material = ring.material
+        await model.confirm()
+        let published = try XCTUnwrap(model.opened)
+        model.clear()
+        XCTAssertNil(model.opened)
+        XCTAssertEqual(model.epoch, "")
+        await model.refresh()
+        let slot = try XCTUnwrap(model.slots.first { $0.id == published.id })
+        model.material = ring.material
+        await model.reopen(slot)
+        XCTAssertEqual(model.opened, published)
+        XCTAssertEqual(model.material, "")
+        model.clear()
+        session.revoke()
+        model.epoch = v.epoch
+        model.material = ring.material
+        await model.inspect(selection)
+        XCTAssertNil(model.inspection)
+        XCTAssertTrue(model.material.isEmpty)
     }
 
     private func packet(_ v: Replay, _ id: String, _ byte: UInt8) throws -> Data {
