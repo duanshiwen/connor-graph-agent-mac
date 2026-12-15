@@ -11,6 +11,67 @@ final class PortablePartsTests: XCTestCase, @unchecked Sendable {
 
     override func tearDown() { try? fm.removeItem(at: root) }
 
+    func testDirectoryBoundOriginalSelectionAndConfirmation() async throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v4", withExtension: "json"))
+        let v = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: url))
+        let folder = root.appendingPathComponent("selected")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let document = financeID(), bytes = try packet(v, document, 3)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let archiveKey = SymmetricKey(data: try XCTUnwrap(Data(base64Encoded: v.key)))
+        let ring = try RecoveryKeyring.seal(owner: v.user, epoch: v.epoch, book: v.book, archive: v.archive,
+                                            originals: [document: hash], archiveKey: archiveKey,
+                                            sourceKey: key, contentKeys: [SymmetricKey(size: .bits256)])
+        let ringFile = folder.appendingPathComponent("keyring.cnfb")
+        let ledger = folder.appendingPathComponent("ledger.cnfb")
+        let original = folder.appendingPathComponent(document + ".cnfc")
+        try ring.sealed.write(to: ringFile)
+        try v.archive.write(to: ledger)
+        let scope = FinanceSession.Scope(owner: v.user, device: "device", session: financeID(), epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let journal = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: [:], liquid: [], bookID: v.book)
+        let service = FinanceService(isolated: journal, file: root.appendingPathComponent("active"), session: session, testKey: key)
+        let selection = PortableFolder(isolated: folder, format: .complete)
+        let chunks = PortableFolder(isolated: folder, format: .parts)
+        func preview(_ input: PortableFolder) async throws -> PortableInspection {
+            try await service.inspectFolder(input, epoch: v.epoch, material: ring.material)
+        }
+        let pending = try await preview(selection)
+        XCTAssertEqual(pending.review.missing, [document])
+        XCTAssertFalse(pending.ready)
+        let sibling = root.appendingPathComponent("outside")
+        try bytes.write(to: sibling)
+        try fm.createSymbolicLink(at: original, withDestinationURL: sibling)
+        do { _ = try await preview(selection); XCTFail() } catch {}
+        try fm.removeItem(at: original)
+        try bytes.write(to: original)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("unrelated"), withDestinationURL: sibling)
+        let link = root.appendingPathComponent("linked")
+        try fm.createSymbolicLink(at: link, withDestinationURL: folder)
+        do { _ = try await preview(.init(isolated: link, format: .complete)); XCTFail() } catch {}
+        do { _ = try await preview(.init(isolated: folder.appendingPathComponent("../selected"), format: .complete)); XCTFail() } catch {}
+        let cancelled = try await preview(selection)
+        await service.cancelPortable(cancelled.review.id)
+        do { _ = try await service.confirmFolder(cancelled.review.id, folder: selection, material: ring.material); XCTFail() } catch {}
+        let changed = try await preview(selection)
+        try fm.removeItem(at: ledger)
+        do { _ = try await service.confirmFolder(changed.review.id, folder: selection, material: ring.material); XCTFail() } catch {}
+        try v.archive.write(to: ledger)
+        do { _ = try await service.confirmFolder(changed.review.id, folder: selection, material: ring.material); XCTFail() } catch {}
+        try split(bytes, at: folder.appendingPathComponent("parts").appendingPathComponent(hash))
+        let mixed = try await preview(selection)
+        do { _ = try await service.confirmFolder(mixed.review.id, folder: chunks, material: ring.material); XCTFail() } catch {}
+        for source in [selection, chunks] {
+            let plan = try await preview(source)
+            XCTAssertTrue(plan.ready)
+            let result = try await service.confirmFolder(plan.review.id, folder: source, material: ring.material)
+            XCTAssertEqual(result, plan.review)
+        }
+        let slots = try await service.portableSlots()
+        XCTAssertEqual(slots.count, 2)
+        XCTAssertEqual(try Data(contentsOf: sibling), bytes)
+    }
+
     private func packet(_ v: Replay, _ id: String, _ byte: UInt8) throws -> Data {
         let plain = root.appendingPathComponent(financeID())
         let sealed = root.appendingPathComponent(financeID())

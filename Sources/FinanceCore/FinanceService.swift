@@ -168,7 +168,7 @@ actor FinanceService {
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
     private var backupDraft: BackupDraft?
-    private var portableDraft: (id: String, epoch: String, ring: Data, parts: Bool, expires: ContinuousClock.Instant)?
+    private var portableDraft: (id: String, epoch: String, ring: Data, parts: Bool, picked: Bool, expires: ContinuousClock.Instant)?
      private var restoreDraft: (id: String, sealed: Data, expires: ContinuousClock.Instant)?
      private var restoreCapacity = Int.max
      #if FINANCE_ISOLATED_TESTS
@@ -1173,7 +1173,7 @@ actor FinanceService {
         let id = financeID()
         let preview = try portableStore(writing: true).preview(id, epoch: epoch, ring: ring, ledger: ledger, material: material)
         try session.authorized(writing: true) {
-            portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), false, now().advanced(by: .seconds(300)))
+            portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), false, false, now().advanced(by: .seconds(300)))
         }
         return preview
     }
@@ -1185,17 +1185,47 @@ actor FinanceService {
 
     func preparePortableParts(epoch: String, ring: Data, ledger: Data, material: String,
                               directory: URL) throws -> PortableInspection {
+        try prepareGroup(epoch: epoch, ring: ring, ledger: ledger, material: material, source: .parts(directory), picked: false)
+    }
+
+    func inspectFolder(_ folder: PortableFolder, epoch: String, material: String) throws -> PortableInspection {
+        cancel()
+        let store = try portableStore(writing: true)
+        return try folder.access { url in
+            let (ring, ledger, source) = try store.folderInput(url, format: folder.format)
+            return try prepareGroup(epoch: epoch, ring: ring, ledger: ledger, material: material, source: source, picked: true)
+        }
+    }
+
+    func cancelPortable(_ id: String) {
+        if portableDraft?.id == id { portableDraft = nil }
+    }
+
+    func confirmFolder(_ id: String, folder: PortableFolder, material: String) throws -> PortableReview {
+        guard portableDraft?.id == id, portableDraft?.picked == true else { throw FinanceError.stale }
+        defer { portableDraft = nil }
+        let store = try portableStore(writing: true)
+        return try folder.access { url in
+            let (ring, ledger, source) = try store.folderInput(url, format: folder.format)
+            return try publishPortable(id, ring: ring, ledger: ledger, material: material, source: source, picked: true)
+        }
+    }
+
+    private func prepareGroup(epoch: String, ring: Data, ledger: Data, material: String,
+                              source: PortableRestore.Source, picked: Bool) throws -> PortableInspection {
         cancel()
         let id = financeID()
-        let result = try portableStore(writing: true).previewParts(id, epoch: epoch, ring: ring, ledger: ledger,
-                                                                  material: material, directory: directory) {
+        let result = try portableStore(writing: true).previewGroup(id, epoch: epoch, ring: ring, ledger: ledger,
+                                                                  material: material, source: source) {
             try Task.checkCancellation()
             try session.authorized(writing: true) {}
             try checkCurrentFile()
         }
         return try session.authorized(writing: true) {
             if result.ready {
-                portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), true, now().advanced(by: .seconds(300)))
+                let parts: Bool
+                if case .parts = source { parts = true } else { parts = false }
+                portableDraft = (id, epoch, Data(SHA256.hash(data: ring)), parts, picked, now().advanced(by: .seconds(300)))
             }
             return result
         }
@@ -1207,12 +1237,12 @@ actor FinanceService {
     }
 
     private func publishPortable(_ id: String, ring: Data, ledger: Data, material: String,
-                                 source: PortableRestore.Source) throws -> PortableReview {
+                                 source: PortableRestore.Source, picked: Bool = false) throws -> PortableReview {
         let draft = portableDraft
         portableDraft = nil
         let parts: Bool
         if case .parts = source { parts = true } else { parts = false }
-        guard let draft, draft.parts == parts, draft.id == id, now() < draft.expires,
+        guard let draft, draft.parts == parts, draft.picked == picked, draft.id == id, now() < draft.expires,
               draft.ring.elementsEqual(SHA256.hash(data: ring))
         else { throw FinanceError.stale }
         return try portableStore(writing: true).commit(id, epoch: draft.epoch, ring: ring, ledger: ledger,

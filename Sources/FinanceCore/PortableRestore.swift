@@ -2,6 +2,38 @@ import Foundation
 import CryptoKit
 import Darwin
 
+struct PortableFolder: Sendable {
+    enum Format: String, CaseIterable, Sendable {
+        case complete = "完整原件"
+        case parts = "分块原件"
+    }
+
+    private let url: URL
+    private let scoped: Bool
+    let format: Format
+
+    init(picked: URL, format: Format) {
+        url = picked
+        scoped = true
+        self.format = format
+    }
+
+    #if FINANCE_ISOLATED_TESTS
+    init(isolated: URL, format: Format) {
+        url = isolated
+        scoped = false
+        self.format = format
+    }
+    #endif
+
+    func access<T>(_ body: (URL) throws -> T) throws -> T {
+        guard url.isFileURL, !url.pathComponents.contains(".."),
+              !scoped || url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try body(url)
+    }
+}
+
 struct PortableReview: Equatable, Sendable {
     let id, epoch: String
     let olderEpoch: Bool
@@ -29,6 +61,7 @@ struct PortableRestore {
     enum Source {
         case files([String: URL])
         case parts(URL)
+        case folder(URL)
     }
     let local: URL
     let session: FinanceSession
@@ -43,8 +76,16 @@ struct PortableRestore {
     }
 
     private func checkDirectory(_ url: URL) throws {
-        let flags = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard flags.isDirectory == true, flags.isSymbolicLink != true else { throw FinanceError.denied }
+        var info = stat()
+        guard url.isFileURL, !url.pathComponents.contains(".."),
+              lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw FinanceError.denied }
+    }
+
+    func folderInput(_ folder: URL, format: PortableFolder.Format) throws -> (Data, Data, Source) {
+        try checkDirectory(folder)
+        let ring = try read(folder.appendingPathComponent("keyring.cnfb"), limit: 551_000)
+        let ledger = try read(folder.appendingPathComponent("ledger.cnfb"), limit: BackupContainer.maximumFileBytes)
+        return (ring, ledger, format == .complete ? .folder(folder) : .parts(folder.appendingPathComponent("parts")))
     }
 
     func ids() throws -> [String] {
@@ -123,6 +164,13 @@ struct PortableRestore {
                         stage: FileHandle? = nil, check: () throws -> Void) throws -> [Int] {
         try check()
         switch source {
+        case .folder(let folder):
+            guard valid(document) else { throw FinanceError.invalid }
+            try checkDirectory(folder)
+            let file = try input(folder.appendingPathComponent(document + ".cnfc"))
+            defer { try? file.close() }
+            try view.verify(file, document: document, stage: stage, check: check)
+            return []
         case .files(let urls):
             guard let url = urls[document] else { throw FinanceError.invalid }
             let file = try input(url)
@@ -137,16 +185,24 @@ struct PortableRestore {
 
     private func scan(_ view: inout RecoveryKeyring, source: Source, check: () throws -> Void) throws -> [String: [Int]] {
         switch source {
+        case .folder(let folder):
+            try checkDirectory(folder)
         case .files(let urls):
             guard Set(urls.keys) == Set(view.originals.keys) else { throw FinanceError.invalid }
         case .parts(let folder):
             guard folder.isFileURL else { throw FinanceError.invalid }
             try checkDirectory(folder)
-            let entries = try fm.contentsOfDirectory(atPath: folder.path)
-            guard Set(entries) == Set(view.originals.values) else { throw FinanceError.corrupt }
         }
         var gaps = [String: [Int]]()
         for document in view.originals.keys.sorted() {
+            if case .folder(let folder) = source {
+                guard valid(document) else { throw FinanceError.invalid }
+                var info = stat()
+                if lstat(folder.appendingPathComponent(document + ".cnfc").path, &info) != 0, errno == ENOENT {
+                    gaps[document] = []
+                    continue
+                }
+            }
             let missing = try verify(document, in: &view, from: source, check: check)
             if !missing.isEmpty { gaps[document] = missing }
         }
@@ -154,10 +210,10 @@ struct PortableRestore {
         return gaps
     }
 
-    func previewParts(_ id: String, epoch: String, ring: Data, ledger: Data, material: String,
-                      directory: URL, check: () throws -> Void) throws -> PortableInspection {
+    func previewGroup(_ id: String, epoch: String, ring: Data, ledger: Data, material: String,
+                      source: Source, check: () throws -> Void) throws -> PortableInspection {
         var view = try inspect(ring, ledger, material, epoch)
-        let gaps = try scan(&view, source: .parts(directory), check: check)
+        let gaps = try scan(&view, source: source, check: check)
         return PortableInspection(review: summary(view, id, epoch), gaps: gaps)
     }
 
