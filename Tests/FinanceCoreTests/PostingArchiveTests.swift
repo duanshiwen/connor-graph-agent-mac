@@ -28,7 +28,21 @@ final class PostingArchiveTests: XCTestCase {
         let plain = try BackupContainer.open(v.archive, material: v.key)
         XCTAssertEqual(try BackupContainer.open(fresh, material: v.key), plain)
         XCTAssertNotEqual(fresh, v.archive)
-        for bytes in [v.archive, fresh] {
+        var archives = [v.archive, fresh]
+        if let directory = ProcessInfo.processInfo.environment["CONNOR_REPLAY_INTEROP"] {
+            let root = URL(fileURLWithPath: directory, isDirectory: true)
+
+            let local = root.appendingPathComponent("mac.bin")
+            if !FileManager.default.fileExists(atPath: local.path) {
+                try fresh.write(to: local, options: .withoutOverwriting)
+            } else {
+                for platform in ["mac", "ios", "android", "harmony", "windows", "linux"] {
+                    archives.append(try Data(contentsOf: root.appendingPathComponent(platform + ".bin")))
+                }
+            }
+        }
+        for bytes in archives {
+            XCTAssertEqual(try BackupContainer.open(bytes, material: v.key), plain)
             let view = try read(bytes)
             XCTAssertEqual(view.history, v.operations)
             XCTAssertEqual(view.history.count, v.expected.history)
