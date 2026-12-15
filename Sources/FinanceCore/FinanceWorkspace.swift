@@ -74,6 +74,20 @@ final class FinanceViewModel {
         }
     }
 
+    func reviewOriginal(_ id: String, transaction: String, attaching: Bool) async {
+        guard !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            let draft = try await service.prepareOriginalLink(id, transaction: transaction, attaching: attaching)
+            guard !hidden, !locked else { await service.cancel(); return }
+            preview = draft
+        } catch {
+            if !locked { message = "请检查原件完整性、流水版本和写入权限。" }
+        }
+    }
+
     func reviewBank(_ bank: String) async {
         guard !busy, !locked, !hidden, walletEnabled, let journal else { return }
         busy = true
@@ -204,7 +218,7 @@ struct FinanceWorkspace: View {
                             case .accounts: accounts(j, report)
                             case .transactions: transactions(j)
                             case .new: editor(j)
-                            case .originals: OriginalLibrary(service: model.service, hidden: model.hidden)
+                            case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j)
                             case .backup: BackupView(service: model.service, hidden: model.hidden)
@@ -351,6 +365,19 @@ struct FinanceWorkspace: View {
                 ReportDetail(report: report, journal: journal)
             } else {
                 Section("确认变动") {
+                    if let link = p.command.originalLink {
+                        Text(link.attaching ? "将原件关联到此版本的流水" : "解除关联并保留原件")
+                        Text("原件 " + link.document)
+                        Text("流水 " + link.transaction)
+                        if let tx = journal.ledger.transactions.first(where: { $0.id == link.transaction }),
+                           journal.heads[tx.id] == link.head {
+                            Text(tx.business_date + " · " + (tx.note ?? ""))
+                            ForEach(tx.entries.indices, id: \.self) { index in
+                                LabeledContent(tx.entries[index].account, value: model.money(tx.entries[index].amount))
+                            }
+                        } else { Text("原流水版本已失效。") }
+                        Text("仅在本机保存关联，不更改余额。")
+                    }
                     if let evidence = p.command.bankEvidence?.first {
                         Text(evidence.target == nil ? "解除银行关联" : "关联钱包流水")
                         Text(evidence.day + " · " + evidence.account + " · " + model.money(evidence.amount))
@@ -389,7 +416,11 @@ struct FinanceWorkspace: View {
                     LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
                 }
             }
-            if p.command.bankEvidence != nil {
+            if let link = p.command.originalLink {
+                Button(link.attaching ? "确认关联" : "确认解除关联") {
+                    Task { await model.confirm() }
+                }.frame(minHeight: 48)
+            } else if p.command.bankEvidence != nil {
                 Button("确认核对变更") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.report != nil {
                 Button("确认保存月报") { Task { await model.confirm() } }.frame(minHeight: 48)

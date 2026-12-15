@@ -151,6 +151,9 @@ struct WalletReviewView: View {
 struct OriginalLibrary: View {
     let service: FinanceService
     let hidden: Bool
+    @Bindable var model: FinanceViewModel
+    let journal: Journal
+    @State private var selected = ""
     @State private var draft: FinanceService.OriginalPreview?
     @State private var ids = [String]()
     @State private var picking = false
@@ -206,6 +209,9 @@ struct OriginalLibrary: View {
                         Button("选择备份并核对") { restoring = true; picking = true }
                             .disabled(material.isEmpty).frame(minHeight: 48)
                     }
+                    if !ids.isEmpty || !journal.originalLinks.isEmpty {
+                        linkSection
+                    }
                     Section("原件完整性") {
                         ForEach(ids, id: \.self) { id in
                             Button("备份 " + String(id.prefix(12))) {
@@ -255,6 +261,44 @@ struct OriginalLibrary: View {
                     draft = try await service.inspectPickedOriginalBackup(url, material: material)
                     status = "已校验备份，确认后将另存一份。"
                 } else { draft = try await service.preparePickedOriginal(url) }
+            }
+        }
+    }
+
+    private var linkSection: some View {
+        let links = journal.originalLinks
+        return Section("关联流水") {
+            Picker("选择原件", selection: $selected) {
+                Text("请选择").tag("")
+                ForEach(Set(ids).union(links.keys).sorted(), id: \.self) { id in
+                    Text(String(id.prefix(12)) + (ids.contains(id) ? "" : " · 缺少原件")).tag(id)
+                }
+            }
+            if !selected.isEmpty {
+                ForEach((links[selected] ?? [:]).keys.sorted(), id: \.self) { txID in
+                    let valid = journal.heads[txID] == links[selected]?[txID]?.head
+                    Button((valid ? "解除关联 · " : "解除失效关联 · ") + txID) {
+                        Task { await model.reviewOriginal(selected, transaction: txID, attaching: false) }
+                    }.frame(minHeight: 48)
+                }
+                if ids.contains(selected) {
+                    DisclosureGroup("选择要关联的流水") {
+                        ForEach(journal.ledger.transactions, id: \.id) { tx in
+                            if links[selected]?[tx.id] == nil {
+                                Button {
+                                    Task { await model.reviewOriginal(selected, transaction: tx.id, attaching: true) }
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(tx.business_date + " · " + tx.id)
+                                        if let entry = tx.entries.first {
+                                            Text(entry.account + " · " + model.money(entry.amount))
+                                        }
+                                    }.frame(minHeight: 48)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
