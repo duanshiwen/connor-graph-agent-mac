@@ -3,6 +3,51 @@ import XCTest
 @testable import FinanceCore
 
 final class PostingArchiveTests: XCTestCase {
+    func testCatalogReplay() throws {
+        struct Sample: Decodable {
+            struct Expected: Decodable {
+                let balances: [String: String]
+                let effective, history: Int
+            }
+            let user, epoch, book, key: String
+            let operations: [Data]
+            let archive: Data
+            let accounts: [String: AccountKind]
+            let expected: Expected
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "replay-v2", withExtension: "json"))
+        let v = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        func read(_ archive: Data) throws -> PostingArchive {
+            try PostingArchive.open(archive, material: v.key, owner: v.user, epoch: v.epoch, book: v.book, catalog: true)
+        }
+        func write(_ accounts: [String: AccountKind]) throws -> Data {
+            try PostingArchive(owner: v.user, epoch: v.epoch, book: v.book, history: v.operations,
+                               accounts: accounts).seal(material: v.key)
+        }
+        let fresh = try write(v.accounts)
+        let plain = try BackupContainer.open(v.archive, material: v.key)
+        XCTAssertEqual(try BackupContainer.open(fresh, material: v.key), plain)
+        XCTAssertNotEqual(fresh, v.archive)
+        for bytes in [v.archive, fresh] {
+            let view = try read(bytes)
+            XCTAssertEqual(view.history, v.operations)
+            XCTAssertEqual(view.history.count, v.expected.history)
+            XCTAssertEqual(view.sources.count, v.expected.effective)
+            XCTAssertEqual(view.accounts, v.accounts)
+            XCTAssertEqual(view.balances.mapValues { String($0) }, v.expected.balances)
+            XCTAssertThrowsError(try PostingArchive.open(bytes, material: v.key, owner: v.user, epoch: v.epoch, book: v.book))
+        }
+        XCTAssertThrowsError(try write([:]))
+        XCTAssertThrowsError(try write(v.accounts.filter { $0.key != "cash" }))
+        let text = String(decoding: plain, as: UTF8.self)
+        for row in ["bank=income", "bank=asset\nbank=asset", "zzz=asset", "bank=asset\r",
+                    "cash=asset\nbank=asset", "00000000-0000-3000-8000-000000000101=asset"] {
+            let changed = Data(text.replacingOccurrences(of: "bank=asset", with: row).utf8)
+            XCTAssertNotEqual(changed, plain)
+            XCTAssertThrowsError(try read(BackupContainer.seal(changed, material: v.key)))
+        }
+    }
+
     private struct Vector: Decodable {
         struct Expected: Decodable {
             let food, bank: String
