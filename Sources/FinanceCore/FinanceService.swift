@@ -65,7 +65,7 @@ actor FinanceService {
     private let now: @Sendable () -> ContinuousClock.Instant
 
     #if FINANCE_ISOLATED_TESTS
-    init(isolated: Journal, file: URL, session: FinanceSession,
+    init(isolated: Journal, file: URL, session: FinanceSession, testKey: SymmetricKey = SymmetricKey(size: .bits256),
           now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.session = session
         self.now = now
@@ -73,7 +73,7 @@ actor FinanceService {
         binding = session.storageBinding
         lockFD = -1
         state = isolated
-        key = SymmetricKey(size: .bits256)
+        key = testKey
     }
     #endif
 
@@ -178,6 +178,48 @@ actor FinanceService {
         try session.authorized {}
         guard let state else { throw FinanceError.locked }
         return state
+    }
+
+    // Serialized by this actor and the account/epoch file lock, independently
+    // from any book journal. Never expose transport records to ordinary sync.
+    private func inboxTransaction<T>(write: Bool, _ action: (inout FinanceInbox) throws -> T) throws -> T {
+        try session.authorized(writing: write) {}
+        let scope = session.scope
+        guard let key, let owner = Int64(scope.owner), owner > 0, String(owner) == scope.owner
+        else { throw FinanceError.denied }
+        let url = file.appendingPathExtension("inbox")
+        let aad = try JSONEncoder().encode(["finance_inbox_v1", scope.owner, scope.epoch])
+        let inboxKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: binding, info: aad, outputByteCount: 32)
+        var inbox: FinanceInbox
+        do {
+            let sealed = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
+            let bytes = try AES.GCM.open(sealed, using: inboxKey, authenticating: aad)
+            inbox = try JSONDecoder().decode(FinanceInbox.self, from: bytes)
+            guard inbox.owner == scope.owner, inbox.epoch == scope.epoch,
+                  inbox.received == inbox.items.count, inbox.received <= inbox.highWater,
+                  inbox.applied >= 0, inbox.applied <= inbox.received else { throw FinanceError.corrupt }
+        } catch CocoaError.fileReadNoSuchFile {
+            inbox = FinanceInbox(owner: scope.owner, epoch: scope.epoch)
+        }
+        let result = try action(&inbox)
+        if write {
+            let bytes = try JSONEncoder().encode(inbox)
+            guard let sealed = try AES.GCM.seal(bytes, using: inboxKey, authenticating: aad).combined
+            else { throw FinanceError.corrupt }
+            try session.authorized(writing: true) { try sealed.write(to: url, options: .atomic) }
+        } else {
+            try session.authorized {}
+        }
+        return result
+    }
+
+    func receivePage(scope: FinanceSession.Scope, after: String, data: Data) throws {
+        guard scope == session.scope else { throw FinanceError.denied }
+        try inboxTransaction(write: true) { try $0.accept(after: after, data: data) }
+    }
+
+    func inboxSnapshot() throws -> FinanceInbox {
+        try inboxTransaction(write: false) { $0 }
     }
 
     func report() throws -> Statement { try snapshot().summary() }

@@ -54,12 +54,14 @@ struct FinanceInbox: Codable, Sendable {
     struct Item: Sendable, Codable, Equatable {
         let cursor: String
         let record: FinanceRecord
+        var deviceId: String? = nil
     }
     enum State: String, Codable, Sendable {
         case received, missingKey, missingDependencies, quarantined, requiresUpgrade, stagedBlock, applied, conflict
         var complete: Bool { self == .applied || self == .conflict || self == .stagedBlock }
     }
     let owner, epoch: String
+    private(set) var highWater: Int64 = 0
     private(set) var received: Int64 = 0
     private(set) var applied: Int64 = 0
     private(set) var items = [Int64: Item]()
@@ -90,6 +92,7 @@ struct FinanceInbox: Codable, Sendable {
             candidate.states[cursor] = .received
             candidate.received = cursor
         }
+        candidate.highWater = max(candidate.received, highWater)
         self = candidate
     }
 
@@ -97,5 +100,56 @@ struct FinanceInbox: Codable, Sendable {
         guard let old = states[cursor], !old.complete || old == next else { throw FinanceError.stale }
         states[cursor] = next
         while applied < received && states[applied + 1]?.complete == true { applied += 1 }
+    }
+}
+
+extension FinanceInbox {
+    struct Delivery: Codable {
+        let cursor, deviceId, recordId: String
+        let envelope: FinanceRecord.Envelope
+    }
+
+    struct Page: Codable {
+        let records: [Delivery]
+        let nextCursor, highWater: String
+        let hasMore: Bool
+    }
+
+    private static func cursor(_ s: String) throws -> Int64 {
+        guard let n = Int64(s), n >= 0, String(n) == s else { throw FinanceError.invalid }
+        return n
+    }
+
+    private static func validID(_ s: String) -> Bool {
+        guard let id = UUID(uuidString: s), id.uuidString.lowercased() == s else { return false }
+        return id.uuid.6 >> 4 == 4 && id.uuid.8 >> 6 == 2
+    }
+
+    mutating func accept(after: String, data: Data) throws {
+        guard data.count <= 4 << 20 else { throw FinanceError.overflow }
+        let page = try JSONDecoder().decode(Page.self, from: data)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        // Reject unrecognized transport fields rather than dropping them on retry.
+        let wire = try JSONSerialization.jsonObject(with: data) as? NSDictionary
+        let known = try JSONSerialization.jsonObject(with: encoder.encode(page)) as? NSDictionary
+        guard wire == known else { throw FinanceError.unsupported }
+        var at = try Self.cursor(after)
+        let next = try Self.cursor(page.nextCursor), high = try Self.cursor(page.highWater)
+        guard at <= received, at <= next, next <= high, page.hasMore == (next < high),
+              page.records.count <= 100, !page.records.isEmpty || at == high,
+              next <= received || received == highWater || high == highWater else { throw FinanceError.stale }
+        let rows = try page.records.map { row -> Item in
+            let n = try Self.cursor(row.cursor)
+            guard n > 0, n - 1 == at, Self.validID(row.deviceId), Self.validID(row.recordId),
+                  try encoder.encode(row.envelope).count <= 1 << 20 else { throw FinanceError.invalid }
+            at = n
+            let record = FinanceRecord(recordId: row.recordId, envelope: row.envelope)
+            return Item(cursor: row.cursor, record: record, deviceId: row.deviceId)
+        }
+        guard at == next else { throw FinanceError.stale }
+        let previous = received
+        try receive(rows, owner: owner, epoch: epoch)
+        if next > previous { highWater = high }
     }
 }
