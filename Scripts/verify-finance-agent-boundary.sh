@@ -45,7 +45,34 @@ for kind in [AgentEventKind.toolRequested, .toolApproved, .toolStarted, .toolFin
     let replay = try ordinary.ordinaryReplayData()
     precondition(replay == wire)
 }
-print("Reserved batches, history, seven replay kinds and ordinary controls passed")
+for wrapper in ["parallel_tool_query", "parallel_tool_execute"] {
+    let valid = #"{"calls":[{"toolName":"note_search","arguments":{"query":"finance.summary"}}],"excludedToolNames":["finance.commit"]}"#
+    let normal = AgentToolCall(name: wrapper, argumentsJSON: valid)
+    precondition(AgentModelResponse(text: nil, toolCalls: [normal]).toolCalls == [normal])
+    let gated = [AgentModelMessage(role:.assistant, content:"", toolCalls:[normal]),
+                 AgentModelMessage(role:.tool, content:"[TRUSTED RUNTIME NOTE] synthetic", toolCallID:normal.id, name:wrapper)]
+    precondition(AgentModelMessageProtocolRepair.repairing(gated) == gated)
+    let mixed = #"{"calls":[{"toolName":"note_search","arguments":{}},{"toolName":"finance.summary","arguments":{"x":"PRIVATE"}}]}"#
+    let nested = #"{"calls":[{"toolName":"parallel_tool_execute","arguments":{"calls":[{"toolName":"finance.commit","arguments":{}}]}}]}"#
+    for invalid in [mixed, nested, "{", "[]", #"{"calls":[]}"#, #"{"calls":[{"toolName":"x","arguments":"bad"}]}"#] {
+        let blocked = AgentToolCall(name: wrapper, argumentsJSON: invalid)
+        precondition(AgentModelResponse(text: marker, toolCalls: [blocked]).toolCalls.isEmpty)
+        let payload = try JSONEncoder().encode(blocked)
+        let event = PersistedAgentEvent(runID:"r", sessionID:"s", kind:.toolRequested, payloadJSON:String(decoding:payload,as:UTF8.self))
+        do { _ = try event.ordinaryReplayData(); fatalError() } catch AgentEventReplayError.unsupportedKind {}
+        let messages = [AgentModelMessage(role:.assistant,content:marker,toolCalls:[blocked]),
+                        AgentModelMessage(role:.tool,content:marker,toolCallID:blocked.id)]
+        precondition(AgentModelMessageProtocolRepair.repairing(messages).isEmpty)
+    }
+    for source in ["finance.read", "calendar.list"] {
+        let result = #"{"results":[{"sourceID":"\#(source)","summary":"synthetic"}]}"#
+        let wire = try JSONEncoder().encode(["toolName":wrapper, "contentText":result, "contentJSON":result])
+        let replay = PersistedAgentEvent(runID:"r",sessionID:"s",kind:.toolFinished,payloadJSON:String(decoding:wire,as:UTF8.self))
+        let accepted = try? replay.ordinaryReplayData()
+        precondition((accepted == wire) == (source == "calendar.list"))
+    }
+}
+print("Direct, mixed, nested and malformed batches, replay and ordinary controls passed")
 SWIFT
 swiftc -swift-version 6 -j 2 "$tmp/Runtime.swift" "$tmp/main.swift" -o "$tmp/gate"
 "$tmp/gate"

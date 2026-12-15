@@ -103,10 +103,15 @@ extension PersistedAgentEvent {
         let data = Data(payloadJSON.utf8)
         switch kind {
         case .toolRequested, .toolApproved, .toolStarted, .toolFinished, .toolFailed, .toolProgress, .permissionRequested:
-            struct Header: Decodable { let name, toolName: String? }
+            struct Header: Decodable { let name, toolName, argumentsJSON, contentJSON, contentText: String? }
             let header = try JSONDecoder().decode(Header.self, from: data)
-            guard !AgentToolCall.isFinanceName(header.name), !AgentToolCall.isFinanceName(header.toolName)
-            else { throw AgentEventReplayError.unsupportedKind(kind) }
+            guard !AgentToolCall.blocksInvocation(header.name, json: header.argumentsJSON),
+                  !AgentToolCall.isFinanceName(header.toolName) else { throw AgentEventReplayError.unsupportedKind(kind) }
+            if kind == .toolFinished, AgentToolCall.isBatch(header.toolName) {
+                guard !AgentToolCall.blocksBatchResult(header.toolName, json: header.contentJSON ?? header.contentText),
+                      header.contentText == nil || !AgentToolCall.blocksBatchResult(header.toolName, json: header.contentText)
+                else { throw AgentEventReplayError.unsupportedKind(kind) }
+            }
         default: break
         }
         return data

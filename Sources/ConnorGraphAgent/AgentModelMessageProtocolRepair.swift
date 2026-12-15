@@ -20,17 +20,26 @@ public enum AgentModelMessageProtocolRepair {
 
     public static func repairing(_ messages: [AgentModelMessage]) -> [AgentModelMessage] {
         // Remove contaminated batches and correlated results before repair.
+        // Runtime notes and content limits may replace valid tool JSON with
+        // text. Preserve that text only for an inspected, ordinary invocation.
+        let ordinaryBatches = Set(messages.flatMap { $0.toolCalls ?? [] }
+            .filter { AgentToolCall.isBatch($0.name) && !$0.isReservedFinanceCall }.map(\.id))
+        func restrictedResult(_ message: AgentModelMessage) -> Bool {
+            message.role == .tool && (AgentToolCall.isFinanceName(message.name) ||
+                AgentToolCall.blocksBatchResult(message.name, json: message.content,
+                                               allowGatedText: ordinaryBatches.contains(message.toolCallID ?? "")))
+        }
         var blocked = Set<String>()
         for message in messages {
             if let calls = message.toolCalls, calls.contains(where: { $0.isReservedFinanceCall }) {
                 blocked.formUnion(calls.map(\.id))
             }
-            if message.role == .tool, AgentToolCall.isFinanceName(message.name), let id = message.toolCallID {
+            if restrictedResult(message), let id = message.toolCallID {
                 blocked.insert(id)
             }
         }
         var result = messages.filter { message in
-            if message.role == .tool && AgentToolCall.isFinanceName(message.name) { return false }
+            if restrictedResult(message) { return false }
             if let id = message.toolCallID, blocked.contains(id) { return false }
             return message.toolCalls?.contains(where: { blocked.contains($0.id) }) != true
         }

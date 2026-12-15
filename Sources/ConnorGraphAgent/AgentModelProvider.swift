@@ -431,5 +431,43 @@ extension AgentToolCall {
     static func isFinanceName(_ name: String?) -> Bool {
         name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("finance.") == true
     }
-    var isReservedFinanceCall: Bool { Self.isFinanceName(name) }
+    static func isBatch(_ name: String?) -> Bool {
+        let normalized = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "parallel_tool_query" || normalized == "parallel_tool_execute"
+    }
+
+    // Match AgentExternalBatchArguments.decode: only toolName is a routing
+    // destination. Do not scan ordinary search text for finance keywords.
+    private static func safeBatch(_ object: [String: Any], depth: Int) -> Bool {
+        guard depth < 16, let calls = object["calls"] as? [[String: Any]], !calls.isEmpty,
+              object["excludedToolNames"] == nil || object["excludedToolNames"] is [String] else { return false }
+        for call in calls {
+            guard let destination = call["toolName"] as? String,
+                  !destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let arguments = call["arguments"] as? [String: Any],
+                  !isFinanceName(destination) else { return false }
+            if isBatch(destination), !safeBatch(arguments, depth: depth + 1) { return false }
+        }
+        return true
+    }
+
+    static func blocksInvocation(_ name: String?, json: String?) -> Bool {
+        if isFinanceName(name) { return true }
+        guard isBatch(name) else { return false }
+        guard let json, let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        else { return true }
+        return !safeBatch(object, depth: 0)
+    }
+
+    static func blocksBatchResult(_ name: String?, json: String?, allowGatedText: Bool = false) -> Bool {
+        guard isBatch(name) else { return false }
+        guard let json, let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let results = object["results"] as? [[String: Any]] else { return !allowGatedText }
+        return results.contains { row in
+            guard let source = row["sourceID"] as? String else { return true }
+            return isFinanceName(source) || isBatch(source)
+        }
+    }
+
+    var isReservedFinanceCall: Bool { Self.blocksInvocation(name, json: argumentsJSON) }
 }
