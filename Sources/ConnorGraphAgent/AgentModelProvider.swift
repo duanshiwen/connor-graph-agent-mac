@@ -371,7 +371,9 @@ public enum AgentModelFinishReason: String, Codable, Sendable, Equatable {
 
 public struct AgentModelResponse: Sendable, Equatable {
     public var text: String?
-    public var toolCalls: [AgentToolCall]
+    public var toolCalls: [AgentToolCall] {
+        didSet { rejectReservedBatch() }
+    }
     public var usage: AgentModelUsage?
     public var finishReason: AgentModelFinishReason
     public var rawResponseJSON: String?
@@ -386,6 +388,19 @@ public struct AgentModelResponse: Sendable, Equatable {
         self.rawResponseJSON = rawResponseJSON
         self.providerMetadata = providerMetadata
         self.warnings = warnings
+        rejectReservedBatch()
+    }
+
+    // Opaque provider metadata can repeat the private arguments. Discard
+    // the entire contaminated batch before ordinary tool events are built.
+    private mutating func rejectReservedBatch() {
+        guard toolCalls.contains(where: { $0.isReservedFinanceCall }) else { return }
+        toolCalls = []
+        text = "请在财务工作区处理此请求。"
+        rawResponseJSON = nil
+        providerMetadata = nil
+        warnings = []
+        finishReason = .stop
     }
 
     public init(text: String?, toolCalls: [AgentToolCall], usage: AgentModelUsage?, finishReason: AgentModelFinishReason, rawResponseJSON: String?) {
@@ -410,4 +425,11 @@ public protocol AgentModelProvider: Sendable {
 
 public protocol StreamingAgentModelProvider: AgentModelProvider {
     func streamComplete(_ request: AgentModelRequest) -> AsyncThrowingStream<AgentModelStreamEvent, Error>
+}
+
+extension AgentToolCall {
+    static func isFinanceName(_ name: String?) -> Bool {
+        name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("finance.") == true
+    }
+    var isReservedFinanceCall: Bool { Self.isFinanceName(name) }
 }

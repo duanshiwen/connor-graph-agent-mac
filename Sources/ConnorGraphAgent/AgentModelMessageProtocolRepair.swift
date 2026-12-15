@@ -19,7 +19,21 @@ public enum AgentModelMessageProtocolRepair {
     public static let interruptedToolResultPrefix = "[TRUSTED RUNTIME REPAIR] Tool result unavailable"
 
     public static func repairing(_ messages: [AgentModelMessage]) -> [AgentModelMessage] {
-        var result = messages
+        // Remove contaminated batches and correlated results before repair.
+        var blocked = Set<String>()
+        for message in messages {
+            if let calls = message.toolCalls, calls.contains(where: { $0.isReservedFinanceCall }) {
+                blocked.formUnion(calls.map(\.id))
+            }
+            if message.role == .tool, AgentToolCall.isFinanceName(message.name), let id = message.toolCallID {
+                blocked.insert(id)
+            }
+        }
+        var result = messages.filter { message in
+            if message.role == .tool && AgentToolCall.isFinanceName(message.name) { return false }
+            if let id = message.toolCallID, blocked.contains(id) { return false }
+            return message.toolCalls?.contains(where: { blocked.contains($0.id) }) != true
+        }
         var index = 0
         while index < result.count {
             guard result[index].role == .assistant,

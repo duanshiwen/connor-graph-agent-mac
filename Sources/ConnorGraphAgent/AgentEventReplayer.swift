@@ -20,7 +20,7 @@ public struct AgentEventReplayer: Sendable {
     }
 
     public func replay(_ event: PersistedAgentEvent) throws -> AgentEvent {
-        let data = Data(event.payloadJSON.utf8)
+        let data = try event.ordinaryReplayData()
         switch event.kind {
         case .runStarted:
             return .runStarted(try decoder.decode(AgentRunStartedEvent.self, from: data))
@@ -95,5 +95,20 @@ public struct AgentEventReplayer: Sendable {
 
     public func replay(_ events: [PersistedAgentEvent]) throws -> [AgentEvent] {
         try events.filter { $0.kind != .sessionStatusChanged }.map(replay)
+    }
+}
+
+extension PersistedAgentEvent {
+    func ordinaryReplayData() throws -> Data {
+        let data = Data(payloadJSON.utf8)
+        switch kind {
+        case .toolRequested, .toolApproved, .toolStarted, .toolFinished, .toolFailed, .toolProgress, .permissionRequested:
+            struct Header: Decodable { let name, toolName: String? }
+            let header = try JSONDecoder().decode(Header.self, from: data)
+            guard !AgentToolCall.isFinanceName(header.name), !AgentToolCall.isFinanceName(header.toolName)
+            else { throw AgentEventReplayError.unsupportedKind(kind) }
+        default: break
+        }
+        return data
     }
 }
