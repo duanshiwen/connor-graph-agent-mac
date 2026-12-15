@@ -3,7 +3,52 @@ import CryptoKit
 import XCTest
 @testable import FinanceCore
 
-final class BlobTests: XCTestCase {
+final class BlobTests: XCTestCase, @unchecked Sendable {
+    func testConfirmedLocalOriginalAndPartialRepair() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? manager.removeItem(at: root) }
+        let journal = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset], liquid: ["bank"])
+        let key = SymmetricKey(size: .bits256)
+        func service(_ owner: String = "42", epoch: String = "1", book: Journal? = nil) throws -> FinanceService {
+            let scope = FinanceSession.Scope(owner: owner, device: "d", session: financeID(), epoch: epoch, generation: 1)
+            let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+            return FinanceService(isolated: book ?? journal, file: root.appendingPathComponent("ledger"),
+                                  session: session, testKey: key)
+        }
+        let original = Data(repeating: 77, count: FinanceBlob.chunkSize + 10)
+        let first = try service()
+        let cancelled = try await first.prepareOriginal(original)
+        await first.cancel()
+        do { try await first.confirmOriginal(cancelled.id); XCTFail() } catch {}
+        XCTAssertFalse(manager.fileExists(atPath: root.path))
+        let draft = try await first.prepareOriginal(original)
+        XCTAssertEqual(draft.partCount, 2)
+        try await first.confirmOriginal(draft.id)
+        await first.lock()
+        do { _ = try await first.readOriginal(draft.id); XCTFail() } catch {}
+        let other = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset], liquid: ["bank"])
+        for wrong in [try service("43"), try service(epoch: "2"), try service(book: other)] {
+            let ids = try await wrong.originalIDs()
+            XCTAssertTrue(ids.isEmpty)
+            do { _ = try await wrong.readOriginal(draft.id); XCTFail() } catch {}
+        }
+        let next = try service()
+        let ids = try await next.originalIDs()
+        XCTAssertEqual(ids, [draft.id])
+        let vault = try XCTUnwrap(manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let file = vault.appendingPathComponent(draft.id).appendingPathComponent("0")
+        let good = try JSONDecoder().decode(FinanceBlob.Part.self, from: Data(contentsOf: file))
+        try Data([1]).write(to: file)
+        let missing = try await next.missingOriginalParts(draft.id)
+        XCTAssertEqual(missing, [0])
+        do { _ = try await next.readOriginal(draft.id); XCTFail() } catch {}
+        try await next.repairOriginal(draft.id, part: good)
+        do { try await next.repairOriginal(draft.id, part: good); XCTFail() } catch {}
+        let restored = try await service().readOriginal(draft.id)
+        XCTAssertEqual(restored, original)
+    }
+
     private typealias Blob = FinanceBlob
     private struct Vector: Decodable {
         let userId, epoch, keyVersion: String

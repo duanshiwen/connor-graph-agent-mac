@@ -70,6 +70,7 @@ actor FinanceService {
      #if FINANCE_ISOLATED_TESTS
      func limitRestoreSpace(_ bytes: Int) { restoreCapacity = bytes }
      #endif
+    private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
     private var pending: Preview?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -181,6 +182,7 @@ actor FinanceService {
     }
 
     func lock() {
+        originalDraft = nil
         restoreDraft = nil
         backupDraft = nil
         pending = nil
@@ -334,10 +336,142 @@ actor FinanceService {
     func report() throws -> Statement { try snapshot().summary() }
 
     func cancel() {
+        originalDraft = nil
         restoreDraft = nil
         backupDraft = nil
         pending = nil
         walletFile = nil
+    }
+
+    struct OriginalPreview: Sendable {
+        let id: String
+        let byteCount: Int
+        let partCount: Int
+    }
+
+    private struct OriginalStore {
+        let root: URL
+        let scope: FinanceBlob.Scope
+        let contentKey: SymmetricKey
+
+        func directory(_ id: String) throws -> URL {
+            guard UUID(uuidString: id)?.uuidString.lowercased() == id else { throw FinanceError.invalid }
+            return root.appendingPathComponent(id, isDirectory: true)
+        }
+
+        func readFile(_ url: URL, limit: Int) throws -> Data {
+            let info = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true,
+                  let size = info.fileSize, size <= limit else { throw FinanceError.corrupt }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            guard let bytes = try handle.read(upToCount: limit + 1), bytes.count == size else {
+                throw FinanceError.corrupt
+            }
+            return bytes
+        }
+
+        func receiver(_ folder: URL, id: String) throws -> FinanceBlob.Receiver {
+            guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                throw FinanceError.corrupt
+            }
+            let header = try readFile(folder.appendingPathComponent("metadata"), limit: 1 << 20)
+            var receiver = try FinanceBlob.Receiver(blobId: id, sealedMetadata: header, scope: scope, contentKey: contentKey)
+            guard receiver.missing.count <= 64 else { throw FinanceError.invalid }
+            for i in receiver.missing {
+                guard let raw = try? readFile(folder.appendingPathComponent(String(i)), limit: 1 << 20),
+                      let part = try? JSONDecoder().decode(FinanceBlob.Part.self, from: raw),
+                      part.index == String(i) else { continue }
+                try? receiver.receive(part)
+            }
+            return receiver
+        }
+
+        func save(_ package: FinanceBlob.Package) throws {
+            let manager = FileManager.default
+            let target = try directory(package.blobId)
+            let stage = root.appendingPathComponent(".stage-" + financeID(), isDirectory: true)
+            try manager.createDirectory(at: stage, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            defer { try? manager.removeItem(at: stage) }
+            try package.sealedMetadata.write(to: stage.appendingPathComponent("metadata"), options: .atomic)
+            for part in package.parts {
+                try JSONEncoder().encode(part).write(to: stage.appendingPathComponent(part.index), options: .atomic)
+            }
+            _ = try receiver(stage, id: package.blobId).read()
+            try manager.moveItem(at: stage, to: target)
+        }
+    }
+
+    private func originals() throws -> OriginalStore {
+        guard let state, let key else { throw FinanceError.locked }
+        let context = try JSONEncoder().encode(["finance_original_local_v1", session.scope.owner,
+                                                session.scope.epoch, state.bookID])
+        let name = SHA256.hash(data: context).map { String(format: "%02x", $0) }.joined()
+        let scope = try FinanceBlob.Scope(owner: session.scope.owner, epoch: session.scope.epoch, version: "1")
+        let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: binding, info: context, outputByteCount: 32)
+        let root = file.deletingLastPathComponent().appendingPathComponent("originals-" + name, isDirectory: true)
+        if FileManager.default.fileExists(atPath: root.path),
+           try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true { throw FinanceError.corrupt }
+        return OriginalStore(root: root, scope: scope, contentKey: derived)
+    }
+
+    func prepareOriginal(_ bytes: Data) throws -> OriginalPreview {
+        cancel()
+        try session.authorized(writing: true) {}
+        guard (1...(16 << 20)).contains(bytes.count) else { throw FinanceError.invalid }
+        let store = try originals()
+        let package = try FinanceBlob.seal(bytes, scope: store.scope, contentKey: store.contentKey)
+        let preview = OriginalPreview(id: package.blobId, byteCount: bytes.count, partCount: package.parts.count)
+        try session.authorized(writing: true) {
+            originalDraft = (preview, package, now().advanced(by: .seconds(300)))
+        }
+        return preview
+    }
+
+    func confirmOriginal(_ id: String) throws {
+        try session.authorized(writing: true) {
+            guard let draft = originalDraft, draft.preview.id == id, draft.expires > now() else {
+                throw FinanceError.stale
+            }
+            try originals().save(draft.package)
+            originalDraft = nil
+        }
+    }
+
+    func originalIDs() throws -> [String] {
+        try session.authorized {
+            let store = try originals()
+            guard FileManager.default.fileExists(atPath: store.root.path) else { return [] }
+            return try FileManager.default.contentsOfDirectory(atPath: store.root.path)
+                .filter { UUID(uuidString: $0)?.uuidString.lowercased() == $0 }.sorted()
+        }
+    }
+
+    func missingOriginalParts(_ id: String) throws -> [Int] {
+        try session.authorized {
+            let store = try originals()
+            return try store.receiver(store.directory(id), id: id).missing
+        }
+    }
+
+    func readOriginal(_ id: String) throws -> Data {
+        try session.authorized {
+            let store = try originals()
+            return try store.receiver(store.directory(id), id: id).read()
+        }
+    }
+
+    func repairOriginal(_ id: String, part: FinanceBlob.Part) throws {
+        try session.authorized(writing: true) {
+            let store = try originals()
+            let folder = try store.directory(id)
+            var receiver = try store.receiver(folder, id: id)
+            guard let i = Int(part.index), receiver.missing.contains(i) else { throw FinanceError.denied }
+            try receiver.receive(part)
+            if receiver.missing.isEmpty { _ = try receiver.read() }
+            try JSONEncoder().encode(part).write(to: folder.appendingPathComponent(part.index), options: .atomic)
+        }
     }
 
     func canImportWallet() -> Bool {
