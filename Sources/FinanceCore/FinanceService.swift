@@ -1065,6 +1065,19 @@ actor FinanceService {
 
 #if FINANCE_ISOLATED_TESTS
 extension FinanceService {
+    struct MigrationAccess: Sendable {
+        fileprivate init() {}
+    }
+    func exportTestMigration(syncEnabled: Bool) throws -> TestMigration.Export {
+        try session.authorized(writing: true) {}
+        guard lockFD == -1, !syncEnabled, sourceKey == nil, let key, key.bitCount == 256,
+              !FileManager.default.fileExists(atPath: file.appendingPathExtension("inbox").path),
+              !FileManager.default.fileExists(atPath: try originals().root.path)
+        else { throw FinanceError.denied }
+        let output = try TestMigration.export(snapshot(), scope: session.scope, key: key, access: MigrationAccess())
+        return try session.authorized(writing: true) { output }
+    }
+
     // Only the synthetic test initializer accepts this adapter. There is no network fallback.
     struct ExplanationAdapter: Sendable {
         let isolated: Bool
