@@ -35,6 +35,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var observation: WatchRevision? = nil
     var withdrawal: ImportWithdrawal? = nil
     var preferences: PreferenceRevision? = nil
+    var account: AccountRevision? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -47,6 +48,8 @@ struct Journal: Codable, Sendable {
     }
 
     private(set) var initialAccounts: [String: AccountKind]?
+    private(set) var accountRequests: [String: String]?
+    private(set) var protectedOpenings: Set<String>?
     let schemaVersion: String
     let bookID: String
     var ledger: Ledger
@@ -82,13 +85,40 @@ struct Journal: Codable, Sendable {
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil ||
-                 mutation.observation != nil || mutation.preferences != nil)
+                 mutation.observation != nil || mutation.preferences != nil || mutation.account != nil)
         else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let revision = mutation.account {
+            guard !sync, try accountMutation(revision, request: mutation.requestID) == mutation else { throw FinanceError.denied }
+            var next = self
+            let profile = revision.profile
+            if revision.parent == nil {
+                var accounts = ledger.accounts
+                accounts[profile.id] = profile.kind
+                next.ledger = Ledger(currency: ledger.currency, timezone: ledger.timezone, accounts: accounts,
+                                     transactions: ledger.transactions + mutation.changes.compactMap(\.replacement))
+                next.openingDates[profile.id] = profile.day
+                if profile.liquid { next.liquid.insert(profile.id) }
+                if profile.balance == nil { next.unknown.insert(profile.id) }
+                if let opening = mutation.changes.first {
+                    next.heads[opening.txID] = operationID
+                    if next.protectedOpenings == nil { next.protectedOpenings = [] }
+                    next.protectedOpenings?.insert(opening.txID)
+                }
+            }
+            if revision.archived { next.archived.insert(profile.id) } else { next.archived.remove(profile.id) }
+            if next.accountRequests == nil { next.accountRequests = [:] }
+            next.accountRequests?[profile.id] = mutation.requestID
+            next.history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                         reversals: [], sequence: history.count + 1)
+            validatedStatement(try next.summary())
+            self = next
+            return operationID
+        }
         if let revision = mutation.preferences {
             guard !sync, mutation == Mutation(requestID: mutation.requestID, bookID: bookID, currency: ledger.currency,
                                              changes: [], preferences: revision) else { throw FinanceError.denied }
@@ -210,6 +240,9 @@ struct Journal: Codable, Sendable {
            }) { throw FinanceError.denied }
         let current = Dictionary(uniqueKeysWithValues: ledger.transactions.map { ($0.id, $0) })
         for change in mutation.changes {
+            guard protectedOpenings?.contains(change.txID) != true,
+                  accountRequests == nil || change.replacement?.entries.contains(where: { $0.account == "opening" }) != true
+            else { throw FinanceError.denied }
             guard changed.insert(change.txID).inserted, heads[change.txID] == change.parent else {
                 throw FinanceError.stale
             }
@@ -304,6 +337,16 @@ extension Journal {
         result.ledger = Ledger(currency: ledger.currency, timezone: ledger.timezone,
                                accounts: initialAccounts ?? ledger.accounts, transactions: [])
         result.heads = [:]
+        // The account chart at replay start must exclude later created accounts.
+        for id in (accountRequests ?? [:]).keys {
+            guard initialAccounts?[id] == nil else { throw FinanceError.corrupt }
+            result.liquid.remove(id)
+            result.unknown.remove(id)
+            result.archived.remove(id)
+            result.openingDates[id] = nil
+        }
+        result.accountRequests = nil
+        result.protectedOpenings = nil
         result.history = [:]
         result.pendingSeal = []
         result.scheduleRequests = nil
@@ -325,6 +368,9 @@ extension Journal {
             result.history[request] = entry
         }
         guard result.ledger == ledger, result.heads == heads, result.pendingSeal == pendingSeal,
+              result.accountRequests == accountRequests, result.protectedOpenings == protectedOpenings,
+              result.liquid == liquid, result.unknown == unknown, result.archived == archived,
+              result.openingDates == openingDates,
               result.scheduleRequests == scheduleRequests, result.budgetRequests == budgetRequests,
               result.scenarioHeads == scenarioHeads,
               result.watchRequests == watchRequests,

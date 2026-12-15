@@ -92,6 +92,22 @@ final class FinanceViewModel {
         }
     }
 
+    func prepareAccount(_ revision: AccountRevision, book: String) async {
+        guard !busy, !locked, !hidden else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            let draft = try await service.prepareAccount(revision, book: book)
+            guard !locked, !hidden else { await service.cancel(); return }
+            preview = draft
+        } catch FinanceError.stale {
+            if !locked { message = "账本已变更，请重新打开后核对。" }
+        } catch {
+            if !locked { message = "请检查账户名称、尾号、日期、期初权益科目及余额范围。" }
+        }
+    }
+
     func preparePreferences(_ value: BookPreferences, parent: String?, book: String) async {
         guard !busy, !locked, !hidden else { return }
         busy = true
@@ -365,6 +381,9 @@ struct FinanceWorkspace: View {
 
     private func accounts(_ j: Journal, _ s: Statement) -> some View {
         List {
+            if !model.hidden {
+                NavigationLink("新建账户") { AccountProfileView(model: model, journal: j) }.frame(minHeight: 48)
+            }
             ForEach([AccountKind.asset, .liability], id: \.self) { kind in
                 Section(kind == .asset ? "资产" : "负债 · 欠款") {
                     ForEach(j.ledger.accounts.filter { $0.value == kind }.keys.sorted(), id: \.self) { id in
@@ -375,11 +394,16 @@ struct FinanceWorkspace: View {
                         } label: {
                             let value = j.unknown.contains(id) ? nil : s.balances[id].map { kind == .asset ? $0 : -$0 }
                             VStack(alignment: .leading) {
-                                LabeledContent(id, value: model.money(value))
+                                LabeledContent(j.accountLabel(id) + (j.archived.contains(id) ? " · 已归档" : ""), value: model.money(value))
                                 if !model.hidden, let last = j.history.values.compactMap({ $0.command.reconciliation })
                                     .filter({ $0.account == id }).max(by: { ($0.through, $0.matches(j) ? 1 : 0) < ($1.through, $1.matches(j) ? 1 : 0) }) {
                                     Text(last.through + (last.matches(j) ? " 已核对" : " 需重新核对")).font(.caption)
                                 }
+                            }.frame(minHeight: 48)
+                        }
+                        if let current = j.accountProfile(id), !model.hidden {
+                            NavigationLink("编辑 " + current.profile.label) {
+                                AccountProfileView(model: model, journal: j, current: current)
                             }.frame(minHeight: 48)
                         }
                     }
@@ -410,7 +434,7 @@ struct FinanceWorkspace: View {
             Picker("账户", selection: $vm.form.account) {
                 Text("请选择").tag("")
                 ForEach(available.filter { model.form.accepts($0.value, primary: true) }.keys.sorted(), id: \.self) {
-                    Text($0).tag($0)
+                    Text(j.accountLabel($0)).tag($0)
                 }
             }
             if model.form.kind == .expense, model.form.correction == nil {
@@ -424,7 +448,7 @@ struct FinanceWorkspace: View {
             Picker("分类或对方账户", selection: $vm.form.counterparty) {
                 Text("请选择").tag("")
                 ForEach(available.filter { model.form.accepts($0.value, primary: false) }.keys.sorted(), id: \.self) {
-                    Text($0).tag($0)
+                    Text(j.accountLabel($0)).tag($0)
                 }
             }
             BookingLines(model: model, available: available)
@@ -449,7 +473,19 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
-            if let preferences = p.command.preferences {
+            if let account = p.command.account {
+                let profile = account.profile
+                Section(account.parent == nil ? "确认新建账户" : "确认修改账户") {
+                    Text(profile.label)
+                    Text(profile.kind == .asset ? "资产" : "负债 · 正数为欠款")
+                    LabeledContent("启用日期", value: profile.day)
+                    LabeledContent("期初余额", value: model.money(profile.balance.flatMap(Int64.init)))
+                    Text(profile.liquid ? "计入流动资金" : "不计入流动资金")
+                    Text(account.archived ? "归档并保留历史" : "启用账户")
+                    LabeledContent("已知净值", value: model.money(p.before.knownAssets) + " → " + model.money(p.after.knownAssets))
+                    if !p.command.changes.isEmpty { Text("同时记入期初权益，不计入当期收支。") }
+                }
+            } else if let preferences = p.command.preferences {
                 Section("核对本账本的全部设置") {
                     Text("确认后保存为新版本，未列出的旧规则将停用。不会更改历史流水。")
                     PreferenceDetails(value: preferences.snapshot)
@@ -552,7 +588,9 @@ struct FinanceWorkspace: View {
                     LabeledContent("净消费", value: model.money(p.before.expense) + " → " + model.money(p.after.expense))
                 }
             }
-            if p.command.preferences != nil {
+            if p.command.account != nil {
+                Button("确认账户设置") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.preferences != nil {
                 Button("确认保存本账本设置") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.withdrawal != nil {
                 Button("确认撤回以上项目", role: .destructive) { Task { await model.confirm() } }.frame(minHeight: 48)

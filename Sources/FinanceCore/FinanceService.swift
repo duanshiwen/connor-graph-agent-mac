@@ -116,6 +116,25 @@ actor FinanceService {
     }
 
     private let file: URL
+    // The production account file lock remains authoritative. Also reject a stale
+    // in-memory chart after another isolated session or external replacement.
+    private enum FileStamp: Equatable {
+        case absent, unavailable
+        case present(dev_t, ino_t, off_t, Int, Int)
+
+        static func read(_ file: URL) -> Self {
+            var info = stat()
+            guard lstat(file.path, &info) == 0 else { return errno == ENOENT ? .absent : .unavailable }
+            guard info.st_mode & S_IFMT == S_IFREG else { return .unavailable }
+            return .present(info.st_dev, info.st_ino, info.st_size, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        }
+    }
+    private var fileStamp: FileStamp
+    private static let publication = NSLock()
+
+    private func checkCurrentFile() throws {
+        guard fileStamp != .unavailable, FileStamp.read(file) == fileStamp else { throw FinanceError.stale }
+    }
     private let binding: Data
     private let lockFD: Int32
     private var key: SymmetricKey?
@@ -156,6 +175,7 @@ actor FinanceService {
         self.sourceKey = sourceKey
         self.now = now
         self.file = file
+        self.fileStamp = .read(file)
         binding = session.storageBinding
         lockFD = -1
         state = isolated
@@ -209,6 +229,7 @@ actor FinanceService {
         try session.authorized {}
         self.binding = binding
         self.file = file
+        self.fileStamp = .read(file)
         self.key = key
         self.state = state
         self.lockFD = fd
@@ -278,6 +299,7 @@ actor FinanceService {
 
     func snapshot() throws -> Journal {
         try session.authorized {}
+        try checkCurrentFile()
         guard let state else { throw FinanceError.locked }
         return state
     }
@@ -1138,6 +1160,7 @@ actor FinanceService {
         guard try fingerprint(preview.command, revision: preview.id) == preview.digest
         else { throw FinanceError.stale }
         if let result = try receipt(for: preview.command) { return result }
+        try checkCurrentFile()
         guard let (draft, projection) = pending, draft == preview, draft.expires > now(),
               current.history.count == projection.revision else { throw FinanceError.stale }
         if let withdrawal = draft.command.withdrawal {
@@ -1150,9 +1173,13 @@ actor FinanceService {
         let result = try projection.finalize(draft.command, at: Date(), key: key,
                                              digest: projectionAAD(draft.digest, revision: current.history.count),
                                              binding: binding)
-        try session.authorized(writing: true) {
-            guard draft.expires > now() else { throw FinanceError.stale }
-            try result.bytes.write(to: file, options: .atomic)
+        try Self.publication.withLock {
+            try session.authorized(writing: true) {
+                try checkCurrentFile()
+                guard draft.expires > now() else { throw FinanceError.stale }
+                try result.bytes.write(to: file, options: .atomic)
+                fileStamp = .read(file)
+            }
         }
         state = result.journal
         revokeBookingDraft()
