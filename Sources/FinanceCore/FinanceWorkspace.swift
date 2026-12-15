@@ -311,7 +311,7 @@ struct FinanceWorkspace: View {
                             case .new: editor(j)
                             case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
-                            case .reports: ReportsView(model: model, journal: j)
+                            case .reports: ReportsView(model: model, journal: j, service: model.service)
                             case .scenarios: CashScenarioView(model: model, journal: j)
                             case .watch: WatchWorkspace(model: model, journal: j)
                             case .budgets: BudgetWorkspace(model: model, journal: j)

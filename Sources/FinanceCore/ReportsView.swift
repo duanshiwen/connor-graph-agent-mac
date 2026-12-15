@@ -3,6 +3,7 @@ import SwiftUI
 struct ReportsView: View {
     let model: FinanceViewModel
     let journal: Journal
+    let service: FinanceService
     @State private var month = ""
 
     var body: some View {
@@ -10,6 +11,7 @@ struct ReportsView: View {
             if model.hidden {
                 Text("显示金额后可查看月报。")
             } else {
+                CSVExportView(service: service, journal: journal)
                 Section("本机月报") {
                     TextField("月份 YYYY-MM", text: $month)
                     Button("生成预览") {

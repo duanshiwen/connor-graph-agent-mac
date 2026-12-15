@@ -15,15 +15,17 @@ final class FinanceSession: @unchecked Sendable {
 
     let scope: Scope
     private let writable: Bool
+    let csvExportEnabled: Bool
     private let mutex = NSLock()
     private var active = true
 
-    init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool) throws {
+    init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool, csvExportEnabled: Bool = false) throws {
         guard foreground, unlocked, let epoch = Int64(scope.epoch), epoch > 0, String(epoch) == scope.epoch,
                [scope.owner, scope.device, scope.session, scope.epoch].allSatisfy({ !$0.isEmpty })
         else { throw FinanceError.denied }
         self.scope = scope
         self.writable = writable
+        self.csvExportEnabled = csvExportEnabled
     }
 
     // One binding selects the file, file lock, Keychain item and AES-GCM AAD.
@@ -132,6 +134,7 @@ actor FinanceService {
     private var originalExport: OriginalExport?
     private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
     private var pending: (preview: Preview, projection: Journal.Projection)?
+    private var pendingCSV: JournalCSV.Ticket?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
 
@@ -248,6 +251,8 @@ actor FinanceService {
     }
 
     func lock() {
+        pendingCSV?.invalidate()
+        pendingCSV = nil
         selectedMail?.revoke()
         selectedMail = nil
         originalExport = nil
@@ -538,7 +543,47 @@ actor FinanceService {
 
     func report() throws -> Statement { try snapshot().summary() }
 
+    func previewCSV(_ options: JournalCSV, book: String, revision: Int) throws -> JournalCSV.Ticket {
+        pendingCSV?.invalidate()
+        pendingCSV = nil
+        let journal = try snapshot()
+        guard journal.bookID == book, journal.history.count == revision else { throw FinanceError.stale }
+        var report = try options.generate(in: journal)
+        defer { report.bytes.resetBytes(in: report.bytes.indices) }
+        return try session.authorized {
+            guard !Task.isCancelled else { throw FinanceError.stale }
+            let ticket = JournalCSV.Ticket(options: options, rows: report.rows, book: book, revision: revision,
+                                           expires: now().advanced(by: .seconds(300)))
+            pendingCSV = ticket
+            return ticket
+        }
+    }
+
+    func cancelCSV(_ ticket: JournalCSV.Ticket) {
+        ticket.invalidate()
+        if ticket === pendingCSV { pendingCSV = nil }
+    }
+
+    func confirmCSVFromNativeView(_ ticket: JournalCSV.Ticket, target: CSVSaveTarget) throws {
+        guard ticket === pendingCSV else { throw FinanceError.stale }
+        pendingCSV = nil
+        defer { ticket.invalidate() }
+        let journal = try snapshot()
+        guard session.csvExportEnabled else { throw FinanceError.denied }
+        guard ticket.expires > now(), ticket.book == journal.bookID, ticket.revision == journal.history.count
+        else { throw FinanceError.stale }
+        var output = try ticket.options.generate(in: journal)
+        defer { output.bytes.resetBytes(in: output.bytes.indices) }
+        try session.authorized {
+            guard !Task.isCancelled, output.rows == ticket.rows, ticket.expires > now() else { throw FinanceError.stale }
+            try ticket.consume()
+            try target.write(output.bytes)
+        }
+    }
+
     func cancel() {
+        pendingCSV?.invalidate()
+        pendingCSV = nil
         #if FINANCE_ISOLATED_TESTS
         revokeInference()
         #endif
@@ -1102,6 +1147,8 @@ actor FinanceService {
             try result.bytes.write(to: file, options: .atomic)
         }
         state = result.journal
+        pendingCSV?.invalidate()
+        pendingCSV = nil
         confirmedStatement = (result.journal.history.count, draft.after)
         #if FINANCE_ISOLATED_TESTS
         revokeInference()

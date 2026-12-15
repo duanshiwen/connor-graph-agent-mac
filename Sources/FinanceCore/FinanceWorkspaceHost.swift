@@ -6,9 +6,12 @@ import SwiftUI
 package struct FinanceWorkspaceGrant: Equatable, Sendable {
     let scope: FinanceSession.Scope
     let writable: Bool
-    package init(owner: UInt, device: String, session: String, epoch: String, generation: UInt64, writable: Bool) {
+    let csvExportEnabled: Bool
+    package init(owner: UInt, device: String, session: String, epoch: String, generation: UInt64, writable: Bool,
+                 csvExportEnabled: Bool = false) {
         scope = .init(owner: String(owner), device: device, session: session, epoch: epoch, generation: generation)
         self.writable = writable
+        self.csvExportEnabled = csvExportEnabled
     }
 
     package func matches(owner: UInt?, device: String) -> Bool {
@@ -60,7 +63,8 @@ package final class FinanceWorkspaceHost {
         revoke()
         guard let owner = Int64(access.scope.owner), owner > 0, !Task.isCancelled
         else { throw FinanceError.denied }
-        let attempt = try FinanceSession(scope: access.scope, foreground: active, unlocked: unlocked, writable: access.writable)
+        let attempt = try FinanceSession(scope: access.scope, foreground: active, unlocked: unlocked, writable: access.writable,
+                                         csvExportEnabled: access.csvExportEnabled)
         grant = access
         session = attempt
         mail = selection
