@@ -61,7 +61,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "ConnorGraphAgentMac",
-            dependencies: ["ConnorGraphAgent", "ConnorGraphStore", "ConnorGraphAppSupport"],
+            dependencies: ["ConnorGraphAgent", "ConnorGraphStore", "ConnorGraphAppSupport", "FinanceCore"],
             exclude: ["Info.plist"],
             resources: [
                 .process("Assets.xcassets"),

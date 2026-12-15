@@ -191,7 +191,10 @@ struct FinanceWorkspace: View {
     @State private var model: FinanceViewModel
     @State private var page: Page? = .summary
 
-    init(service: FinanceService) {
+    let selectedMail: FinanceSelectedMail?
+
+    init(service: FinanceService, selectedMail: FinanceSelectedMail? = nil) {
+        self.selectedMail = selectedMail
         _model = State(initialValue: FinanceViewModel(service: service))
     }
 
@@ -218,7 +221,7 @@ struct FinanceWorkspace: View {
                             case .accounts: accounts(j, report)
                             case .transactions: transactions(j)
                             case .new: editor(j)
-                            case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j)
+                            case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j)
                             case .backup: BackupView(service: model.service, hidden: model.hidden)

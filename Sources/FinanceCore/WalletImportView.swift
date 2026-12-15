@@ -153,6 +153,9 @@ struct OriginalLibrary: View {
     let hidden: Bool
     @Bindable var model: FinanceViewModel
     let journal: Journal
+    let mail: FinanceSelectedMail?
+    @State private var mailDraft: FinanceService.OriginalPreview?
+    @State private var mailAvailable = false
     @State private var selected = ""
     @State private var recognized = ""
     @State private var draft: FinanceService.OriginalPreview?
@@ -172,6 +175,33 @@ struct OriginalLibrary: View {
             if hidden {
                 Text("请先显示金额再管理原件。")
             } else {
+                if let mail, mailAvailable && draft == nil && export == nil {
+                    Section("邮件原件 · 仅本次") {
+                        LabeledContent("邮箱", value: mail.mailbox)
+                        LabeledContent("发件人", value: mail.sender)
+                        LabeledContent("日期", value: mail.date.formatted())
+                        Text("仅读取选中这一封邮件在本机的完整纯文本正文，最多 1 MiB。不含附件，不联网，不更改已读状态，不自动入账。")
+                        if let mailDraft {
+                            Text("正文 " + String(mailDraft.byteCount) + " 字节，尚未保存。")
+                            Button("确认加密保存正文") {
+                                run {
+                                    defer { self.mailDraft = nil; mailAvailable = false }
+                                    try await service.confirmSelectedMail(mail, id: mailDraft.id)
+                                    ids = try await service.originalIDs()
+                                    status = "正文已作为原件保存。"
+                                }
+                            }.frame(minHeight: 48)
+                        } else {
+                            Button("仅授权读取这封邮件") {
+                                run {
+                                    do { mailDraft = try await service.authorizeSelectedMail(mail) }
+                                    catch { mailAvailable = false; throw error }
+                                }
+                            }.frame(minHeight: 48)
+                        }
+                        Button("撤销本次授权", role: .cancel) { discard() }.frame(minHeight: 48)
+                    }
+                }
                 Section("本机加密原件") {
                     Text("支持 PDF、图片、CSV 和 XLSX，每份最多 16 MiB。保存时不解析或入账，不含在当前账本备份中。")
                     if let export {
@@ -198,12 +228,12 @@ struct OriginalLibrary: View {
                             }
                         }.frame(minHeight: 48)
                         Button("取消", role: .cancel) { discard() }.frame(minHeight: 48)
-                    } else {
+                    } else if mailDraft == nil {
                         Button("选择原件") { material = ""; restoring = false; picking = true }.frame(minHeight: 48)
                     }
                     if !status.isEmpty { Text(status) }
                 }
-                if draft == nil && export == nil {
+                if draft == nil && export == nil && mailDraft == nil {
                     Section("单原件备份与恢复") {
                         Text("含标识最多 16 MiB。仅接受当前账号、代次和账本的备份。确认后另存一份，不覆盖已有原件。")
                         SecureField("输入原件恢复码", text: $material)
@@ -256,6 +286,7 @@ struct OriginalLibrary: View {
         .disabled(busy)
         .task(id: hidden) {
             if hidden { discard(); return }
+            if let mail { mailAvailable = await service.acceptsMail(mail) }
             do { ids = try await service.originalIDs() }
             catch { status = "暂时无法读取原件目录。" }
         }
@@ -335,6 +366,12 @@ struct OriginalLibrary: View {
 
     private func discard() {
         token = UUID()
+        if let mail {
+            mail.revoke()
+            Task { await service.revokeSelectedMail(mail) }
+        }
+        mailDraft = nil
+        mailAvailable = false
         recognized = ""
         if let draft { Task { await service.cancelOriginal(draft.id) } }
         if export != nil { Task { await service.cancel() } }

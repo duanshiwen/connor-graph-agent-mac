@@ -45,6 +45,61 @@ final class FinanceSession: @unchecked Sendable {
     }
 }
 
+// A single native selection, not a mailbox capability. The host supplies
+// metadata and a lazy, local-only reader, and retires it on selection change.
+public final class FinanceSelectedMail: @unchecked Sendable {
+    let owner, epoch, sessionID, mailbox, sender: String
+    let date: Date
+    private let mutex = NSLock()
+    private var reader: (@MainActor @Sendable () async throws -> String)?
+    private var active = true
+    private var package: FinanceBlob.Package?
+    private let expires = ContinuousClock.now.advanced(by: .seconds(300))
+
+    public init(owner: String, epoch: String, sessionID: String, mailbox: String, sender: String, date: Date,
+                localPlainText: @escaping @MainActor @Sendable () async throws -> String) {
+        self.owner = owner
+        self.epoch = epoch
+        self.sessionID = sessionID
+        self.mailbox = mailbox
+        self.sender = sender
+        self.date = date
+        reader = localPlainText
+    }
+
+    public func revoke() {
+        mutex.withLock { active = false; reader = nil; package = nil }
+    }
+
+    fileprivate func checked<T>(_ action: () throws -> T) throws -> T {
+        try mutex.withLock {
+            guard active, ContinuousClock.now < expires else { throw FinanceError.denied }
+            return try action()
+        }
+    }
+
+    fileprivate func takeReader() throws -> @MainActor @Sendable () async throws -> String {
+        try checked {
+            guard let reader else { throw FinanceError.denied }
+            self.reader = nil
+            return reader
+        }
+    }
+
+    fileprivate func stage(_ value: FinanceBlob.Package) throws {
+        try checked { package = value }
+    }
+
+    fileprivate func commit(_ id: String, save: (FinanceBlob.Package) throws -> Void) throws {
+        try checked {
+            guard let package, package.blobId == id else { throw FinanceError.stale }
+            try save(package)
+            self.package = nil
+            active = false
+        }
+    }
+}
+
 // Only a native, already authenticated workspace may hold this actor. Never hand it to Base or an Agent.
 actor FinanceService {
     struct Preview: Identifiable, Sendable {
@@ -70,6 +125,7 @@ actor FinanceService {
      #if FINANCE_ISOLATED_TESTS
      func limitRestoreSpace(_ bytes: Int) { restoreCapacity = bytes }
      #endif
+    private var selectedMail: FinanceSelectedMail?
     private var originalExport: OriginalExport?
     private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
     private var pending: Preview?
@@ -183,6 +239,8 @@ actor FinanceService {
     }
 
     func lock() {
+        selectedMail?.revoke()
+        selectedMail = nil
         originalExport = nil
         originalDraft = nil
         restoreDraft = nil
@@ -338,6 +396,8 @@ actor FinanceService {
     func report() throws -> Statement { try snapshot().summary() }
 
     func cancel() {
+        selectedMail?.revoke()
+        selectedMail = nil
         originalExport = nil
         originalDraft = nil
         restoreDraft = nil
@@ -421,6 +481,51 @@ actor FinanceService {
 
     func cancelOriginal(_ id: String) {
         if originalDraft?.preview.id == id { originalDraft = nil }
+    }
+
+    func acceptsMail(_ mail: FinanceSelectedMail) -> Bool {
+        let scope = session.scope
+        return scope.owner == mail.owner && scope.epoch == mail.epoch && scope.session == mail.sessionID &&
+            [mail.sender, mail.mailbox].allSatisfy { !$0.isEmpty && $0.utf8.count <= 320 &&
+                $0.rangeOfCharacter(from: .controlCharacters) == nil } &&
+            (try? session.authorized(writing: true) { try mail.checked { true } }) == true
+    }
+
+    func authorizeSelectedMail(_ mail: FinanceSelectedMail) async throws -> OriginalPreview {
+        guard acceptsMail(mail), selectedMail == nil else { throw FinanceError.denied }
+        cancel()
+        selectedMail = mail
+        do {
+            let read = try mail.takeReader()
+            let current = session
+            let text = try await Task { @MainActor in
+                try current.authorized(writing: true) { try mail.checked {} }
+                return try await read()
+            }.value
+            try Task.checkCancellation()
+            guard selectedMail === mail, acceptsMail(mail), (1...(1 << 20)).contains(text.utf8.count),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw FinanceError.denied }
+            let store = try originals()
+            let package = try FinanceBlob.seal(Data(text.utf8), scope: store.scope, contentKey: store.contentKey)
+            try session.authorized(writing: true) { try mail.stage(package) }
+            return OriginalPreview(id: package.blobId, byteCount: text.utf8.count, partCount: package.parts.count)
+        } catch {
+            revokeSelectedMail(mail)
+            throw error
+        }
+    }
+
+    func revokeSelectedMail(_ mail: FinanceSelectedMail) {
+        mail.revoke()
+        if selectedMail === mail { selectedMail = nil }
+    }
+
+    func confirmSelectedMail(_ mail: FinanceSelectedMail, id: String) throws {
+        guard selectedMail === mail else { throw FinanceError.denied }
+        defer { revokeSelectedMail(mail) }
+        try session.authorized(writing: true) {
+            try mail.commit(id) { try originals().save($0) }
+        }
     }
 
     func preparePickedOriginal(_ url: URL) throws -> OriginalPreview {
