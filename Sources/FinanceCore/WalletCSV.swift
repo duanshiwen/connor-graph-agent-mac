@@ -2,6 +2,11 @@ import Foundation
 import CryptoKit
 
 extension StatementCSV {
+    private static func walletRows(_ bytes: Data) throws -> [[String]] {
+        if bytes.starts(with: [80, 75, 3, 4]) { return try WalletWorkbook.read(bytes) }
+        return try rows(bytes)
+    }
+
     enum Wallet: String, CaseIterable, Sendable {
         case wechat, alipay
         var version: String { rawValue + "-v1" }
@@ -42,7 +47,7 @@ extension StatementCSV {
                               expense: String, journal: Journal, sourceKey: SymmetricKey) throws -> WalletPreview {
         guard sourceKey.bitCount == 256, identifier(sourceAccount), journal.ledger.currency == .CNY,
               journal.ledger.accounts[expense] == .expense else { throw FinanceError.invalid }
-        let table = try rows(bytes)
+        let table = try walletRows(bytes)
         func trim(_ row: [String]) -> [String] {
             row.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         }
@@ -133,8 +138,8 @@ struct WalletReview: Sendable {
 extension StatementCSV {
     // Read only the file explicitly supplied by the system picker. No
     // bookmarks, path history, or access to sibling files.
-    static func readPickedCSV(_ url: URL) throws -> Data {
-        guard url.isFileURL, url.pathExtension.lowercased() == "csv",
+    static func readPickedWallet(_ url: URL) throws -> Data {
+        guard url.isFileURL, ["xlsx","csv"].contains(url.pathExtension.lowercased()),
               url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
         defer { url.stopAccessingSecurityScopedResource() }
         let limit = 16 * 1024 * 1024
@@ -143,14 +148,15 @@ extension StatementCSV {
               let size = values.fileSize, size > 0, size <= limit else { throw FinanceError.invalid }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        guard let bytes = try handle.read(upToCount: limit + 1), bytes.count == size else {
+        guard let bytes = try handle.read(upToCount: limit + 1), bytes.count == size,
+              bytes.starts(with: [80, 75, 3, 4]) == (url.pathExtension.lowercased() == "xlsx") else {
             throw FinanceError.invalid
         }
         return bytes
     }
 
     static func inspectWallet(_ bytes: Data) throws -> WalletSelection {
-        let table = try rows(bytes)
+        let table = try walletRows(bytes)
         var selected: (Int, Wallet)?
         for (i, row) in table.prefix(32).enumerated() {
             let fields = row.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

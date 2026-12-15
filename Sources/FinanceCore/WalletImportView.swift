@@ -16,7 +16,7 @@ struct WalletImportView: View {
             } else if model.hidden {
                 Text("请先显示金额再导入。")
             } else {
-                Section("微信或支付宝 · UTF-8 CSV") {
+                Section("微信或支付宝 · UTF-8 CSV 或单表 XLSX") {
                     Button("选择账单文件") { picking = true }.frame(minHeight: 48)
                     Text("最多 16 MiB。只读取本次选择的文件，确认前不会入账。")
                 }
@@ -48,7 +48,7 @@ struct WalletImportView: View {
             }
         }
         .formStyle(.grouped)
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.commaSeparatedText]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.commaSeparatedText, UTType(filenameExtension: "xlsx")].compactMap { $0 }) { result in
             guard case let .success(url) = result else { return }
             Task { @MainActor in await model.pickWallet(url) }
         }

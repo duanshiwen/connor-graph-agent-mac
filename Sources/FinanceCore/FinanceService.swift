@@ -340,7 +340,7 @@ actor FinanceService {
     func pickWallet(_ url: URL) throws -> WalletSelection {
         cancel()
         guard canImportWallet() else { throw FinanceError.denied }
-        return try selectWallet(StatementCSV.readPickedCSV(url))
+        return try selectWallet(StatementCSV.readPickedWallet(url))
     }
 
     #if FINANCE_ISOLATED_TESTS
