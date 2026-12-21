@@ -65,6 +65,35 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
     var complete: Bool { cancelling ? cursors.count == records.count : cursors.count == partCount + 1 }
     var canCancel: Bool { !uncertain && !cancelling && records.count == partCount && cursors.count <= partCount }
 
+    func validateFeed(_ inbox:FinanceInbox,keys:[String:SymmetricKey]) throws {
+        guard inbox.owner==binding.owner,inbox.epoch==binding.epoch,inbox.received==inbox.highWater,
+              inbox.items.count==inbox.received,Set(records.map(\.recordId)).count==records.count,
+              cursors.count<=records.count else { throw FinanceError.stale }
+        let slots=Dictionary(uniqueKeysWithValues:records.enumerated().map { ($1.recordId,$0) })
+        for (i,cursor) in cursors.enumerated() where cursor<=inbox.received {
+            guard inbox.items[cursor]?.record==records[i] else { throw FinanceError.corrupt }
+        }
+        for (cursor,item) in inbox.items {
+            try Task.checkCancellation()
+            if let slot=slots[item.record.recordId] {
+                guard item.deviceId==binding.device,item.record==records[slot],
+                      slot>=cursors.count || cursors[slot]==cursor,
+                      inbox.states[cursor] != .quarantined,inbox.states[cursor] != .conflict else { throw FinanceError.corrupt }
+                continue
+            }
+            guard let key=keys[item.record.envelope.keyVersion] else { throw FinanceError.denied }
+            var bytes=try item.record.open(owner:binding.owner,epoch:binding.epoch,key:key)
+            defer { bytes.resetBytes(in:bytes.indices) }
+            if bytes.first==91 { continue }
+            _=try PostingDigests.entityCanonical(bytes)
+            guard let row=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+                  let book=row["book_id"] as? String else { throw FinanceError.invalid }
+            guard book==binding.book else { continue }
+            guard row["op_id"] as? String != operation,row["command_id"] as? String != command,
+                  row["batch_id"] as? String != binding.batch else { throw FinanceError.corrupt }
+        }
+    }
+
     private static func cancellationBody(_ binding: Binding, operation: String, command: String) throws -> Data {
         let fields = ["kind":"import.cancel", "schema_version":"1", "rules_version":"1", "currency":"CNY",
                       "book_id":binding.book, "batch_id":binding.batch, "op_id":operation, "command_id":command]

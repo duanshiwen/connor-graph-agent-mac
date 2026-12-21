@@ -29,6 +29,35 @@ struct PostingOutbox: Codable, Equatable, Sendable {
         return bytes
     }
 
+    func checkIdentities(_ inbox: FinanceInbox, scope: FinanceSession.Scope, keys:[String:SymmetricKey],
+                         command: Mutation, operation: String) throws {
+        guard inbox.owner==scope.owner, inbox.epoch==scope.epoch, inbox.highWater==inbox.received,
+              inbox.items.count==inbox.received else { throw FinanceError.stale }
+        let digest=try PostingDigests(json:Self.packet(command,operation:operation))
+        for (cursor,item) in inbox.items {
+            try Task.checkCancellation()
+            if item.record.recordId==record.recordId {
+                guard item.deviceId==scope.device,item.record==record else { throw FinanceError.corrupt }
+            }
+            guard let key=keys[item.record.envelope.keyVersion] else { throw FinanceError.denied }
+            var bytes=try item.record.open(owner:scope.owner,epoch:scope.epoch,key:key)
+            defer { bytes.resetBytes(in:bytes.indices) }
+            if bytes.first==91 { continue } // Detached manifest, no operation ID.
+            _=try PostingDigests.entityCanonical(bytes)
+            guard let row=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+                  let book=row["book_id"] as? String else { throw FinanceError.invalid }
+            guard book==command.bookID else { continue }
+            let sameOperation=(row["op_id"] as? String)==operation
+            let sameCommand=(row["command_id"] as? String)==command.requestID
+            if !sameOperation && !sameCommand { continue }
+            guard inbox.states[cursor] != .conflict,inbox.states[cursor] != .quarantined,
+                  row["kind"] as? String=="posting.create" else { throw FinanceError.corrupt }
+            let remote=try PostingDigests(json:bytes)
+            guard (!sameOperation || remote.operation==digest.operation),
+                  (!sameCommand || remote.command==digest.command) else { throw FinanceError.corrupt }
+        }
+    }
+
     struct Store: Sendable {
         let file: URL
         private let aad: Data

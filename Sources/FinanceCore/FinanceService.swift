@@ -1607,13 +1607,18 @@ actor FinanceService {
         var clear = try slot.record.open(owner: scope.owner, epoch: scope.epoch, key: content)
         defer { clear.resetBytes(in: clear.indices) }
         guard try clear == PostingOutbox.packet(operation.command, operation: id) else { throw FinanceError.corrupt }
+        let feedStamp=inboxStamp
+        if slot.stage != .verified && slot.stage != .conflict {
+            try slot.checkIdentities(inboxSnapshot(),scope:scope,keys:access.keys,command:operation.command,operation:id)
+            guard inboxStamp==feedStamp else { throw FinanceError.stale }
+        }
         func persist(_ value: PostingOutbox) throws {
             try Self.publication.withLock {
                 try session.authorized(writing: true) {
                     try access.whileEnabled {
                         try checkCurrentFile()
                         try Task.checkCancellation()
-                        guard FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
+                        guard FileStamp.read(store.file) == stamp,inboxStamp==feedStamp else { throw FinanceError.stale }
                         try store.write(value)
                         stamp = FileStamp.read(store.file)
                     }
@@ -1640,7 +1645,8 @@ actor FinanceService {
         let receipt = try await uploadSynthetic(slot.record, key: content, currentVersion: access.version,
                                                scope: scope, transport: transport, uncertain: attempted) {
             try access.check(grant, book: local.bookID, transport: transport)
-            guard FileStamp.read(ledger) == current, FileStamp.read(store.file) == expected else { throw FinanceError.stale }
+            guard FileStamp.read(ledger) == current, FileStamp.read(store.file) == expected,
+                  FileStamp.read(ledger.appendingPathExtension("inbox"))==feedStamp else { throw FinanceError.stale }
         }
         switch receipt {
         case .received(let cursor): slot.stage = .receipt; slot.cursor = cursor
@@ -1713,14 +1719,18 @@ actor FinanceService {
               now() < draft.expires else { throw FinanceError.stale }
         let (store, queue) = try sendSource(draft.queue.operation, access: access)
         guard queue == draft.queue else { throw FinanceError.stale }
+        let feedStamp=inboxStamp
+        let snapshot=try inboxSnapshot()
+        try queue.validateFeed(snapshot,keys:access.keys)
         var updated = queue
         try updated.cancelUnsent(access: access)
+        try updated.validateFeed(snapshot,keys:access.keys)
         try Self.publication.withLock {
             try session.authorized(writing: true) {
                 try access.whileEnabled {
                     try Task.checkCancellation()
                     try checkCurrentFile()
-                    guard try store.read() == queue, now() < draft.expires else { throw FinanceError.stale }
+                    guard inboxStamp==feedStamp,try store.read() == queue, now() < draft.expires else { throw FinanceError.stale }
                     try store.write(updated)
                 }
             }
@@ -1740,6 +1750,10 @@ actor FinanceService {
         let scope = session.scope
         try access.check(session, book: local.bookID, transport: transport)
         let (store, saved) = try sendSource(operation, access: access)
+        let feedStamp=inboxStamp
+        let feed=try inboxSnapshot()
+        try saved.validateFeed(feed,keys:access.keys)
+        guard inboxStamp==feedStamp else { throw FinanceError.stale }
         var queue = saved
         var stamp = FileStamp.read(store.file)
         guard case .present = stamp, try store.read() == saved, FileStamp.read(store.file) == stamp
@@ -1750,7 +1764,7 @@ actor FinanceService {
                     try access.whileEnabled {
                         try Task.checkCancellation()
                         try checkCurrentFile()
-                        guard FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
+                        guard inboxStamp==feedStamp,FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
                         try store.write(updated)
                         stamp = FileStamp.read(store.file)
                     }
@@ -1777,10 +1791,14 @@ actor FinanceService {
             let receipt = try await uploadSynthetic(record, key: key, currentVersion: access.version,
                                                    scope: scope, transport: transport, uncertain: probe) {
                 try access.check(grant, book: local.bookID, transport: transport)
-                guard FileStamp.read(ledger) == current, FileStamp.read(store.file) == expected else { throw FinanceError.stale }
+                guard FileStamp.read(ledger) == current, FileStamp.read(store.file) == expected,
+                      FileStamp.read(ledger.appendingPathExtension("inbox"))==feedStamp else { throw FinanceError.stale }
             }
             switch receipt {
             case .received(let cursor):
+                if cursor<=feed.received {
+                    guard feed.items[cursor]?.record==record else { throw FinanceError.corrupt }
+                }
                 try queue.acknowledge(cursor)
                 delivered += 1
             case .needsRotation where !probe && version < access.version:
@@ -1797,7 +1815,7 @@ actor FinanceService {
             try access.whileEnabled {
                 try Task.checkCancellation()
                 try checkCurrentFile()
-                guard FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
+                guard inboxStamp==feedStamp,FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
                 return queue
             }
         }

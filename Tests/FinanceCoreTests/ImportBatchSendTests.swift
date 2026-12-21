@@ -268,6 +268,128 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(original.ledger.transactions.count, 2)
     }
 
+    private func chainBallot(_ rows:[FinanceInbox.Delivery],names:[String],votes:[EntityStream.Edit],
+                             key:SymmetricKey) async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_CHAIN"] else { return }
+        let author=try XCTUnwrap(env["CONNOR_CHAIN_AUTHOR"])
+        let local=try service(at:root.appendingPathComponent(financeID()))
+        let rotated=SymmetricKey(data:Data(repeating:31,count:32))
+        let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                    enabled:true,version:2,keys:["1":key,"2":rotated])
+        var stream=rows
+        func append(_ name:String,writer:String,using secret:SymmetricKey) throws -> [EntityStream.Edit] {
+            let index=try XCTUnwrap(names.firstIndex(of:writer))
+            let url=URL(fileURLWithPath:path).appendingPathComponent(name+".json")
+            let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:url))
+            return try batch.map { record in
+                stream.append(.init(cursor:String(stream.count+1),deviceId:rows[index*26].deviceId,
+                                    recordId:record.recordId,envelope:record.envelope))
+                return try EntityStream.parse(record.open(owner:"42",epoch:"1",key:secret),book:seed.bookID)
+            }
+        }
+        func receive(_ start:Int,_ stop:Int) async throws {
+            let page=FinanceInbox.Page(records:Array(stream[start..<stop]),nextCursor:String(stop),highWater:String(max(stop,176)),hasMore:stop<176)
+            try await local.receivePage(scope:local.session.scope,after:String(start),data:JSONEncoder().encode(page))
+        }
+        let links=try append("links",writer:"windows",using:key)
+        XCTAssertEqual(links.count,2)
+        try await receive(0,100)
+        try await receive(100,176)
+        let before=try await local.inspectEntities(access)
+        let ab=votes[try XCTUnwrap(names.firstIndex(of:author))]
+        let b=try XCTUnwrap(ab.affected_ids.first { links[0].affected_ids.contains($0) })
+        let a=try XCTUnwrap(ab.affected_ids.first { $0 != b })
+        let c=try XCTUnwrap(links[0].affected_ids.first { $0 != b })
+        let d=try XCTUnwrap(links[1].affected_ids.first { $0 != c })
+        XCTAssertEqual([a,b,c,d].compactMap { before.heads[$0]?.count },[6,7,2,1])
+        let choices=[a:ab.op_id,b:links[0].op_id,c:links[0].op_id,d:links[1].op_id]
+        let preview=try await local.prepareCombined(choices,displayed:before,access:access)
+        if let destination=env["CONNOR_CHAIN_OUTPUT"] {
+            let record=try await local.confirmEntity(preview.ticket,access:access)
+            let edit=try EntityStream.parse(record.open(owner:"42",epoch:"1",key:rotated),book:seed.bookID)
+            XCTAssertEqual(edit.parents.count,8)
+            let result=try await local.inspectEntities(access)
+            XCTAssertEqual(try EntityLedger(result).totals.knownAssets,author=="mac" ? 66:65)
+            try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+            print("Chain ballot saved")
+            return
+        }
+        var decisions=[String:EntityStream.Edit]()
+        for name in names.reversed() {
+            let packet=try append(name,writer:name,using:rotated)
+            XCTAssertEqual(packet.count,1)
+            decisions[name]=packet.first
+        }
+        try await receive(176,182)
+        do { _=try await local.confirmEntity(preview.ticket,access:access);XCTFail() } catch {}
+        let six=try await local.inspectEntities(access)
+        XCTAssertEqual(six.conflicts.count,4)
+        let winner=try XCTUnwrap(decisions["windows"])
+        let last=try await local.prepareCombined(choices.mapValues { _ in winner.op_id },displayed:six,access:access)
+        _=try await local.confirmEntity(last.ticket,access:access)
+        let done=try await local.inspectEntities(access)
+        XCTAssertTrue(done.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(done).totals.knownAssets,70)
+        XCTAssertEqual(try done.month("2024-03").operations.count,179)
+        print("Chain six-way passed")
+    }
+
+    private func restoreWhileLinked(_ local:FinanceService, _ access:ImportSendAccess,
+                                    picked:[String:String]) async throws {
+        let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
+        let frozen=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:true)
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let before=try codec.readFrozen(frozen,material:backup.material)
+        let origin=try service(at:root.appendingPathComponent(financeID()))
+        let row=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",3800),Entry("bank",-3800)],
+                            privateMerchant:"独立商户")
+        let cmd=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+        let pending=try await origin.preparePostingForSending(cmd,access:grant(origin))
+        let op=try await origin.confirmFromNativeView(pending)
+        let proof=Data("synthetic attachment".utf8)
+        let doc=try await origin.prepareOriginal(proof)
+        try await origin.confirmOriginal(doc.id)
+        let draft=try await origin.beginLocalBackup(includingOriginals:true)
+        let ordinary=try await origin.confirmLocalBackup(id:draft.id,reentered:draft.material)
+        let path=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:local.session,root:path,master:master,book:seed.bookID)
+        let stage=try await lab.prepareJoint(ordinary,material:draft.material,history:frozen,historyMaterial:backup.material)
+        XCTAssertEqual(stage.summary.pendingOperations,[op])
+        XCTAssertEqual(stage.summary.frozenCount,1)
+        try await lab.confirm(stage.token)
+        let list=try await lab.decisionList()
+        let preview=try await lab.prepareLocalDecision(picked,displayed:list)
+        try await lab.confirmLocal(preview.token)
+        let active=try await lab.current()
+        let export=try await active.beginLocalBackup(includingOriginals:true)
+        let full=try await active.confirmLocalBackup(id:export.id,reentered:export.material)
+        let other=try await lab.prepare(ordinary,material:draft.material)
+        try await lab.confirm(other.token)
+        let rollback=try await lab.prepareRollback(material:draft.material)
+        try await lab.confirm(rollback.token)
+        try await lab.close()
+        let reopened=try WritableBranches(session:local.session,root:path,master:master,book:seed.bookID)
+        let saved=try await reopened.decisionList()
+        XCTAssertEqual(try EntityLedger(saved.view).totals.knownAssets,70)
+        let repeatRestore=try await reopened.prepare(full,material:export.material)
+        try await reopened.confirm(repeatRestore.token)
+        let child=try await reopened.current()
+        let state=try await child.snapshot()
+        XCTAssertEqual(state.pendingSeal,[op])
+        XCTAssertEqual(state.ledger.transactions.first?.privateMerchant,"独立商户")
+        let bytes=try await child.readOriginal(doc.id)
+        XCTAssertEqual(bytes,proof)
+        let again=try await reopened.exportGraphs(material:export.material,includeFrozen:true)
+        let restored=try codec.readFrozen(again,material:export.material)
+        XCTAssertEqual(restored.packets,before.packets)
+        XCTAssertEqual(restored.history.rows.count,before.history.rows.count+1)
+        let unchanged=try await local.inspectEntities(access)
+        XCTAssertEqual(unchanged.conflicts.count,1)
+        try await reopened.close()
+        print("Joint late restore passed")
+    }
+
     private func verifyLateLink(_ batch:[FinanceInbox.Delivery], _ initial:EntityStream, _ selection:[String:String],
                                 third:String, fourth:String,key:SymmetricKey) async throws {
         let cd=try EntityEntry.amendTogether([
@@ -303,6 +425,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 picked=selection.mapValues { _ in decision }
             }
             picked[fourth]=cd.op_id
+            if confirmed { try await restoreWhileLinked(local,access,picked:picked) }
             let choice=try await local.prepareCombined(picked,displayed:updated,access:access)
             _=try await local.confirmEntity(choice.ticket,access:access)
             let result=try await local.inspectEntities(access)
@@ -2616,6 +2739,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     votes.append(try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:key),book:seed.bookID))
                     rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
                 }
+                try await chainBallot(rows,names:names,votes:votes,key:key)
                 let winner=votes[try XCTUnwrap(names.firstIndex(of:"windows"))]
                 let index=try XCTUnwrap(names.firstIndex(of:"windows"))
                 let original=try EntityStream.parse(pairs[index][1].open(owner:"42",epoch:"1",key:key),book:seed.bookID)
@@ -3439,6 +3563,38 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(journal.history.isEmpty)
     }
 
+    func testPostingTransportRejectsConflictingReceivedIdentities() async throws {
+        for variant in ["alias","operation","command","entity","import"] {
+            let local=try service(at:root.appendingPathComponent(financeID()))
+            let access=grant(local), server=Server()
+            let row=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",3800),Entry("bank",-3800)])
+            let command=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,
+                                 changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+            let draft=try await local.preparePostingForSending(command,access:access)
+            let id=try await local.confirmFromNativeView(draft)
+            let plain=try PostingOutbox.packet(command,operation:id)
+            var object=try XCTUnwrap(JSONSerialization.jsonObject(with:plain) as? [String:Any])
+            if variant != "operation" { object["op_id"]=financeID() }
+            if variant=="entity" { object["kind"]="entity.write" }
+            if variant=="import" { object["kind"]="import.part" }
+            if variant=="command" || variant=="operation" { object["body"]=["currency":"USD"] }
+            let peer=try FinanceRecord.seal(JSONSerialization.data(withJSONObject:object),owner:"42",epoch:"1",
+                                            version:"1",key:XCTUnwrap(keys["1"]))
+            let page=FinanceInbox.Page(records:[.init(cursor:"1",deviceId:financeID(),recordId:peer.recordId,envelope:peer.envelope)],
+                                       nextCursor:"1",highWater:"1",hasMore:false)
+            try await local.receivePage(scope:local.session.scope,after:"0",data:JSONEncoder().encode(page))
+            let client=SyntheticFinancePull(scope:local.session.scope,signer:signer) { try await server.transport($0) }
+            do {
+                let state=try await local.sendPosting(id,access:access,transport:client)
+                XCTAssertEqual(variant,"alias")
+                XCTAssertEqual(state,.receipt)
+            } catch { XCTAssertNotEqual(variant,"alias") }
+            let sent=await server.offered
+            XCTAssertEqual(sent.count,variant=="alias" ? 1:0)
+            await local.lock()
+        }
+    }
+
     func testSingleCreationLostAcknowledgementAndAuthenticatedEcho() async throws {
         let local = try service(), server = Server()
         let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)],
@@ -3637,6 +3793,35 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
 
     func testInterruptedCancellationCannotChangeIDAfterReopen() async throws {
         try await prohibitReissueAfterInterruption(cancel: true)
+    }
+
+    func testBatchIdentityCollisionPreventsBothSendAndCancel() async throws {
+        let local=try service(),access=grant(local),server=Server()
+        let op=try await confirm(local,access,count:501)
+        let queue=try await local.stagedUpload(op,access:access)
+        let review=try await local.reviewImportCancellation(op,access:access)
+        let client=SyntheticFinancePull(scope:local.session.scope,signer:signer) { try await server.transport($0) }
+        for field in ["op_id","command_id","batch_id","different"] {
+            var body=["kind":"posting.create","op_id":financeID(),"command_id":financeID(),"book_id":seed.bookID]
+            if field=="different" { body["book_id"]=financeID();body["op_id"]=op }
+            else { body[field]=field=="op_id" ? op : field=="command_id" ? queue.command : queue.binding.batch }
+            let peer=try FinanceRecord.seal(JSONEncoder().encode(body),owner:"42",epoch:"1",version:"1",key:XCTUnwrap(keys["1"]))
+            let page=FinanceInbox.Page(records:[.init(cursor:"1",deviceId:financeID(),recordId:peer.recordId,envelope:peer.envelope)],
+                                       nextCursor:"1",highWater:"1",hasMore:false)
+            let bytes=try JSONEncoder().encode(page)
+            let sample=try service(at:root.appendingPathComponent(financeID()))
+            try await sample.receivePage(scope:sample.session.scope,after:"0",data:bytes)
+            let feed=try await sample.inboxSnapshot()
+            if field=="different" { try queue.validateFeed(feed,keys:keys) }
+            else { XCTAssertThrowsError(try queue.validateFeed(feed,keys:keys)) }
+            if field=="batch_id" { try await local.receivePage(scope:local.session.scope,after:"0",data:bytes) }
+        }
+        do { try await local.confirmImportCancellation(review.id,access:access);XCTFail() } catch {}
+        do { _=try await local.sendImport(op,access:access,transport:client);XCTFail() } catch {}
+        let sent=await server.offered
+        XCTAssertTrue(sent.isEmpty)
+        let retained=try await local.stagedUpload(op,access:access)
+        XCTAssertEqual(retained,queue)
     }
 
     func testCancellationPersistsAfterLostReceiptAndKeepsLocalRows() async throws {
