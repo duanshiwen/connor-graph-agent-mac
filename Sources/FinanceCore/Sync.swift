@@ -71,6 +71,7 @@ struct FinanceInbox: Codable, Sendable {
     private var recovery: PostingRecovery?
     #if FINANCE_ISOLATED_TESTS
     var isolatedBatches: [String: Data]?
+    var deviceSlot: DeviceSlot?
     var hasPostingProjection: Bool { recovery != nil }
     #endif
     private var indices = [String: Int64]()

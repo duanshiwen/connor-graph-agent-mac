@@ -7,7 +7,7 @@ enum SyntheticDevicePackage {
     private static let magic = Data("CNFD0001".utf8)
     private static let separator = Data([10])
 
-    struct Context: Decodable {
+    struct Context: Codable, Equatable, Sendable {
         var user, epoch, version, sender, recipient: String
         var signerPublic, recipientPublic: Data
 
@@ -49,7 +49,7 @@ enum SyntheticDevicePackage {
         }
     }
 
-    struct Content: Equatable {
+    struct Content: Equatable, Sendable {
         let source: SymmetricKey
         let keys: [SymmetricKey]
 

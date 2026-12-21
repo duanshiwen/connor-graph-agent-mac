@@ -312,8 +312,35 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             }
             let page = FinanceInbox.Page(records: deliveries, nextCursor: "3", highWater: "3", hasMore: false)
             try await service.receivePage(scope: scope, after: "0", data: JSONEncoder().encode(page))
+            let vector = try XCTUnwrap(Bundle.module.url(forResource: "device-package-v1", withExtension: "json"))
+            var address = try JSONDecoder().decode(SyntheticDevicePackage.Context.self, from: Data(contentsOf: vector))
+            let receiver = Curve25519.KeyAgreement.PrivateKey()
+            let publicKey = signer.publicKey.rawRepresentation
+            address.signerPublic = publicKey
+            address.recipient = device
+            address.recipientPublic = receiver.publicKey.rawRepresentation
+            func package(_ values: [SymmetricKey]) throws -> DeviceSlot {
+                var context = address
+                context.version = String(values.count)
+                let payload = SyntheticDevicePackage.Content(source: source, keys: values)
+                return DeviceSlot(address: context, package: try SyntheticDevicePackage.seal(payload, context: context, signer: signer))
+            }
+            let access = DeviceSlot.Access(scope: scope, recipient: receiver, trusted: { $0.signerPublic == publicKey })
+            let initial = try package([XCTUnwrap(keys["1"])])
+            let cancelled = try await service.previewDevice(initial, access: access)
+            await service.cancel()
+            do { try await service.confirmDevice(cancelled, access: access); XCTFail() } catch FinanceError.stale {}
+            let approved = try await service.previewDevice(initial, access: access)
+            try await service.confirmDevice(approved, access: access)
+            let changed = try package([SymmetricKey(size: .bits256), XCTUnwrap(keys["2"])])
+            do { _ = try await service.previewDevice(changed, access: access); XCTFail() } catch FinanceError.stale {}
+            let rotated = try package([XCTUnwrap(keys["1"]), XCTUnwrap(keys["2"])])
+            let advance = try await service.previewDevice(rotated, access: access)
+            XCTAssertEqual(advance.previous, "1")
+            try await service.confirmDevice(advance, access: access)
+            do { _ = try await service.stageImportRecord(scope: scope, cursor: 1, keys: keys); XCTFail() } catch FinanceError.denied {}
             for cursor: Int64 in [3, 2, 1, 2, 3] {
-                _ = try await service.stageImportRecord(scope: scope, cursor: cursor, keys: keys)
+                _ = try await service.stageImportRecord(scope: scope, cursor: cursor, device: access)
             }
             let projection = try await service.importProjection(scope: scope)
             let id = try ImportBatchEvent(records[2].open(owner: "42", epoch: "1", key: XCTUnwrap(keys["1"]))).header.batch
@@ -353,6 +380,13 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let restored = try await final.snapshot()
             XCTAssertEqual(restored.history.count, 2)
             XCTAssertEqual(try restored.summary().expense, 0)
+            let snapshot = try await final.inboxSnapshot()
+            XCTAssertEqual(snapshot.deviceSlot, rotated)
+            try await final.retireDevice(scope: final.session.scope)
+            let blocked = try self.service(reopen: true, at: destination)
+            let later = DeviceSlot.Access(scope: blocked.session.scope, recipient: receiver, trusted: { $0.signerPublic == publicKey })
+            do { _ = try await blocked.previewDevice(rotated, access: later); XCTFail() } catch FinanceError.denied {}
+            await blocked.lock()
         }
         if ProcessInfo.processInfo.environment["CONNOR_VERIFY_IMPORT_SOURCES"] == "1" {
             func inspect(_ input: [[FinanceRecord]]) throws -> ImportSourceReview {

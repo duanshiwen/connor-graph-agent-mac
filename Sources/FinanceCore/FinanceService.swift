@@ -330,6 +330,9 @@ actor FinanceService {
     }
 
     func lock() {
+        #if FINANCE_ISOLATED_TESTS
+        deviceDraft = nil
+        #endif
         endCopyReview()
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
@@ -451,10 +454,53 @@ actor FinanceService {
     }
 
 #if FINANCE_ISOLATED_TESTS
+    private var deviceDraft: DeviceSlot.Draft?
+
+    func previewDevice(_ next: DeviceSlot, access: DeviceSlot.Access) throws -> DeviceSlot.Preview {
+        deviceDraft = nil
+        guard lockFD == -1, session.scope == access.scope else { throw FinanceError.denied }
+        let previous = try inboxTransaction(write: false) { $0.deviceSlot }
+        try access.verify(next, after: previous, source: sourceKey)
+        let preview = DeviceSlot.Preview(id: financeID(), address: next.address, previous: previous?.address.version)
+        return try session.authorized(writing: true) {
+            deviceDraft = DeviceSlot.Draft(preview: preview, previous: previous, next: next,
+                                           expires: now().advanced(by: .seconds(300)))
+            return preview
+        }
+    }
+
+    func confirmDevice(_ preview: DeviceSlot.Preview, access: DeviceSlot.Access) throws {
+        let draft = deviceDraft
+        deviceDraft = nil
+        guard lockFD == -1, session.scope == access.scope, let draft, preview == draft.preview, draft.expires > now()
+        else { throw FinanceError.stale }
+        try Self.publication.withLock {
+            try inboxTransaction(write: true) { inbox in
+                guard inbox.deviceSlot == draft.previous else { throw FinanceError.stale }
+                try access.verify(draft.next, after: inbox.deviceSlot, source: sourceKey)
+                try Task.checkCancellation()
+                inbox.deviceSlot = draft.next
+            }
+        }
+    }
+
+    // A trusted retirement callback disables this generation without inheriting any approval.
+    func retireDevice(scope: FinanceSession.Scope) throws {
+        guard lockFD == -1, session.scope == scope else { throw FinanceError.denied }
+        cancel()
+        try Self.publication.withLock {
+            try inboxTransaction(write: true, requireExisting: true) { inbox in
+                guard let slot = inbox.deviceSlot, slot.address.recipient == scope.device else { throw FinanceError.denied }
+                inbox.deviceSlot = DeviceSlot(address: slot.address, package: Data(), retired: true)
+            }
+        }
+        lock()
+    }
+
     // The batch profile is deliberately separate from live sync. Persist the
     // book projection, pending manifest and cursor states in one inbox write.
     func stageImportRecord(scope: FinanceSession.Scope, cursor: Int64,
-                           keys: [String: SymmetricKey]) throws -> ImportBatchProjection.Status {
+                           keys: [String: SymmetricKey] = [:], device: DeviceSlot.Access? = nil) throws -> ImportBatchProjection.Status {
         let seed = try snapshot()
         guard lockFD == -1, scope == session.scope, let key, cursor > 0 else { throw FinanceError.denied }
         let codec = try ImportBatchInbox.Codec(scope: scope, seed: seed, key: key)
@@ -463,8 +509,18 @@ actor FinanceService {
                 try Task.checkCancellation()
                 try checkCurrentFile()
                 _ = try inbox.progress(owner: scope.owner, epoch: scope.epoch)
-                guard !inbox.hasPostingProjection, let record = inbox.items[cursor]?.record,
-                      let contentKey = keys[record.envelope.keyVersion] else { throw FinanceError.denied }
+                guard !inbox.hasPostingProjection, let record = inbox.items[cursor]?.record else { throw FinanceError.denied }
+                let contentKey: SymmetricKey
+                if let slot = inbox.deviceSlot {
+                    guard let device, device.scope == scope, keys.isEmpty,
+                          let version = Int(record.envelope.keyVersion), version > 0 else { throw FinanceError.denied }
+                    let content = try device.unlock(slot)
+                    guard content.source == sourceKey, version <= content.keys.count else { throw FinanceError.denied }
+                    contentKey = content.keys[version - 1]
+                } else {
+                    guard device == nil, let supplied = keys[record.envelope.keyVersion] else { throw FinanceError.denied }
+                    contentKey = supplied
+                }
                 var raw = try record.open(owner: scope.owner, epoch: scope.epoch, key: contentKey)
                 defer { raw.resetBytes(in: raw.indices) }
                 let event = try ImportBatchEvent(raw)
@@ -473,6 +529,7 @@ actor FinanceService {
                 let status = try staged.accept(event, cursor: cursor, inbox: &inbox)
                 if inbox.isolatedBatches == nil { inbox.isolatedBatches = [:] }
                 inbox.isolatedBatches?[seed.bookID] = try codec.seal(staged)
+                if let slot = inbox.deviceSlot { try device?.check(slot) }
                 try Task.checkCancellation()
                 try checkCurrentFile()
                 return status
@@ -485,6 +542,7 @@ actor FinanceService {
         guard lockFD == -1, scope == session.scope, let key else { throw FinanceError.denied }
         let codec = try ImportBatchInbox.Codec(scope: scope, seed: seed, key: key)
         return try inboxTransaction(write: false, requireExisting: true) { inbox in
+            guard inbox.deviceSlot?.retired != true else { throw FinanceError.denied }
             guard let bytes = inbox.isolatedBatches?[seed.bookID] else { throw FinanceError.stale }
             let projection = try codec.open(bytes, seed: seed).projection
             _ = try projection.journal.verifiedReplay()
@@ -954,6 +1012,9 @@ actor FinanceService {
     }
 
     func cancel() {
+        #if FINANCE_ISOLATED_TESTS
+        deviceDraft = nil
+        #endif
         switchDraft = nil
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
