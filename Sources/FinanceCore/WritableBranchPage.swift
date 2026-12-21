@@ -20,6 +20,7 @@ struct WritableBranchPage: View {
     @State private var copies = [String]()
     @State private var selectedCopy = ""
     @State private var history = [String]()
+    @State private var openingPrior = false
     @State private var continuing = false
     @State private var busy = false
     @State private var child: FinanceViewModel?
@@ -152,6 +153,7 @@ struct WritableBranchPage: View {
                         }
                     }.frame(minHeight: 48)
                 }
+                Button("单独恢复旧代离线历史") { clear();openingPrior=true }.frame(minHeight:48)
                 Button("读取已激活的历史分支") {
                     perform { history = try await branches.historyIDs() }
                 }.frame(minHeight: 48)
@@ -176,6 +178,7 @@ struct WritableBranchPage: View {
         }
         .disabled(busy)
         .onChange(of: scene) { _, phase in if phase == .background { clear() } }
+        .sheet(isPresented:$openingPrior) { PriorHistoryPage(service:service,live:branches) }
         .fileExporter(isPresented:$saving,document:archive,contentType:.data,defaultFilename:"ConnorHistory.cnfb") { result in
             guard archive != nil else { return }
             archive = nil
@@ -200,7 +203,7 @@ struct WritableBranchPage: View {
     }
 }
 
-private struct BranchEntryPage: View {
+struct BranchEntryPage: View {
     let branches: WritableBranches
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase

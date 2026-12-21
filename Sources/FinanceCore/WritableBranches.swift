@@ -60,7 +60,18 @@ actor WritableBranches {
     private var localDraft: (proof:(String,EntityProof)?, preview: LocalPreview, next: Entry, prior: Data, expires: ContinuousClock.Instant)?
     private var draft: (preview: Preview, next: Entry, prior: Data?, target: Data, expires: ContinuousClock.Instant)?
 
-    init(session: FinanceSession, root: URL, master: SymmetricKey, book: String) throws {
+    private let offlineHistory: Bool
+
+    func openPrior(_ epoch:String,consent:Bool) throws -> WritableBranches {
+        try check()
+        guard consent,!offlineHistory else { throw FinanceError.denied }
+        let limited=try session.historySession(epoch:epoch)
+        let location=root.appendingPathComponent("offline-prior-"+epoch,isDirectory:true)
+        return try WritableBranches(session:limited,root:location,master:key,book:book,offlineHistory:true)
+    }
+
+    init(session: FinanceSession, root: URL, master: SymmetricKey, book: String,offlineHistory:Bool=false) throws {
+        self.offlineHistory=offlineHistory
         try session.authorized(writing: true) {}
         guard master.bitCount == 256 else { throw FinanceError.denied }
         self.session = session
@@ -496,7 +507,7 @@ actor WritableBranches {
 
     func compareDeliveries(source:FinanceService,access:ImportSendAccess) async throws -> String {
         try check()
-        guard source.session === session,let entry=head?.current,let frozen=entry.frozen else { throw FinanceError.denied }
+        guard !offlineHistory,source.session === session,let entry=head?.current,let frozen=entry.frozen else { throw FinanceError.denied }
         busy=true
         defer { busy=false }
         let copy=try service(entry)
@@ -510,7 +521,7 @@ actor WritableBranches {
 
     func exportGraphs(material:String,includeFrozen:Bool=false) async throws -> Data {
         try check()
-        guard let entry=head?.current,let evidence=entry.frozen,let audit=evidence.audit,
+        guard !offlineHistory || includeFrozen,let entry=head?.current,let evidence=entry.frozen,let audit=evidence.audit,
               (includeFrozen ? !evidence.packets.isEmpty : evidence.packets.isEmpty && evidence.receipts==nil) else { throw FinanceError.denied }
         busy=true
         defer { busy=false }
@@ -529,7 +540,7 @@ actor WritableBranches {
         try check()
         draft=nil
         localDraft=nil
-        guard template.bookID==book,(1...32).contains(archives.count),
+        guard !offlineHistory || includeFrozen,template.bookID==book,(1...32).contains(archives.count),
               archives.reduce(0,{ $0+$1.count })<=64<<20 else { throw FinanceError.invalid }
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
         guard !includeFrozen || archives.count==1 else { throw FinanceError.invalid }
@@ -544,10 +555,15 @@ actor WritableBranches {
         let backup=try AppleBackup(scope:session.scope,journal:empty,sourceKey:SymmetricKey(size:.bits256),frozen:frozen)
         let inner=try BackupContainer.seal(JSONEncoder().encode(backup),material:material)
         let bundle=try OriginalBundle.encode(archive:inner,ids:[]) { _ in throw FinanceError.invalid }
-        return try await prepare(BackupContainer.seal(bundle,material:material),material:material)
+        return try await prepareBundle(BackupContainer.seal(bundle,material:material),material:material)
     }
 
     func prepare(_ archive: Data, material: String) async throws -> Preview {
+        guard !offlineHistory else { throw FinanceError.denied }
+        return try await prepareBundle(archive,material:material)
+    }
+
+    private func prepareBundle(_ archive:Data,material:String) async throws -> Preview {
         try check()
         localDraft = nil
         busy = true

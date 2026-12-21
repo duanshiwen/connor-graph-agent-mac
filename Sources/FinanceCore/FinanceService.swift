@@ -55,6 +55,27 @@ final class FinanceSession: @unchecked Sendable {
 
     func revoke() { mutex.withLock { active = false } }
 
+    #if FINANCE_ISOLATED_TESTS
+    // Only the local history reader uses this namespace. All authorization still
+    // passes through the live host, including revocation and reset checks.
+    private init(offlineHost:FinanceSession,epoch:String) {
+        host=offlineHost
+        let now=offlineHost.scope
+        scope=Scope(owner:now.owner,device:now.device,session:now.session,epoch:epoch,generation:now.generation)
+        writable=offlineHost.writable
+        csvExportEnabled=false
+        bookingDraftEnabled=false
+        planDraftEnabled=false
+    }
+    func historySession(epoch:String) throws -> FinanceSession {
+        try authorized(writing:true) {
+            guard let current=Int64(scope.epoch),let previous=Int64(epoch),String(previous)==epoch,
+                  previous>0,previous<current else { throw FinanceError.denied }
+            return FinanceSession(offlineHost:self,epoch:epoch)
+        }
+    }
+    #endif
+
     private init(host: FinanceSession) {
         self.host = host
         scope = host.scope

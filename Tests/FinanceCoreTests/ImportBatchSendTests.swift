@@ -1785,6 +1785,58 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try view().month("2024-03").refunds.isEmpty)
     }
 
+    func testOfflinePreviousEpoch() async throws {
+        guard let dir=ProcessInfo.processInfo.environment["CONNOR_DELIVERY_READ"] else { throw XCTSkip() }
+        for name in ["mac","ios","android","harmony","windows","linux"] {
+            try await verifyPrior(URL(fileURLWithPath:dir).appendingPathComponent(name+".bin"))
+        }
+    }
+    private func verifyPrior(_ url:URL) async throws {
+        let file=try Data(contentsOf:url)
+        let material=Data(repeating:33,count:32).base64EncodedString()
+        let host=try service(epoch:"2",at:root.appendingPathComponent(financeID()))
+        let command=try ManualPosting(kind:.expense,funding:"bank",date:"2026-12-14",
+                                      lines:[.init(account:"food",minor:"17")]).command(in:seed)
+        let commit=try await host.prepare(command)
+        _=try await host.confirmFromNativeView(commit)
+        let current=try WritableBranches(session:host.session,root:root.appendingPathComponent(financeID()),master:master,book:seed.bookID)
+        for (epoch,consent) in [("2",true),("3",true),("1",false),("01",true)] {
+            do { _=try await current.openPrior(epoch,consent:consent);XCTFail() } catch FinanceError.denied {}
+        }
+        do { _=try await current.prepareGraphs([file],material:material,template:seed,includeFrozen:true);XCTFail() } catch {}
+        let prior=try await current.openPrior("1",consent:true)
+        do { _=try await prior.prepare(file,material:material);XCTFail() } catch FinanceError.denied {}
+        var broken=file
+        broken[broken.count-1] ^= 1
+        do { _=try await prior.prepareGraphs([broken],material:material,template:seed,includeFrozen:true);XCTFail() } catch {}
+        let preview=try await prior.prepareGraphs([file],material:material,template:seed,includeFrozen:true)
+        try await prior.confirm(preview.token)
+        let next=try await prior.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-08",funding:"bank",other:"food",minor:"2"))
+        try await prior.confirmLocal(next.token)
+        try await prior.close()
+        let lab=try await current.openPrior("1",consent:true)
+        do { _=try await lab.compareDeliveries(source:host,access:grant(host));XCTFail() } catch FinanceError.denied {}
+        let fresh=BackupContainer.newRecoveryMaterial()
+        do { _=try await lab.exportGraphs(material:fresh);XCTFail() } catch FinanceError.denied {}
+        let result=try await lab.exportGraphs(material:fresh,includeFrozen:true)
+        let codec=EntityArchive(owner:host.session.scope.owner,epoch:"1",book:seed.bookID)
+        let snapshot=try codec.readFrozen(result,material:fresh)
+        let original=try codec.readFrozen(file,material:material)
+        XCTAssertEqual(snapshot.history.rows.count,204)
+        XCTAssertEqual(snapshot.history.imports,original.history.imports)
+        XCTAssertEqual(snapshot.history.cuts,original.history.cuts)
+        XCTAssertEqual(snapshot.packets,original.packets)
+        XCTAssertEqual(snapshot.receipts,original.receipts)
+        do { _=try await current.prepareGraphs([result],material:fresh,template:seed,includeFrozen:true);XCTFail() } catch {}
+        let live=try await host.snapshot()
+        XCTAssertEqual(live.history.count,1)
+        XCTAssertEqual(try live.summary().expense,17)
+        host.session.revoke()
+        do { _=try await lab.localSummary();XCTFail() } catch FinanceError.locked {}
+        try await lab.close()
+        try await current.close()
+    }
+
     private func verifyHistoricalDelivery(_ bytes:Data,_ second:SymmetricKey) async throws {
         let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
         let material=Data(repeating:33,count:32).base64EncodedString()
