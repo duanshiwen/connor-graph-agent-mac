@@ -2112,8 +2112,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
                     }
                 }
-                if let path=scenarioEnv["CONNOR_REVOTE_OUTPUT"] {
-                    let author=try XCTUnwrap(scenarioEnv["CONNOR_REVOTE_AUTHOR"])
+                if let path=scenarioEnv["CONNOR_REVOTE_OUTPUT"] ?? scenarioEnv["CONNOR_REPLICA_OUTPUT"] {
+                    let author=try XCTUnwrap(scenarioEnv["CONNOR_REVOTE_AUTHOR"] ?? scenarioEnv["CONNOR_REPLICA_AUTHOR"])
                     let index=try XCTUnwrap(names.firstIndex(of:author))
                     for root in ["CONNOR_WATCH_READ","CONNOR_SCENARIO_READ","CONNOR_MANIFEST_READ"] {
                         let base=try XCTUnwrap(scenarioEnv[root])
@@ -2127,11 +2127,35 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         }
                     }
                     let host=try service(at:root.appendingPathComponent(financeID()))
-                    try await receive(host,0,100,192)
-                    try await receive(host,100,192,192)
+                    try await receive(host,0,100,156)
+                    try await receive(host,100,156,156)
+                    let grant=access(host)
+                    let old=try await host.prepareMonth("2024-03",access:grant)
+                    try await host.confirmMonth(old.ticket,access:grant)
+                    try await receive(host,156,192,192)
                     let second=SymmetricKey(data:Data(repeating:31,count:32))
                     let rotated=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
                         enabled:true,version:2,keys:["1":key,"2":second])
+                    if scenarioEnv["CONNOR_REPLICA_OUTPUT"] != nil {
+                        let base=try XCTUnwrap(scenarioEnv["CONNOR_REVOTE_READ"])
+                        let file=URL(fileURLWithPath:base).appendingPathComponent(author+".json")
+                        let votes=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                        for packet in votes {
+                            rows.append(.init(cursor:String(rows.count+1),deviceId:rows[index*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                        }
+                        try await receive(host,192,195,195)
+                        let draft=try await host.beginReviewedBackup(includingOriginals:false,access:rotated)
+                        let encrypted=try await host.confirmSharedHistory(id:draft.id,reentered:draft.material,includeFrozen:false)
+                        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+                        let graph=try codec.reconcileHistory([encrypted],material:draft.material)
+                        XCTAssertEqual(graph.rows.count,185)
+                        XCTAssertEqual(graph.imports.count,4)
+                        XCTAssertEqual(graph.cuts["2024-03"]?.first?.count,152)
+                        let material=Data(repeating:32,count:32).base64EncodedString()
+                        try codec.seal(graph,material:material).write(to:URL(fileURLWithPath:path),options:.withoutOverwriting)
+                        print("replica author",author)
+                        return
+                    }
                     var outgoing=[FinanceRecord]()
                     for offset in [156,174,180] {
                         let row=rows[offset+index]
