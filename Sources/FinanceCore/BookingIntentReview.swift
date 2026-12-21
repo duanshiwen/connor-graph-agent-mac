@@ -6,6 +6,7 @@ struct BookingIntentReview: View {
     let grant: FinanceService.BookingGrant
     let ref: String
     @Environment(\.scenePhase) private var phase
+    @State private var statement: FinanceService.StatementReview?
     @State private var details: FinanceService.NativeBooking?
     @State private var closed = false
     @State private var message = ""
@@ -13,6 +14,7 @@ struct BookingIntentReview: View {
     private func close() {
         closed = true
         details = nil
+        statement = nil
         Task { await service.cancelBookingFromNativeView(ref, grant: grant) }
     }
 
@@ -20,9 +22,50 @@ struct BookingIntentReview: View {
         Group {
             if phase != .active || closed {
                 Text(message.isEmpty ? "已关闭记账草稿" : message)
+            } else if let statement {
+                List {
+                    Section("核对余额 · \(statement.currency) 最小单位") {
+                        LabeledContent("账户",value:statement.account)
+                        LabeledContent("截止日",value:statement.through)
+                        LabeledContent("账面",value:String(statement.book))
+                        LabeledContent("账单",value:String(statement.reported))
+                        LabeledContent("差额",value:NSDecimalNumber(decimal:statement.difference).stringValue)
+                    }
+                    if statement.canConfirm {
+                        Button("只保存核对记录") {
+                            closed = true
+                            self.statement = nil
+                            Task {
+                                do {
+                                    try await service.confirmBookingFromNativeView(ref,scope:service.session.scope,grant:grant)
+                                    message = "已保存本机核对记录。"
+                                } catch { message = "请重新核对。" }
+                            }
+                        }.frame(minHeight:48)
+                    } else {
+                        Text(statement.difference == 0 ? "该日已核对。" : "差额需在账户页人工核查，不会自动调整。")
+                    }
+                    Button("关闭",role:.cancel) { close() }.frame(minHeight:48)
+                }
             } else if let details {
                 List {
-                    Section("核对记账草稿 · 金额为最小货币单位") {
+                    if let before = details.before, !details.reversal {
+                        Section("更正前 · 金额为最小货币单位") {
+                            Text(before.id)
+                            Text(before.business_date)
+                            ForEach(before.entries.indices, id: \.self) { index in
+                                let row = before.entries[index]
+                                LabeledContent(row.account + (row.amount > 0 ? " · 借" : " · 贷"),
+                                               value: details.currency.rawValue + " " + String(row.amount.magnitude))
+                            }
+                        }
+                    }
+                    Section(details.reversal ? "冲销原流水 · 金额为最小货币单位" :
+                            details.before == nil ? "核对记账草稿 · 金额为最小货币单位" : "更正后 · 金额为最小货币单位") {
+                        if details.reversal {
+                            Text(details.posting.id)
+                            Text("冲销后不计入余额和收支，保留原记录。")
+                        }
                         Text(details.posting.business_date)
                         if let original = details.posting.original_tx_id {
                             LabeledContent("退款原流水", value: original)
@@ -37,7 +80,7 @@ struct BookingIntentReview: View {
                                            value: details.currency.rawValue + " " + String(entry.amount.magnitude))
                         }
                     }
-                    Button("确认本机入账") {
+                    Button(details.reversal ? "确认本机冲销" : details.before == nil ? "确认本机入账" : "确认本机更正") {
                         closed = true
                         self.details = nil
                         Task {
@@ -53,6 +96,11 @@ struct BookingIntentReview: View {
         }
         .privacySensitive()
         .task {
+            if let result=try? await service.statementForNativeView(ref,scope:service.session.scope,grant:grant) {
+                guard !Task.isCancelled,!closed,phase == .active else { close();return }
+                statement=result
+                return
+            }
             let current = try? await service.bookingForNativeView(ref, scope: service.session.scope, grant: grant)
             guard !Task.isCancelled, !closed, phase == .active, let current else { close(); return }
             details = current

@@ -1,13 +1,21 @@
 import Foundation
 
 struct BookingIntent: Sendable {
-    let manual: ManualPosting
+    let manual: ManualPosting?
+    let target: PostingSearch.Match?
+    struct Statement: Sendable {
+        let account, through: String
+        let minor: Int64
+    }
+    private(set) var statement: Statement?
     let channel: String?
 
     struct Aliases: Sendable {
         let book, revision: String
         let funding, categories: [String: String]
         var originals: [String: String] = [:]
+        var editable: [String: PostingSearch.Match] = [:]
+        var checks: [String: String] = [:]
     }
 
     private static func validID(_ value: String) -> Bool {
@@ -32,9 +40,35 @@ struct BookingIntent: Sendable {
               let arguments = request["arguments"] as? [String: Any],
               Set(arguments.keys) == ["book_id", "action", "expected_revision", "fields"],
               try id(arguments, "book_id") == aliases.book, try id(arguments, "expected_revision") == aliases.revision,
-              let action = arguments["action"] as? String,
-              let fields = arguments["fields"] as? [String: Any],
-              fields["currency"] as? String == currency.rawValue,
+              var action = arguments["action"] as? String,
+              var fields = arguments["fields"] as? [String: Any] else { throw FinanceError.invalid }
+        if action == "reconcile" {
+            guard Set(fields.keys) == ["account_id","cutoff_date","statement_minor"],
+                  let account = aliases.checks[try id(fields,"account_id")],
+                  let date = fields["cutoff_date"] as? String,validDate(date),
+                  let text = fields["statement_minor"] as? String,
+                  let n = Int64(text),n != Int64.min,String(n) == text else { throw FinanceError.invalid }
+            target = nil
+            manual = nil
+            channel = nil
+            statement = Statement(account:account,through:date,minor:n)
+            return
+        }
+        if action == "correct" || action == "reverse" {
+            guard let match = aliases.editable[try id(fields,"tx_id")] else { throw FinanceError.denied }
+            target = match
+            if action == "reverse" {
+                guard Set(fields.keys) == ["tx_id"] else { throw FinanceError.invalid }
+                manual = nil
+                channel = nil
+                return
+            }
+            guard Set(fields.keys) == ["tx_id","replacement"],
+                  let replacement = fields["replacement"] as? [String:Any] else { throw FinanceError.invalid }
+            fields = replacement
+            action = "create"
+        } else { target = nil }
+        guard fields["currency"] as? String == currency.rawValue,
               let date = fields["business_date"] as? String, validDate(date),
               let funding = aliases.funding[try id(fields, "account_id")]
         else { throw FinanceError.invalid }

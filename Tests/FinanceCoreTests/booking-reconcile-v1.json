@@ -1,0 +1,23 @@
+{
+  "match": "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\"}}}",
+  "prior": "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-12\",\"statement_minor\":\"0\"}}}",
+  "difference": "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3900\"}}}",
+  "invalid": [
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"bank1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"unknown\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-02-29\",\"statement_minor\":\"-3800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":-3800}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-03800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-0\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-38.00\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"9223372036854775808\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"+3800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\" 3800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\",\"approved\":true}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\",\"adjust\":true}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\",\"currency\":\"CNY\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\",\"channel\":\"wechat\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r17\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\"}}}",
+    "{\"tool\":\"finance.prepare\",\"arguments\":{\"book_id\":\"b1\",\"expected_revision\":\"r16\",\"action\":\"reconcile\",\"fields\":{\"account_id\":\"check1\",\"cutoff_date\":\"2026-12-13\",\"statement_minor\":\"-3800\"}}}"
+  ]
+}

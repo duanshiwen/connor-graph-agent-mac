@@ -168,10 +168,133 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
         }
         var raw = try bytes(100)
         raw.append(Data(repeating:32,count:32768-raw.count))
-        XCTAssertEqual(try BookingIntent(raw, aliases:aliases, currency:.CNY).manual.lines.count,100)
+        XCTAssertEqual(try BookingIntent(raw, aliases:aliases, currency:.CNY).manual?.lines.count,100)
         raw.append(32)
         XCTAssertThrowsError(try BookingIntent(raw, aliases:aliases, currency:.CNY))
         XCTAssertThrowsError(try BookingIntent(bytes(101), aliases:aliases, currency:.CNY))
+    }
+
+    func testSeparateEditGrantAndReversal() async throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct Edit: Decodable { let correct, reverse: String; let invalid: [String] }
+        struct Create: Decodable { let split: String }
+        func fixture<T:Decodable>(_ name:String) throws -> T {
+            let url=try XCTUnwrap(Bundle.module.url(forResource:name,withExtension:"json"))
+            return try JSONDecoder().decode(T.self,from:Data(contentsOf:url))
+        }
+        let edits:Edit=try fixture("booking-edits-v1")
+        let create:Create=try fixture("booking-actions-v1")
+        let service=try open()
+        func authorize(_ n:Int,_ match:PostingSearch.Match?=nil) async throws -> FinanceService.BookingGrant {
+            let names=BookingIntent.Aliases(book:"b1",revision:"r17",funding:["bank1":"bank"],
+                categories:["food":"food","fees":"fees"],originals:match.map { ["original1":$0.id] } ?? [:],
+                editable:match.map { ["edit1":$0] } ?? [:])
+            return try await service.authorizeBookingFromNativeView(scope:scope,book:journal.bookID,revision:n,aliases:names)
+        }
+        func preview(_ text:String,_ grant:FinanceService.BookingGrant) async throws -> (String,FinanceService.NativeBooking) {
+            let status=await service.requestBooking(Data(text.utf8),scope:scope,grant:grant)
+            let ref=try XCTUnwrap(status.card_ref)
+            return (ref,try await service.bookingForNativeView(ref,scope:scope,grant:grant))
+        }
+        let start=try await authorize(0)
+        let (id,first)=try await preview(create.split,start)
+        try await service.confirmBookingFromNativeView(id,scope:scope,grant:start)
+        func active() async throws -> PostingSearch.Match {
+            let journal=try await service.snapshot()
+            return try XCTUnwrap(PostingSearch().results(in:journal).first)
+        }
+        let original=try await active()
+        let second=try await authorize(1,original)
+        XCTAssertEqual(edits.invalid.count,16)
+        for raw in edits.invalid {
+            let status=await service.requestBooking(Data(raw.utf8),scope:scope,grant:second)
+            XCTAssertNil(status.card_ref,raw)
+        }
+        let (undo,_)=try await preview(edits.reverse,second)
+        await service.cancelBookingFromNativeView(undo,grant:second)
+        let edit=try await authorize(1,original)
+        let (ref,change)=try await preview(edits.correct,edit)
+        XCTAssertEqual(change.before,first.posting)
+        XCTAssertEqual(change.posting.id,original.id)
+        XCTAssertFalse(change.reversal)
+        try await service.confirmBookingFromNativeView(ref,scope:scope,grant:edit)
+        let revised=try await active()
+        XCTAssertEqual(revised.debit,3500)
+        let stale=try await authorize(2,original)
+        let denied=await service.requestBooking(Data(edits.reverse.utf8),scope:scope,grant:stale)
+        XCTAssertNil(denied.card_ref)
+        let third=try await authorize(2,revised)
+        let (reverse,card)=try await preview(edits.reverse,third)
+        XCTAssertTrue(card.reversal)
+        XCTAssertEqual(card.before,change.posting)
+        try await service.confirmBookingFromNativeView(reverse,scope:scope,grant:third)
+        let closed=try await active()
+        XCTAssertTrue(closed.revoked)
+        XCTAssertEqual(closed.versions.count,3)
+        let closedBook=try await service.snapshot()
+        XCTAssertEqual(try closedBook.summary().expense,0)
+    }
+
+    func testReconcileOnlyAfterNativeReview() async throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct Cases:Decodable { let match, prior, difference:String; let invalid:[String] }
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"booking-reconcile-v1",withExtension:"json"))
+        let cases=try JSONDecoder().decode(Cases.self,from:Data(contentsOf:url))
+        let service=try open()
+        let initial=try await grant(service)
+        let ref=try await request(service,initial)
+        _=try await service.bookingForNativeView(ref,scope:scope,grant:initial)
+        try await service.confirmBookingFromNativeView(ref,scope:scope,grant:initial)
+        func authorize(_ n:Int) async throws -> FinanceService.BookingGrant {
+            var names=aliases
+            names.checks=["check1":"bank"]
+            return try await service.authorizeBookingFromNativeView(scope:scope,book:journal.bookID,revision:n,aliases:names)
+        }
+        func inspect(_ text:String,_ access:FinanceService.BookingGrant) async throws -> (String,FinanceService.StatementReview) {
+            let status=await service.requestBooking(Data(text.utf8),scope:scope,grant:access)
+            let reference=try XCTUnwrap(status.card_ref)
+            do { try await service.confirmBookingFromNativeView(reference,scope:scope,grant:access); XCTFail() }
+            catch FinanceError.denied {}
+            let details=try await service.statementForNativeView(reference,scope:scope,grant:access)
+            return (reference,try XCTUnwrap(details))
+        }
+        let second=try await authorize(1)
+        XCTAssertEqual(cases.invalid.count,16)
+        for text in cases.invalid {
+            let status=await service.requestBooking(Data(text.utf8),scope:scope,grant:second)
+            XCTAssertNil(status.card_ref)
+        }
+        for value in ["-3900",String(Int64.max)] {
+            let grant=try await authorize(1)
+            let text=cases.difference.replacingOccurrences(of:"-3900",with:value)
+            let (id,card)=try await inspect(text,grant)
+            XCTAssertFalse(card.canConfirm)
+            XCTAssertEqual(card.difference,Decimal(Int64(value)!)+3800)
+            do { try await service.confirmBookingFromNativeView(id,scope:scope,grant:grant);XCTFail() }
+            catch FinanceError.denied {}
+            await service.cancelBookingFromNativeView(id,grant:grant)
+        }
+        for (index,raw) in [cases.prior,cases.match].enumerated() {
+            let grant=try await authorize(index+1)
+            let (id,card)=try await inspect(raw,grant)
+            XCTAssertTrue(card.canConfirm)
+            try await service.confirmBookingFromNativeView(id,scope:scope,grant:grant)
+        }
+        let duplicate=try await authorize(3)
+        let (id,card)=try await inspect(cases.match,duplicate)
+        XCTAssertFalse(card.canConfirm)
+        await service.cancelBookingFromNativeView(id,grant:duplicate)
+        let saved=try await service.snapshot()
+        XCTAssertEqual(saved.history.count,3)
+        let checks=saved.history.values.compactMap { $0.command.reconciliation }
+        XCTAssertEqual(checks.count,2)
+        let active=try XCTUnwrap(PostingSearch().results(in:saved).first)
+        let edit=try ManualPosting(kind:.expense,funding:"bank",date:"2026-12-13",
+                                   lines:[.init(account:"food",minor:"3500")]).command(in:saved,replacing:active)
+        let preview=try await service.prepare(edit)
+        _=try await service.confirmFromNativeView(preview)
+        let revised=try await service.snapshot()
+        XCTAssertEqual(checks.filter { $0.matches(revised) }.map { $0.through },["2026-12-12"])
     }
 
     func testIncomeWithoutChannel() async throws {

@@ -237,6 +237,7 @@ actor FinanceService {
     private var pending: (preview: Preview, projection: Journal.Projection)?
     private var pendingCSV: JournalCSV.Ticket?
     private var bookingGrant: BookingGrant?
+    private var statementCard: StatementCard?
     private var bookingCard: (ref: String, preview: Preview, channel: String?, reviewed: Bool)?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -3139,6 +3140,7 @@ actor FinanceService {
 
     func prepare(_ mutation: Mutation) throws -> Preview {
         bookingCard = nil
+        statementCard = nil
         portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
@@ -3388,8 +3390,24 @@ extension FinanceService {
         }
     }
 
+    struct StatementReview: Sendable {
+        let account, through, currency: String
+        let book, reported: Int64
+        let difference: Decimal
+        let canConfirm: Bool
+    }
+    private struct StatementCard {
+        let ref: String
+        let review: StatementReview
+        let preview: Preview?
+        let expires: ContinuousClock.Instant
+        var reviewed = false
+    }
+
     struct NativeBooking: Sendable {
         let posting: Posting
+        let before: Posting?
+        let reversal: Bool
         let currency: Currency
         let channel: String?
     }
@@ -3407,6 +3425,8 @@ extension FinanceService {
     }
 
     func revokeBookingDraft() {
+        if let statementCard, let preview=statementCard.preview, pending?.preview.id == preview.id { pending = nil }
+        statementCard = nil
         if let bookingCard, pending?.preview.id == bookingCard.preview.id { pending = nil }
         bookingGrant = nil
         bookingCard = nil
@@ -3416,12 +3436,39 @@ extension FinanceService {
     func requestBooking(_ raw: Data, scope: FinanceSession.Scope, grant: BookingGrant?) -> BookingStatus {
         do {
             guard let grant, grant === bookingGrant, scope == session.scope, !Task.isCancelled,
-                  pending == nil, walletFile == nil, restoreDraft == nil, backupDraft == nil, portableDraft == nil
+                  pending == nil, statementCard == nil, walletFile == nil, restoreDraft == nil, backupDraft == nil, portableDraft == nil
             else { return BookingStatus() }
             let journal = try snapshot()
             guard journal.bookID == grant.book, journal.history.count == grant.revision else { return BookingStatus() }
             let intent = try BookingIntent(raw, aliases: grant.aliases, currency: journal.ledger.currency)
-            let preview = try prepare(intent.manual.command(in: journal))
+            if let check=intent.statement {
+                let comparison=try BalanceComparison(journal,account:check.account,through:check.through,balance:"0")
+                let difference=Decimal(check.minor)-Decimal(comparison.book)
+                let currency=journal.ledger.currency
+                var preview:Preview?
+                if difference==0 {
+                    let value=try Reconciliation(journal,account:check.account,through:check.through,balance:currency.display(check.minor))
+                    if !journal.history.values.contains(where:{ $0.command.reconciliation == value }) {
+                        preview=try prepare(Mutation(requestID:financeID(),bookID:journal.bookID,currency:currency,
+                                                     changes:[],reconciliation:value))
+                    }
+                }
+                let review=StatementReview(account:check.account,through:check.through,currency:currency.rawValue,
+                                           book:comparison.book,reported:check.minor,difference:difference,canConfirm:preview != nil)
+                let ref=financeID()
+                statementCard=StatementCard(ref:ref,review:review,preview:preview,expires:preview?.expires ?? now().advanced(by:.seconds(300)))
+                return try session.authorized(writing:true) {
+                    guard !Task.isCancelled else { revokeBookingDraft();return BookingStatus() }
+                    return BookingStatus(ref:ref)
+                }
+            }
+            let command: Mutation
+            if let manual = intent.manual {
+                command = try manual.command(in: journal, replacing: intent.target)
+            } else if let match = intent.target {
+                command = try match.reversal(in: journal)
+            } else { throw FinanceError.denied }
+            let preview = try prepare(command)
             let ref = financeID()
             bookingCard = (ref, preview, intent.channel, false)
             return try session.authorized(writing: true) {
@@ -3431,19 +3478,40 @@ extension FinanceService {
         } catch { return BookingStatus() }
     }
 
+    func statementForNativeView(_ ref:String,scope:FinanceSession.Scope,grant:BookingGrant) throws -> StatementReview? {
+        guard let item=statementCard else { return nil }
+        return try session.authorized(writing:true) {
+            guard grant === bookingGrant,session.scope==scope,state?.bookID==grant.book,
+                  state?.history.count==grant.revision,item.ref==ref,now()<item.expires,
+                  item.preview?.id==pending?.preview.id else { throw FinanceError.denied }
+            statementCard?.reviewed=true
+            return item.review
+        }
+    }
+
     func bookingForNativeView(_ ref: String, scope: FinanceSession.Scope, grant: BookingGrant) throws -> NativeBooking {
         try session.authorized(writing: true) {
             guard grant === bookingGrant, session.scope == scope, state?.bookID == grant.book,
                   state?.history.count == grant.revision, let card = bookingCard, card.ref == ref,
                   pending?.preview.id == card.preview.id, now() < card.preview.expires,
-                  let posting = card.preview.command.changes.first?.replacement else { throw FinanceError.denied }
+                  let change = card.preview.command.changes.first else { throw FinanceError.denied }
+            let before = state?.ledger.transactions.first { $0.id == change.txID }
+            guard let posting = change.replacement ?? before, (change.parent == nil) == (before == nil)
+            else { throw FinanceError.denied }
             bookingCard?.reviewed = true
-            return NativeBooking(posting: posting, currency: card.preview.command.currency, channel: card.channel)
+            return NativeBooking(posting: posting, before: before, reversal: change.replacement == nil,
+                                 currency: card.preview.command.currency, channel: card.channel)
         }
     }
 
     func confirmBookingFromNativeView(_ ref: String, scope: FinanceSession.Scope, grant: BookingGrant) throws {
         try session.authorized(writing: true) {}
+        if let item=statementCard {
+            guard item.reviewed,let preview=item.preview,
+                  try statementForNativeView(ref,scope:scope,grant:grant)?.canConfirm==true else { throw FinanceError.denied }
+            _=try confirmFromNativeView(preview)
+            return
+        }
         guard bookingCard?.reviewed == true else { throw FinanceError.denied }
         _ = try bookingForNativeView(ref, scope: scope, grant: grant)
         guard let card = bookingCard else { throw FinanceError.stale }
@@ -3451,7 +3519,7 @@ extension FinanceService {
     }
 
     func cancelBookingFromNativeView(_ ref: String, grant: BookingGrant) {
-        if grant === bookingGrant, bookingCard?.ref == ref { revokeBookingDraft() }
+        if grant === bookingGrant, bookingCard?.ref == ref || statementCard?.ref == ref { revokeBookingDraft() }
     }
 }
 
