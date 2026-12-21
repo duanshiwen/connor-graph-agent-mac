@@ -152,7 +152,11 @@ final class ImportBatchTests: XCTestCase, @unchecked Sendable {
         var cancelled = batch
         XCTAssertEqual(try cancelled.consume(event(v.cancel)), .cancelled)
         XCTAssertEqual(try cancelled.consume(event(v.cancel)), .cancelled)
-        XCTAssertThrowsError(try cancelled.consume(event(v.b)))
+        XCTAssertEqual(try cancelled.consume(event(v.b)), .cancelled)
+        XCTAssertThrowsError(try cancelled.consume(event(different)))
+        var bad = v.b
+        bad["digest"] = String(repeating: "0", count: 64)
+        XCTAssertThrowsError(try cancelled.consume(event(bad)))
         XCTAssertThrowsError(try cancelled.consume(event(v.manifest)))
         XCTAssertEqual(try batch.consume(event(v.manifest)), .missing([1]))
         XCTAssertThrowsError(try batch.consume(event(v.cancel)))

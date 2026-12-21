@@ -63,7 +63,7 @@ struct ImportBatchInbox: Codable {
         let result = try projection.consume(event, recordID: record.recordId)
         accepted[cursor] = batch
         switch event.payload {
-        case .part: try inbox.mark(cursor, as: .stagedBlock)
+        case .part: try inbox.mark(cursor, as: result == .cancelled ? .applied : .stagedBlock)
         case .commit:
             waiting[batch, default: []].insert(cursor)
             try inbox.mark(cursor, as: .missingDependencies)

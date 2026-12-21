@@ -17,7 +17,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
 
     override func tearDown() { try? FileManager.default.removeItem(at: root) }
 
-    private func service(epoch: String = "1", reopen: Bool = false) throws -> FinanceService {
+    private func service(epoch: String = "1", reopen: Bool = false, at destination: URL? = nil) throws -> FinanceService {
+        let file = destination ?? self.file
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let scope = FinanceSession.Scope(owner: "42", device: device, session: financeID(), epoch: epoch, generation: 1)
         let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
@@ -273,7 +274,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(records.count, 3)
             let scope = FinanceSession.Scope(owner: "42", device: device, session: financeID(), epoch: "1", generation: 1)
             let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
-            let service = FinanceService(isolated: seed, file: root.appendingPathComponent(financeID()),
+            let destination = root.appendingPathComponent(financeID())
+            let service = FinanceService(isolated: seed, file: destination,
                                          session: session, sourceKey: source, testKey: master)
             let deliveries = records.enumerated().map { i, item in
                 FinanceInbox.Delivery(cursor: String(i + 1), deviceId: device, recordId: item.recordId, envelope: item.envelope)
@@ -295,6 +297,25 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(journal.ledger.transactions.count, 501)
             XCTAssertEqual(journal.history.count, 1)
             XCTAssertEqual(try journal.summary().expense, 50100)
+            await service.lock()
+            let resumed = try self.service(reopen: true, at: destination)
+            let previous = try await resumed.reviewImportBatch(id, scope: resumed.session.scope)
+            XCTAssertNil(previous.approval)
+            XCTAssertEqual(previous.previous, receipt)
+            let (plan, removal) = try await resumed.reviewWithdrawal(receipt, revision: 1)
+            XCTAssertTrue(plan.review.isEmpty)
+            let undo = try XCTUnwrap(removal)
+            XCTAssertEqual(undo.command.changes.count, 501)
+            XCTAssertEqual(undo.after.expense, 0)
+            _ = try await resumed.confirmFromNativeView(undo)
+            await resumed.lock()
+            let final = try self.service(reopen: true, at: destination)
+            let replay = try await final.reviewImportBatch(id, scope: final.session.scope)
+            XCTAssertNil(replay.approval)
+            XCTAssertEqual(replay.previous, receipt)
+            let restored = try await final.snapshot()
+            XCTAssertEqual(restored.history.count, 2)
+            XCTAssertEqual(try restored.summary().expense, 0)
         }
         print("Accepted six import batches from authenticated envelopes")
     }

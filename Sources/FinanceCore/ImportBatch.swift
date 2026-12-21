@@ -205,7 +205,8 @@ struct ImportBatchProjection: Codable, Sendable {
             batch.receivedIDs = nil
             batch.cancelled = true
         case let .part(index, part):
-            guard !batch.cancelled else { throw FinanceError.stale }
+            // A validated late block cannot reactivate a cancelled batch or stall the cursor.
+            if batch.cancelled { return .cancelled }
             if let prior = batch.parts[index] {
                 guard prior == part, batch.receivedIDs?[index] == recordID else { throw FinanceError.corrupt }
                 return batch.status
