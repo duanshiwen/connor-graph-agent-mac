@@ -1,0 +1,89 @@
+#if FINANCE_ISOLATED_TESTS
+import XCTest
+import CryptoKit
+@testable import FinanceCore
+
+final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
+    private func reconciled(_ opening: Int64) throws -> Journal {
+        var j = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                        accounts: ["bank": .asset, "opening": .equity, "video": .expense], liquid: ["bank"])
+        let tx = try Posting(id: "initial", business_date: "2026-01-01",
+                             entries: [Entry("bank", opening), Entry("opening", -opening)])
+        _ = try j.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                                 changes: [Revision(txID: tx.id, parent: nil, replacement: tx)]), sync: false)
+        let check = try Reconciliation(j, account: "bank", through: "2026-12-31", balance: String(opening / 100))
+        _ = try j.apply(Mutation(requestID: "statement", bookID: j.bookID, currency: .CNY,
+                                 changes: [], reconciliation: check), sync: false)
+        return j
+    }
+
+    private func goals(_ reserve: Int64) -> [SavingsGoal] {
+        [SavingsGoal(id: "10000000-0000-4000-8000-000000000001", name: "旅行",
+                     target: 80000, allocated: 60000, due: "2027-03-31"),
+         SavingsGoal(id: "10000000-0000-4000-8000-000000000002", name: "应急金",
+                     target: 50000, allocated: reserve, due: "2027-02-28")]
+    }
+
+    func testSavingsApprovalReplayReleaseAndInvalidation() async throws {
+        let j = try reconciled(100000)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let key = SymmetricKey(size: .bits256)
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: j, file: file, session: session, testKey: key)
+        XCTAssertThrowsError(try j.savingsMutation(statement: "statement", goals: goals(40001)))
+        XCTAssertThrowsError(try j.savingsMutation(statement: "statement", goals: goals(0) + goals(0)))
+        let draft = try await service.prepareSavings(statement: "statement", goals: goals(30000))
+        XCTAssertEqual(draft.before, draft.after)
+        XCTAssertEqual(draft.command.savings?.available, 10000)
+        let receipt = try await service.confirmFromNativeView(draft)
+        let duplicate = try await service.confirmFromNativeView(draft)
+        XCTAssertEqual(receipt, duplicate)
+        let release = try await service.prepareSavings(statement: "statement", goals: goals(0))
+        _ = try await service.confirmFromNativeView(release)
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+        let plain = try AES.GCM.open(box, using: key, authenticating: session.storageBinding)
+        var restored = try JSONDecoder().decode(Journal.self, from: plain).verifiedReplay()
+        let review = restored.savingsReview(account: "bank")
+        XCTAssertEqual(review.available, 40000)
+        XCTAssertEqual(review.history.count, 2)
+        XCTAssertEqual(try restored.summary(), try j.summary())
+        XCTAssertTrue(restored.pendingSeal.isEmpty)
+        let void = Revision(txID: "initial", parent: restored.heads["initial"], replacement: nil)
+        _ = try restored.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                                        changes: [void]), sync: false)
+        XCTAssertNil(restored.savingsReview(account: "bank").available)
+        XCTAssertThrowsError(try restored.verifiedForecast(statement: "statement", through: "2027-06-30",
+                                                           income: 0, extra: 0))
+    }
+
+    func testVerifiedScheduleAndIntermediateOverflow() throws {
+        var j = try reconciled(1000000)
+        let plan = MonthlyPlan(id: "subscription", version: "1", anchor: "2027-01-31", through: "2027-06-30",
+                               currency: .CNY, minor: 10000, funding: "bank", target: "video",
+                               reminderDevice: "device", leadDays: 1)
+        var schedule = try PaymentSchedule(plan)
+        func save(_ schedule: PaymentSchedule) throws {
+            let revision = try j.scheduleRevision(schedule)
+            _ = try j.apply(Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
+                                     changes: [], schedule: revision), sync: false)
+        }
+        func forecast() throws -> [VerifiedMonth] {
+            try j.verifiedForecast(statement: "statement", through: "2027-06-30", income: 300000, extra: 490000)
+        }
+        try save(schedule)
+        XCTAssertEqual(try forecast().map(\.closing), [800000,600000,400000,200000,0,-200000])
+        try schedule.apply(.skip, original: "2027-02-28", in: j)
+        try save(schedule)
+        XCTAssertEqual(try forecast().map(\.closing), [800000,610000,410000,210000,10000,-190000])
+        try schedule.apply(.postpone("2027-04-02"), original: "2027-03-31", in: j)
+        try save(schedule)
+        XCTAssertEqual(try forecast().map(\.unpaid), [10000,0,0,20000,10000,10000])
+        XCTAssertThrowsError(try j.verifiedForecast(statement: "statement", through: "2027-06-30",
+                                                    income: .max, extra: .max))
+        XCTAssertThrowsError(try j.verifiedForecast(statement: "statement", through: "2027-06-29",
+                                                    income: 0, extra: 0))
+    }
+}
+#endif

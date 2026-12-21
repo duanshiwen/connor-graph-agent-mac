@@ -235,6 +235,20 @@ final class FinanceViewModel {
         }
     }
 
+    func preparePlanning(_ command: Mutation) async {
+        guard !busy, !locked, !hidden, preview == nil, command.savings != nil || command.schedule != nil else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await service.prepare(command)
+            guard !hidden, !locked else { await service.cancel(); return }
+            message = ""
+            preview = result
+        } catch {
+            if !locked { message = "请重新核对账户、计划和当前版本。" }
+        }
+    }
+
     func prepareScenario(_ scenario: CashScenario, parent: String?) async {
         guard !busy, !locked, !hidden else { return }
         busy = true
@@ -425,7 +439,9 @@ final class FinanceViewModel {
 struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
         case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", originals = "凭证原件", reports = "月报", backup = "备份与恢复"
-        case scenarios = "现金情景"
+        case planning = "储蓄与现金预测"
+        case payments = "付款计划"
+        case scenarios = "手工现金情景"
         case watch = "自选与投资笔记"
         case budgets = "月度预算"
         case trends = "收支趋势"
@@ -477,6 +493,15 @@ struct FinanceWorkspace: View {
                             case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j, service: model.service)
+                            case .payments:
+                                if model.hidden { Text("显示金额后可查看付款计划。") }
+                                else { PaymentPlanWorkspace(model: model, journal: j, device: model.service.session.scope.device) }
+                            case .planning:
+                                if model.hidden { Text("显示金额后可查看储蓄与现金预测。") }
+                                else {
+                                    VerifiedPlanningView(model: model, journal: j, service: model.service)
+                                        .id(j.history.count)
+                                }
                             case .scenarios: CashScenarioView(model: model, journal: j)
                             case .watch: WatchWorkspace(model: model, journal: j)
                             case .budgets: BudgetWorkspace(model: model, journal: j)
@@ -664,6 +689,10 @@ struct FinanceWorkspace: View {
                 Section("待人工复核，保留不动 · \(withdrawal.review.count) 项") {
                     ForEach(withdrawal.review, id: \.self) { id in Text(id) }
                 }
+            } else if let revision = p.command.schedule {
+                PaymentPlanConfirmation(model: model, journal: journal, schedule: revision.schedule)
+            } else if let savings = p.command.savings {
+                SavingsConfirmation(model: model, journal: journal, revision: savings)
             } else if let plan = p.command.budget?.budget.plan {
                 Section("核对各月预算") {
                     BudgetDetails(model: model, journal: journal, plan: plan)
@@ -755,6 +784,10 @@ struct FinanceWorkspace: View {
                 }.frame(minHeight: 48)
             } else if p.command.bankEvidence != nil {
                 Button("确认核对变更") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.schedule != nil {
+                Button("确认本机付款计划") { Task { await model.confirm() } }.frame(minHeight: 48)
+            } else if p.command.savings != nil {
+                Button("确认本机分配") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.budget != nil {
                 Button("确认保存预算") { Task { await model.confirm() } }.frame(minHeight: 48)
             } else if p.command.observation != nil {

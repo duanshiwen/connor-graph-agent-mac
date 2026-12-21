@@ -36,6 +36,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var withdrawal: ImportWithdrawal? = nil
     var preferences: PreferenceRevision? = nil
     var account: AccountRevision? = nil
+    var savings: SavingsRevision? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -91,13 +92,20 @@ struct Journal: Codable, Sendable {
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
               !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil ||
-                 mutation.observation != nil || mutation.preferences != nil || mutation.account != nil)
+                 mutation.observation != nil || mutation.preferences != nil || mutation.account != nil || mutation.savings != nil)
         else { throw FinanceError.denied }
         if let existing = history[mutation.requestID] {
             guard existing.command == mutation else { throw FinanceError.duplicate }
             return existing.id
         }
 
+        if let savings = mutation.savings {
+            guard !sync, try savingsMutation(statement: savings.statement, goals: savings.goals,
+                                             request: mutation.requestID) == mutation else { throw FinanceError.stale }
+            history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                     reversals: [], sequence: history.count + 1)
+            return operationID
+        }
         if let revision = mutation.account {
             guard !sync, try accountMutation(revision, request: mutation.requestID, replaying: replaying) == mutation
             else { throw FinanceError.denied }

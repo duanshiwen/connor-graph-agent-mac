@@ -20,7 +20,7 @@ struct CashScenarioDetail: View {
     var body: some View {
         if let projection = try? value.project() {
             Text(value.name).font(.headline)
-            LabeledContent("已核对期初", value: model.money(Int64(value.opening)))
+            LabeledContent("手工期初", value: model.money(Int64(value.opening)))
             Text(projection.firstShortfall.map { "第 \($0) 个月首次出现缺口" } ?? "测算期内月末均无缺口")
             ForEach(value.months.indices, id: \.self) { i in
                 DisclosureGroup("第 \(i + 1) 个月末 · " + model.money(projection.balances[i])) {
@@ -81,7 +81,8 @@ struct CashScenarioView: View {
                 Section("本机测算 · " + currency.rawValue) {
                     TextField("情景名称", text: $name)
                     TextField("期初余额", text: $opening).onChange(of: opening) { _, _ in verified = false }
-                    Toggle("我已核对期初余额", isOn: $verified)
+                    Toggle("我已检查手工输入的期初金额", isOn: $verified)
+                    Text("这里仅做假设测算。使用账户核对结果和付款计划，请打开「储蓄与现金预测」。")
                     Text("已结算项目、内部转账和目标分配不计入测算。")
                     Button("新建空白情景") { load(nil, head: nil) }.frame(minHeight: 48)
                 }

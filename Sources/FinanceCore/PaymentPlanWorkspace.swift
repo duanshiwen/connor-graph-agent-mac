@@ -1,0 +1,138 @@
+import SwiftUI
+
+struct PaymentPlanConfirmation: View {
+    let model: FinanceViewModel
+    let journal: Journal
+    let schedule: PaymentSchedule
+
+    var body: some View {
+        let plan = schedule.plan
+        Section("核对付款计划") {
+            Text(journal.accountLabel(plan.funding) + " → " + journal.accountLabel(plan.target))
+            LabeledContent("每期", value: model.money(plan.minor))
+            Text("只保存计划，不会自动扣款、发送通知或另记流水。")
+            ForEach(schedule.occurrences, id: \.id) { due in
+                VStack(alignment: .leading) {
+                    LabeledContent(due.due, value: due.skipped ? "已跳过" : due.unpaid ? "未付" : "已匹配")
+                    if due.id.original != due.due { Text("原定 " + due.id.original) }
+                    if let id = due.matched, let tx = journal.ledger.transactions.first(where: { $0.id == id }) {
+                        Text(tx.business_date + " · " + (tx.note ?? "") + " · " + id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct PaymentPlanWorkspace: View {
+    let model: FinanceViewModel
+    let journal: Journal
+    let device: String
+    @State private var funding = ""
+    @State private var target = ""
+    @State private var first = ""
+    @State private var through = ""
+    @State private var amount = ""
+
+    private func accounts(_ kinds: [AccountKind]) -> [String] {
+        journal.ledger.accounts.compactMap { id, kind in
+            kinds.contains(kind) && !journal.archived.contains(id) ? id : nil
+        }.sorted()
+    }
+
+    private func prepare(_ schedule: PaymentSchedule) throws {
+        let revision = try journal.scheduleRevision(schedule)
+        let command = Mutation(requestID: financeID(), bookID: journal.bookID,
+                               currency: journal.ledger.currency, changes: [], schedule: revision)
+        Task { await model.preparePlanning(command) }
+    }
+
+    private func create() {
+        do {
+            let plan = try MonthlyPlan(id: financeID(), version: "1", anchor: first, through: through,
+                                       currency: journal.ledger.currency, minor: journal.ledger.currency.parse(amount),
+                                       funding: funding, target: target, reminderDevice: device, leadDays: 0)
+            try prepare(PaymentSchedule(plan))
+        } catch { model.message = "请检查账户、日期和每期金额。" }
+    }
+
+    var body: some View {
+        List {
+            Section("每月订阅或还款") {
+                Picker("付款账户", selection: $funding) {
+                    Text("请选择").tag("")
+                    ForEach(accounts([.asset]), id: \.self) { id in Text(journal.accountLabel(id)).tag(id) }
+                }.frame(minHeight: 48)
+                Picker("费用或负债", selection: $target) {
+                    Text("请选择").tag("")
+                    ForEach(accounts([.expense,.liability]), id: \.self) { id in Text(journal.accountLabel(id)).tag(id) }
+                }.frame(minHeight: 48)
+                TextField("每期金额 · " + journal.ledger.currency.rawValue, text: $amount)
+                TextField("首次到期 YYYY-MM-DD", text: $first)
+                TextField("计划截至 YYYY-MM-DD", text: $through)
+                Text("短月按月末到期，之后仍按首次到期的日号计算。")
+                Button("预览新计划") { create() }.frame(minHeight: 48)
+            }
+            ForEach((journal.scheduleRequests ?? [:]).keys.sorted(), id: \.self) { id in
+                if let review = try? journal.scheduleReview(id) {
+                    let plan = review.schedule.plan
+                    Section(journal.accountLabel(plan.funding) + " → " + journal.accountLabel(plan.target)) {
+                        Text(plan.anchor + " 起 · 每期 " + model.money(plan.minor))
+                        ForEach(review.schedule.occurrences, id: \.id) { due in
+                            PaymentOccurrenceEditor(model: model, journal: journal, due: due,
+                                                    review: review, prepare: prepare)
+                        }
+                    }
+                } else { Text("此计划需要重新核对。") }
+            }
+        }.disabled(model.busy)
+    }
+}
+
+private struct PaymentOccurrenceEditor: View {
+    let model: FinanceViewModel
+    let journal: Journal
+    let due: PaymentSchedule.Due
+    let review: ScheduleReview
+    let prepare: (PaymentSchedule) throws -> Void
+    @State private var postponed = ""
+    @State private var selected = ""
+
+    private var candidates: [Posting] {
+        let plan = review.schedule.plan
+        return journal.ledger.transactions.filter { tx in
+            tx.original_tx_id == nil && tx.entries.contains { $0.account == plan.funding && $0.amount == -plan.minor }
+                && tx.entries.contains { $0.account == plan.target && $0.amount > 0 }
+        }.sorted { ($0.business_date, $0.id) > ($1.business_date, $1.id) }
+    }
+
+    private func change(_ action: PaymentSchedule.Action) {
+        do {
+            var next = review.schedule
+            try next.apply(action, original: due.id.original, in: journal)
+            try prepare(next)
+        } catch { model.message = "请核对延期日期和流水，已匹配的付款不能重复使用。" }
+    }
+
+    var body: some View {
+        let status = review.stale.contains(due.id) ? "需复核" : due.skipped ? "已跳过" : due.unpaid ? "未付" : "已付"
+        DisclosureGroup(due.due + " · " + status) {
+            if due.due != due.id.original { Text("原定 " + due.id.original) }
+            if due.unpaid {
+                TextField("延期至 YYYY-MM-DD", text: $postponed)
+                Button("预览延期") { change(.postpone(postponed)) }.frame(minHeight: 48)
+                Button("预览跳过本期") { change(.skip) }.frame(minHeight: 48)
+                Picker("已付流水", selection: $selected) {
+                    Text("请选择").tag("")
+                    ForEach(candidates) { tx in
+                        Text(tx.business_date + " · " + (tx.note ?? "") + " · " + tx.id).tag(tx.id)
+                    }
+                }.frame(minHeight: 48)
+                Button("预览匹配") { change(.match(selected)) }.disabled(selected.isEmpty).frame(minHeight: 48)
+            } else if let id = due.matched {
+                Text("已匹配 " + id)
+                Button("预览解除匹配") { change(.unmatch) }.frame(minHeight: 48)
+            }
+        }.buttonStyle(.borderless)
+    }
+}
