@@ -126,7 +126,19 @@ actor WritableBranches {
         let copy = try service(entry)
         defer { copy.session.revoke() }
         _ = try await copy.verifyBranch(entry.documents)
-        let ledger = try EntityLedger(audit.projection(await copy.snapshot()))
+        let projection = try audit.projection(await copy.snapshot())
+        if !projection.conflicts.isEmpty {
+            var lines = ["仅在本机裁决，原始争议记录保留。"]
+            for id in projection.options.keys.sorted() {
+                for op in projection.options[id]!.keys.sorted() {
+                    let cell = projection.options[id]![op]!
+                    lines.append("\(id)=\(op)\n\(cell.kind) · \(cell.value)")
+                }
+            }
+            try session.authorized {}
+            return lines.joined(separator: "\n")
+        }
+        let ledger = try EntityLedger(projection)
         let rows = ledger.ledger.transactions.suffix(50).map { tx in
             let lines = tx.entries.map { "\($0.account) \($0.amount)" }.joined(separator: " / ")
             return "\(tx.business_date) · \(tx.id) · \(lines)"
@@ -193,7 +205,11 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(), fields: fields)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?) async throws -> LocalPreview {
+    func prepareLocalDecision(_ selection: [String:String]) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(), fields: nil, selection: selection)
+    }
+
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -208,21 +224,30 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let fields { edit = try EntityEntry.budget(before, book: book, fields: fields) }
+        if let selection { edit = try before.combine(selection, book: book) }
+        else if let fields { edit = try EntityEntry.budget(before, book: book, fields: fields) }
         else { edit = try input.edit(before, journal: journal) }
         var changes = audit.localChanges ?? []
         changes.append(try JSONEncoder().encode(edit))
         audit.localChanges = changes
-        let after = try EntityLedger(audit.projection(journal))
+        let projection = try audit.projection(journal)
         let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit)
         try updated.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
         let next = Entry(id: entry.id, source: entry.source, proof: entry.proof,
                          documents: summary.originalIDs ?? entry.documents, frozen: updated)
-        let row = edit.body.changes[0]
-        let previous = before.values[row[0]]?.value ?? "新增"
-        var detail = "\(row[0]) · \(previous) → \(row[3])\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。仅在独立副本续记，不会发送。"
-        if !after.budgets.isEmpty {
-            detail += "\n原各期\n" + (try EntityLedger(before)).budgetSummary + "\n变更后各期\n" + after.budgetSummary
+        var detail = edit.body.changes.map { row in
+            let previous = before.values[row[0]]?.value ?? "无有效值"
+            return "\(row[0]) · \(previous) → \(row[3])"
+        }.joined(separator: "\n")
+        detail += "\n争议 \(before.conflicts.count) → \(projection.conflicts.count)。仅在独立副本保存，不会发送。"
+        if projection.conflicts.isEmpty {
+            let after = try EntityLedger(projection)
+            guard after.ledger.currency == journal.ledger.currency else { throw FinanceError.invalid }
+            detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
+            if !after.budgets.isEmpty {
+                if before.conflicts.isEmpty { detail += "\n原各期\n" + (try EntityLedger(before)).budgetSummary }
+                detail += "\n变更后各期\n" + after.budgetSummary
+            }
         }
         try session.authorized(writing: true) {}
         let result = LocalPreview(token: financeID(), detail: detail)

@@ -81,7 +81,9 @@ extension FrozenEntityEvidence.Audit {
         if let localChanges {
             guard !localChanges.isEmpty, inputs.count + localChanges.count <= 16384 else { throw FinanceError.corrupt }
             let base = try EntityStream.replay(edits, book: journal.bookID)
-            _ = try EntityLedger(base)
+            guard base.waiting.isEmpty else { throw FinanceError.stale }
+            var unresolved = base.conflicts
+            if unresolved.isEmpty { _ = try EntityLedger(base) }
             var current = base.values.mapValues { $0.operation }
             var revisions = [String]()
             let original = try edits.map { try EntityStream.parse($0, book: journal.bookID) }
@@ -89,7 +91,22 @@ extension FrozenEntityEvidence.Audit {
             for bytes in localChanges {
                 let edit = try EntityStream.parse(bytes, book: journal.bookID)
                 let row = edit.body.changes[0]
-                guard edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget","account","category","mapping","rule"].contains(row[1]),
+                if edit.kind == "entity.resolve" {
+                    guard edit.dependencies.isEmpty, !unresolved.isDisjoint(with: edit.affected_ids),
+                          Set(edit.affected_ids) == base.linked(row[0]),
+                          operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
+                    else { throw FinanceError.corrupt }
+                    for change in edit.body.changes {
+                        guard change[1] != "source", EntityStream.parents(change) == base.heads[change[0]],
+                              base.options[change[0]]?.values.contains(where: { $0.kind == change[1] && $0.value == change[3] }) == true
+                        else { throw FinanceError.corrupt }
+                        current[change[0]] = edit.op_id
+                    }
+                    unresolved.subtract(edit.affected_ids)
+                    revisions.append(edit.op_id)
+                    continue
+                }
+                guard unresolved.isEmpty, edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget","account","category","mapping","rule"].contains(row[1]),
                       row[2] == (current[row[0]] ?? ""), edit.dependencies.allSatisfy(operations.contains),
                       operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
                 else { throw FinanceError.corrupt }
@@ -110,7 +127,7 @@ extension FrozenEntityEvidence.Audit {
             guard !cuts.isEmpty else { throw FinanceError.corrupt }
             _ = try view.months(period, cuts: cuts, book: journal.bookID)
         }
-        if localChanges != nil { _ = try EntityLedger(view) }
+        if localChanges != nil, view.conflicts.isEmpty { _ = try EntityLedger(view) }
         var sources = [String:[ImportSourceReview.Member]]()
         var seen = Set<String>(), operations = Set<String>(), commands = Set<String>()
         var complete = !batches.isEmpty
