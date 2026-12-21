@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import XCTest
+import CryptoKit
 @testable import FinanceCore
 
 final class EntityStreamTests: XCTestCase {
@@ -9,6 +10,41 @@ final class EntityStreamTests: XCTestCase {
         let operations: [EntityStream.Edit]
         let cases: [Case]
     }
+    func testEntityEnvelopeExchange() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let key = SymmetricKey(data: Data(repeating: 7, count: 32))
+        let local = try sample.operations.map {
+            try FinanceRecord.seal(JSONEncoder().encode($0), owner: "42", epoch: "1", version: "1", key: key)
+        }
+        var groups = [local]
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["CONNOR_ENTITY_EXPORT"] {
+            try JSONEncoder().encode(local).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        if let path = env["CONNOR_ENTITY_INTEROP"] {
+            for name in ["mac","ios","android","harmony","linux","windows"] {
+                let file = URL(fileURLWithPath: path).appendingPathComponent(name+".json")
+                groups.append(try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file)))
+            }
+        }
+        var mixed = [Data]()
+        for group in groups {
+            let packets = try group.map { try $0.open(owner: "42", epoch: "1", key: key) }
+            guard packets.count == 7 else { throw FinanceError.invalid }
+            mixed += packets
+            for scenario in sample.cases {
+                let result = try EntityStream.replay(scenario.order.reversed().map { packets[$0] }, book: sample.book)
+                XCTAssertEqual(result.conflicts.count, scenario.conflicts)
+                XCTAssertEqual(result.waiting.count, scenario.waiting)
+                XCTAssertEqual(result.values.values.first { $0.kind == "category" }?.value, "餐饮"+scenario.amount)
+            }
+        }
+        let result = try EntityStream.replay(Array(mixed.reversed()), book: sample.book)
+        XCTAssertEqual(result.values.values.first { $0.kind == "category" }?.value, "餐饮115")
+        if groups.count == 7 { print("Accepted six entity streams") }
+    }
+
     func testConcurrentResolutionAndMissingDependencies() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
         let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
