@@ -354,6 +354,7 @@ actor WritableBranches {
         else if let fields { edit = try EntityEntry.budget(before, book: book, fields: fields) }
         else { edit = try input.edit(before, journal: journal) }
         guard before.waiting.isEmpty, before.conflicts.isEmpty || edit.kind=="entity.resolve" else { throw FinanceError.stale }
+        try before.requireReviewedChoice(edit)
         var changes = audit.localChanges ?? []
         changes.append(try JSONEncoder().encode(edit))
         audit.localChanges = changes

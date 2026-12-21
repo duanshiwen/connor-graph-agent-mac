@@ -725,6 +725,7 @@ actor FinanceService {
         let body = try open(candidate)
         let edit = try EntityStream.parse(body, book: book)
         guard before.waiting.isEmpty, before.conflicts.isEmpty || edit.kind=="entity.resolve" else { throw FinanceError.stale }
+        try before.requireReviewedChoice(edit)
         if before.conflicts.isEmpty, before.values.values.contains(where: { $0.kind=="preference" }),
            try !EntityLedger(before,isolatedSubtotal:true).excluded.isEmpty {
             try EntityLedger.requireCorrection(edit,in:before)

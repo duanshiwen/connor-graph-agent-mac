@@ -392,6 +392,18 @@ struct EntityStream: Equatable, Sendable {
     private var components = [String:Set<String>]()
     func linked(_ id: String) -> Set<String> { components[id] ?? [] }
 
+    func requireReviewedChoice(_ edit:Edit) throws {
+        guard edit.kind=="entity.resolve",values.values.contains(where:{ $0.kind=="preference" }) else { return }
+        let selected=Set(edit.affected_ids)
+        guard edit.dependencies.isEmpty,selected.isSubset(of:conflicts) else { throw FinanceError.stale }
+        for row in edit.body.changes {
+            let group=linked(row[0])
+            guard !group.isEmpty,group.isSubset(of:selected),EntityStream.parents(row)==heads[row[0]] else { throw FinanceError.stale }
+            if row[1]=="source" { continue }
+            guard options[row[0]]?.values.contains(where:{ $0.kind==row[1] && $0.value==row[3] })==true else { throw FinanceError.stale }
+        }
+    }
+
     func combine(_ selected: [String:String], book: String) throws -> Edit {
         guard let first = selected.keys.first, selected.count <= 64,
               linked(first) == Set(selected.keys) else { throw FinanceError.stale }

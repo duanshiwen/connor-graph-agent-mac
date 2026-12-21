@@ -1767,9 +1767,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try view().month("2024-03").refunds.isEmpty)
     }
 
-    private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ selected:String) async throws {
+    private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ picks:[String]) async throws {
         let before=try await host.inspectEntities(access)
-        let id=try XCTUnwrap(before.conflicts.first)
+        XCTAssertEqual(before.conflicts.count,picks.count)
         let draft=try await host.beginReviewedBackup(includingOriginals:false,access:access)
         let key=draft.material
         let graph=try await host.confirmSharedHistory(id:draft.id,reentered:key,includeFrozen:false)
@@ -1788,8 +1788,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             changes:[Revision(txID:expense.id,parent:nil,replacement:expense)])
         let detached=try await lab.current()
         do { _=try await detached.prepare(command); XCTFail() } catch FinanceError.stale {}
-        let decision=try await lab.prepareLocalDecision([id:selected])
-        try await lab.confirmLocal(decision.token)
+        for selected in picks {
+            let id=try XCTUnwrap(before.conflicts.first { before.options[$0]?[selected] != nil })
+            let decision=try await lab.prepareLocalDecision([id:selected])
+            try await lab.confirmLocal(decision.token)
+        }
         do { _=try await detached.prepare(command); XCTFail() } catch FinanceError.locked {}
         let unlocked=try await lab.current()
         _=try await unlocked.prepare(command)
@@ -1801,7 +1804,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let back=try await restored.prepareRollback(material:key)
         try await restored.confirm(back.token)
         let pending=try await restored.localSummary()
-        XCTAssertTrue(pending.contains(selected))
+        for selected in picks { XCTAssertTrue(pending.contains(selected)) }
         let forward=try await restored.prepareRollback(material:key)
         try await restored.confirm(forward.token)
         let file=try await restored.exportGraphs(material:key)
@@ -1818,7 +1821,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(current,before)
         let inbox=try await host.inboxSnapshot()
         XCTAssertTrue((inbox.pendingEntities?[seed.bookID] ?? []).isEmpty)
-        print("Accepted independent rollback of disputed 174 record history")
+        print("Accepted independent rollback of disputed history",picks.count)
     }
 
     func testBusinessFeedWithManifestFirst() async throws {
@@ -1877,7 +1880,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ledger.totals.balances["bank"],748)
         XCTAssertEqual(ledger.claims.values.first?.outstanding,30000)
         let scenarioEnv=ProcessInfo.processInfo.environment
-        if scenarioEnv["CONNOR_SCENARIO_AUTHOR"] != nil || scenarioEnv["CONNOR_SCENARIO_READ"] != nil {
+        if scenarioEnv["CONNOR_SCENARIO_AUTHOR"] != nil || (scenarioEnv["CONNOR_SCENARIO_READ"] != nil && scenarioEnv["CONNOR_BUSINESS_EDITS"]==nil) {
             let author=scenarioEnv["CONNOR_SCENARIO_AUTHOR"] ?? "windows"
             var fields=["trip","trip-"+author,"CNY","500","confirmed","3",
                 "1","00000000-0000-4000-8000-000000000001","income","100","open",
@@ -1977,7 +1980,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             print("watch author "+author)
             return
         }
-        if let folder=watchEnv["CONNOR_WATCH_READ"] {
+        if let folder=watchEnv["CONNOR_WATCH_READ"],watchEnv["CONNOR_BUSINESS_EDITS"]==nil {
             let auth=access(end)
             var selected=""
             for (i,name) in names.enumerated() {
@@ -2120,6 +2123,16 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     let ordinary=try EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2").edit(clean,journal:seed)
                     try await receive(host,156,162,162)
                     do { _=try await host.prepareEntity(JSONEncoder().encode(ordinary),access:auth); XCTFail() } catch FinanceError.stale {}
+                    let pending=try await host.inspectEntities(auth)
+                    let disputed=try XCTUnwrap(pending.conflicts.first)
+                    let valid=try pending.combine([disputed:selected],book:seed.bookID)
+                    var forged=valid.body.changes
+                    forged[0][3]="[\"void\"]"
+                    let badPick=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:seed.bookID,
+                        op_id:financeID(),command_id:financeID(),kind:"entity.resolve",affected_ids:valid.affected_ids,
+                        parents:valid.parents,dependencies:[],body:.init(changes:forged))
+                    do { _=try await host.prepareEntity(JSONEncoder().encode(badPick),access:auth); XCTFail() }
+                    catch FinanceError.stale {}
                     let stale=try await host.prepareEntityChoice(selected,access:auth)
                     try await receive(host,162,168,168)
                     let partial=try await host.inspectEntities(auth)
@@ -2131,7 +2144,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         try await receive(host,168,174,174)
                     }
                     if !missing {
-                        try await verifyMixedRollback(host,auth,selected)
+                        try await verifyMixedRollback(host,auth,[selected])
                     }
                     let choice=try await host.prepareEntityChoice(selected,access:auth)
                     let vote=try await host.confirmEntity(choice.ticket,access:auth)
@@ -2187,6 +2200,59 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     await host.lock()
                 }
                 print("Accepted 174 records with independent changes after six-way review")
+                if let watch=scenarioEnv["CONNOR_WATCH_READ"],let scenario=scenarioEnv["CONNOR_SCENARIO_READ"],
+                   let notices=scenarioEnv["CONNOR_MANIFEST_READ"] {
+                    var votes=[selected]
+                    for folder in [watch,scenario,notices] {
+                        for (i,name) in names.enumerated() {
+                            let file=URL(fileURLWithPath:folder).appendingPathComponent(name+".json")
+                            let data=try Data(contentsOf:file)
+                            let p:FinanceRecord
+                            if folder==notices { p=try JSONDecoder().decode(FinanceRecord.self,from:data) }
+                            else {
+                                p=try XCTUnwrap(JSONDecoder().decode([FinanceRecord].self,from:data).first)
+                                if name=="windows" { votes.append(try EntityStream.parse(p.open(owner:"42",epoch:"1",key:key),book:seed.bookID).op_id) }
+                            }
+                            rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:p.recordId,envelope:p.envelope))
+                        }
+                    }
+                    XCTAssertEqual(rows.count,192)
+                    let second=SymmetricKey(data:Data(repeating:31,count:32))
+                    for order in [votes,Array(votes.reversed())] {
+                        let host=try service(at:root.appendingPathComponent(financeID()))
+                        let auth=access(host)
+                        try await receive(host,0,100,156)
+                        try await receive(host,100,156,156)
+                        let old=try await host.prepareMonth("2024-03",access:auth)
+                        try await host.confirmMonth(old.ticket,access:auth)
+                        try await receive(host,156,186,192)
+                        try await receive(host,186,192,192)
+                        let rotated=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                            enabled:true,version:2,keys:["1":key,"2":second])
+                        try await verifyMixedRollback(host,rotated,order)
+                        for (i,candidate) in order.enumerated() {
+                            let draft=try await host.prepareEntityChoice(candidate,access:rotated)
+                            let vote=try await host.confirmEntity(draft.ticket,access:rotated)
+                            let body=try vote.open(owner:"42",epoch:"1",key:second)
+                            XCTAssertEqual(try EntityStream.parse(body,book:seed.bookID).parents.count,6)
+                            let step=try await host.inspectEntities(rotated)
+                            XCTAssertEqual(step.conflicts.count,2-i)
+                            XCTAssertEqual(step.originalOffers.count,1)
+                        }
+                        let result=try await host.inspectEntities(rotated)
+                        XCTAssertEqual(try result.month("2024-03").operations.count,185)
+                        let ledger=try EntityLedger(result)
+                        XCTAssertEqual(ledger.totals.knownAssets,72)
+                        XCTAssertEqual(ledger.totals.balances["bank"],502)
+                        XCTAssertEqual(ledger.totals.debt,480)
+                        XCTAssertEqual(try result.verifiedImports?.reviewedTotal(result),100)
+                        XCTAssertEqual(ledger.watches.values.first?.note,"note-windows")
+                        XCTAssertEqual(ledger.scenarios.values.first?.name,"trip-windows")
+                        XCTAssertEqual(try ledger.scenarios.values.first?.project().balances,[600,-50,-50])
+                        await host.lock()
+                    }
+                    print("Accepted 192 records and three independent decisions both ways")
+                }
             }
             return
         }
