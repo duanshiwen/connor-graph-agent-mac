@@ -68,6 +68,33 @@ final class ScheduleTests: XCTestCase {
         XCTAssertTrue(review.stale.isEmpty)
     }
 
+    func testSplitScheduledRepaymentSurvivesReplay() throws {
+        var journal = Journal(currency: .CNY, timezone: "Asia/Shanghai",
+                              accounts: ["bank": .asset,"card": .liability,"interest": .expense,"fee": .expense], liquid: ["bank"])
+        let date = "2024-02-29"
+        let plan = try PaymentSchedule(MonthlyPlan(id: "debt", version: "1", anchor: date, through: "2024-04-30",
+            currency: .CNY, minor: 2000, funding: "bank", target: "card", reminderDevice: "local", leadDays: 0))
+        let initial = try journal.scheduleRevision(plan)
+        _ = try journal.apply(Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY,
+                                      changes: [], schedule: initial), sync: false)
+        let fee = try Entry("fee",50)
+        XCTAssertThrowsError(try journal.paymentMutation(plan: "debt", original: date, day: date, separate: false,
+                                                        interest: Entry("interest",1950), fee: fee))
+        XCTAssertThrowsError(try journal.paymentMutation(plan: "debt", original: date, day: date, separate: false,
+                                                        interest: fee, fee: fee))
+        let command = try journal.paymentMutation(plan: "debt", original: date, day: date, separate: false,
+                                                  interest: Entry("interest",150), fee: fee)
+        _ = try journal.apply(command, sync: false, operationID: XCTUnwrap(command.schedule?.paid?.operation))
+        XCTAssertThrowsError(try journal.paymentMutation(plan: "debt", original: "2024-03-29", day: date, separate: false))
+        let copy = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(journal)).verifiedReplay()
+        let totals = try copy.ledger.statement(from: "2024-02-01", until: "2024-03-01", liquid: ["bank"])
+        XCTAssertEqual(totals.expense,200)
+        XCTAssertEqual(totals.balances["card"],1800)
+        XCTAssertEqual(totals.cashFlow,-2000)
+        XCTAssertEqual(totals.categories["interest"],150)
+        XCTAssertEqual(totals.categories["fee"],50)
+    }
+
     func testSharedTimeline() throws {
         let v = try ScheduleSample.load()
         let j = try v.journal()

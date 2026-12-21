@@ -15,6 +15,12 @@ struct PaymentPlanConfirmation: View {
             if let paid = payment {
                 Text("新增实际流水并匹配本期，不会发起转账。")
                 Text("原定 " + paid.original + " · 实付 " + paymentDate)
+                if paid.interest != nil || paid.fee != nil {
+                    let principal = plan.minor - (paid.interest?.amount ?? 0) - (paid.fee?.amount ?? 0)
+                    LabeledContent("本金", value: model.money(principal))
+                    if let item = paid.interest { LabeledContent("利息 · " + journal.accountLabel(item.account), value: model.money(item.amount)) }
+                    if let item = paid.fee { LabeledContent("手续费 · " + journal.accountLabel(item.account), value: model.money(item.amount)) }
+                }
                 if paid.separate { Text("已选择另记一笔，请再次核对同日同额流水。") }
             } else { Text("只保存计划，不会自动扣款、发送通知或另记流水。") }
             ForEach(schedule.occurrences, id: \.id) { due in
@@ -103,6 +109,30 @@ private struct PaymentOccurrenceEditor: View {
     let prepare: (PaymentSchedule) throws -> Void
     @State private var actual = ""
     @State private var separate = false
+    @State private var interest = ""
+    @State private var fee = ""
+    @State private var interestAccount = ""
+    @State private var feeAccount = ""
+
+    private func charges(_ title: String, amount: Binding<String>, account: Binding<String>) -> some View {
+        Group {
+            TextField("本期总额内的" + title + "（无则留空）", text: amount)
+                .onChange(of: amount.wrappedValue) { _,_ in separate = false }
+            Picker(title + "分类", selection: account) {
+                Text("请选择").tag("")
+                ForEach(journal.ledger.accounts.keys.sorted(), id: \.self) { id in
+                    if journal.ledger.accounts[id] == .expense && !journal.archived.contains(id) {
+                        Text(journal.accountLabel(id)).tag(id)
+                    }
+                }
+            }.onChange(of: account.wrappedValue) { _,_ in separate = false }
+        }
+    }
+
+    private func charge(_ value: String, _ code: String) throws -> Entry? {
+        guard !value.isEmpty else { return nil }
+        return try Entry(code, journal.ledger.currency.parse(value))
+    }
     @State private var postponed = ""
     @State private var selected = ""
 
@@ -132,11 +162,16 @@ private struct PaymentOccurrenceEditor: View {
                 Button("预览跳过本期") { change(.skip) }.frame(minHeight: 48)
                 TextField("实付日期 YYYY-MM-DD", text: $actual)
                     .onChange(of: actual) { _,_ in separate = false }
+                if journal.ledger.accounts[review.schedule.plan.target] == .liability {
+                    charges("利息", amount: $interest, account: $interestAccount)
+                    charges("手续费", amount: $fee, account: $feeAccount)
+                }
                 Toggle("已核对同日同额记录，确为另一笔", isOn: $separate)
                 Button("预览新增实付并匹配") {
                     do {
                         let command = try journal.paymentMutation(plan: review.schedule.plan.id, original: due.id.original,
-                                                                  day: actual, separate: separate)
+                                                                  day: actual, separate: separate,
+                                                                  interest: charge(interest,interestAccount), fee: charge(fee,feeAccount))
                         separate = false
                         Task { await model.preparePlanning(command) }
                     } catch FinanceError.duplicate { model.message = "有同日同额流水，请先核对是否可直接匹配。" }

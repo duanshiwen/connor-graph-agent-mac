@@ -217,7 +217,7 @@ struct Journal: Codable, Sendable {
         if let revision = mutation.schedule, let paid = revision.paid {
             guard !sync, operationID == paid.operation, let row = mutation.changes.first?.replacement,
                   try paymentMutation(plan: revision.schedule.plan.id, original: paid.original, day: row.business_date,
-                      separate: paid.separate, request: mutation.requestID, operation: operationID,
+                      separate: paid.separate, interest: paid.interest, fee: paid.fee, request: mutation.requestID, operation: operationID,
                       transaction: row.id) == mutation else { throw FinanceError.stale }
             var bare = mutation
             bare.schedule = nil

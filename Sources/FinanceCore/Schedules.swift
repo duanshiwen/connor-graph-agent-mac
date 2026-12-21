@@ -144,6 +144,8 @@ struct ScheduledPayment: Codable, Equatable, Sendable {
     let original, operation: String
     let revision: Int
     let separate: Bool
+    var interest: Entry? = nil
+    var fee: Entry? = nil
 }
 
 struct ScheduleRevision: Codable, Equatable, Sendable {
@@ -181,6 +183,7 @@ extension Journal {
     }
 
     func paymentMutation(plan id: String, original: String, day: String, separate: Bool,
+                         interest: Entry? = nil, fee: Entry? = nil,
                          request: String = financeID(), operation: String = financeID(),
                          transaction: String = financeID()) throws -> Mutation {
         guard let review = try scheduleReview(id), review.stale.isEmpty, validDate(day),
@@ -190,9 +193,22 @@ extension Journal {
               !history.values.contains(where: { $0.id == operation }) else { throw FinanceError.stale }
         var schedule = review.schedule
         let plan = schedule.plan
-        let lines = try [Entry(plan.target, plan.minor), Entry(plan.funding, -plan.minor)]
+        let charges = [interest,fee].compactMap { $0 }
+        var principal = plan.minor
+        if !charges.isEmpty {
+            guard ledger.accounts[plan.target] == .liability, ledger.accounts[plan.funding] == .asset,
+                  Set(charges.map(\.account)).count == charges.count else { throw FinanceError.invalid }
+            for charge in charges {
+                guard ledger.accounts[charge.account] == .expense, !archived.contains(charge.account),
+                      charge.amount > 0, charge.amount < principal else { throw FinanceError.invalid }
+                principal -= charge.amount
+            }
+        }
+        let lines = try [Entry(plan.target, principal)] + charges + [Entry(plan.funding, -plan.minor)]
         if !separate && ledger.transactions.contains(where: { row in
-            row.business_date == day && row.entries.count == 2 && lines.allSatisfy { row.entries.contains($0) }
+            row.business_date == day && row.original_tx_id == nil &&
+            row.entries.contains { $0.account == plan.funding && $0.amount == -plan.minor } &&
+            row.entries.contains { $0.account == plan.target && $0.amount > 0 }
         }) { throw FinanceError.duplicate }
         let posting = Posting(id: transaction, business_date: day, entries: lines)
         var command = Mutation(requestID: request, bookID: bookID, currency: ledger.currency,
@@ -201,7 +217,7 @@ extension Journal {
         _ = try staged.apply(command, sync: false, operationID: operation)
         try schedule.apply(.match(transaction), original: original, in: staged)
         var revision = try staged.scheduleRevision(schedule)
-        revision.paid = ScheduledPayment(original: original, operation: operation, revision: history.count, separate: separate)
+        revision.paid = ScheduledPayment(original: original, operation: operation, revision: history.count, separate: separate, interest: interest, fee: fee)
         command.schedule = revision
         return command
     }
