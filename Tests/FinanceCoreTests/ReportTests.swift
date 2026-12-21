@@ -4,6 +4,22 @@ import CryptoKit
 @testable import FinanceCore
 
 final class ReportTests: XCTestCase, @unchecked Sendable {
+    func testImportedQuotesRequireExactPairAndSeparateCarryConsent() throws {
+        let row = "2024-02-28,USD,CNY,7.20,手录"
+        func read(_ text: String, prior: Bool = false) throws -> ExchangeQuote {
+            let quotes = try ReportRateInput.parse(ReportRateInput.header + "\n" + text,
+                base: .USD, display: .CNY, prior: prior, requireHeader: true)
+            guard let first = quotes.first else { throw FinanceError.invalid }
+            return first
+        }
+        XCTAssertNil(try read(row).convert(10000, through: "2024-02-29"))
+        XCTAssertEqual(try read(row, prior: true).convert(10000, through: "2024-02-29"), 72000)
+        for bad in [row + "\n" + row, row + ",true", row.replacingOccurrences(of: "USD", with: "JPY"),
+                    row.replacingOccurrences(of: "手录", with: "=1+1"), row.replacingOccurrences(of: "7.20", with: "7e1")] {
+            XCTAssertThrowsError(try read(bad))
+        }
+    }
+
     func testTranslateEachAccountAndBusinessDayLine() throws {
         struct Sample: Decodable {
             let base, display: Currency

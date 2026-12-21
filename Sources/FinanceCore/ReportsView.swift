@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ReportsView: View {
     let model: FinanceViewModel
@@ -14,10 +15,7 @@ struct ReportsView: View {
                 CSVExportView(service: service, journal: journal)
                 Section("本机月报") {
                     TextField("月份 YYYY-MM", text: $month)
-                    Button("生成预览") {
-                        let inputs = MonthReport.Inputs(month: month, display: journal.ledger.currency)
-                        Task { await model.prepareReport(inputs) }
-                    }.frame(minHeight: 48)
+                    RateSelection(model: model, base: journal.ledger.currency, month: month)
                 }
                 PrivateQuestionSection(service: service, journal: journal, month: month)
                 ForEach(journal.reports) { report in
@@ -44,6 +42,11 @@ struct ReportDetail: View {
         return report.currency.rawValue + " " + report.currency.display(amount)
     }
 
+    private func translated(_ amount: Int64?) -> String {
+        guard let amount else { return "数据不完整" }
+        return report.inputs.display.rawValue + " " + report.inputs.display.display(amount)
+    }
+
     @ViewBuilder var body: some View {
         Text(report.inputs.month + " · 统计版本 " + report.rulesVersion + " · " + report.timezone)
         LabeledContent("收入", value: money(report.statement.income))
@@ -51,6 +54,20 @@ struct ReportDetail: View {
         LabeledContent("现金流", value: money(report.statement.cashFlow))
         LabeledContent("账面净资产", value: money(report.statement.netAssets))
         LabeledContent("估值净资产", value: money(report.portfolio.valuedNet))
+        if let fx = report.translation, report.inputs.display != report.currency {
+            LabeledContent("折算收入", value: translated(fx.income))
+            LabeledContent("折算净消费", value: translated(fx.expense))
+            LabeledContent("折算期初", value: translated(fx.opening))
+            LabeledContent("账面变动", value: translated(fx.bookChange))
+            LabeledContent("估值变动", value: translated(fx.valuation))
+            LabeledContent("折算差额", value: translated(fx.difference))
+            DisclosureGroup("汇率依据") {
+                ForEach(report.inputs.dailyRates ?? [], id: \.date) { quote in
+                    Text("\(quote.date) · \(quote.from.rawValue)/\(quote.to.rawValue) · \(quote.rate) · \(quote.source)" +
+                         (quote.confirmedPrior ? " · 已确认可沿用此前最近值" : ""))
+                }
+            }
+        }
         if report.inputs.display != report.currency, let closing = report.translatedClosing {
             LabeledContent("期末折算", value: report.inputs.display.rawValue + " " + report.inputs.display.display(closing))
         }
