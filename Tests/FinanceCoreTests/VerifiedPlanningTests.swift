@@ -24,6 +24,37 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
                      target: 50000, allocated: reserve, due: "2027-02-28")]
     }
 
+    func testGoalAuthorityKeepsReviewedAllocations() throws {
+        struct Fixture:Decodable { let goal:String;let invalid:[String] }
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"goal-intent-v1",withExtension:"json"))
+        let sample=try JSONDecoder().decode(Fixture.self,from:Data(contentsOf:url))
+        var journal=try reconciled(100000)
+        let aliases=BookingIntent.Aliases(book:"b1",revision:"r17",funding:[:],categories:[:])
+        let device=financeID()
+        var grant=PlanAuthority(budgets:false,device:device,
+            goal:.init(statement:"statement",account:"bank",name:"下学期",parent:nil))
+        func preview(_ raw:String) throws -> PlanIntent {
+            try PlanIntent(Data(raw.utf8),names:aliases,grant:grant,device:device,journal:journal)
+        }
+        XCTAssertEqual(sample.invalid.count,13)
+        for raw in sample.invalid { XCTAssertThrowsError(try preview(raw)) }
+        XCTAssertTrue(try preview(sample.goal).detail.contains("初始分配 0"))
+        let saved=try journal.savingsMutation(statement:"statement",goals:goals(30000))
+        _=try journal.apply(saved,sync:false)
+        XCTAssertThrowsError(try preview(sample.goal))
+        let parent=try XCTUnwrap(journal.savingsReview(account:"bank").history.last)
+        grant.goal = .init(statement:"statement",account:"bank",name:"下学期",parent:parent.revision)
+        let plan=try preview(sample.goal)
+        _=try journal.apply(plan.mutation,sync:false)
+        let after=journal.savingsReview(account:"bank")
+        let entries=try XCTUnwrap(after.history.last).goals
+        XCTAssertEqual(Array(entries.dropLast()),parent.goals)
+        XCTAssertEqual(entries.last?.allocated,0)
+        XCTAssertEqual(entries.last?.target,80000)
+        XCTAssertEqual(after.available,10000)
+        XCTAssertThrowsError(try preview(sample.goal))
+    }
+
     func testSavingsApprovalReplayReleaseAndInvalidation() async throws {
         struct Fixture: Decodable {
             let balance, released, oversubscribed, availableAfterRelease: String

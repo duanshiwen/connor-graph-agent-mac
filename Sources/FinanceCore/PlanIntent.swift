@@ -6,6 +6,11 @@ struct PlanAuthority: Sendable {
     var expense: String?
     var through: String?
     var device: String?
+    struct Goal: Sendable {
+        let statement, account, name: String
+        let parent: Int?
+    }
+    var goal: Goal?
 }
 
 struct PlanIntent: Sendable {
@@ -22,6 +27,23 @@ struct PlanIntent: Sendable {
         else { throw FinanceError.invalid }
         let currency=journal.ledger.currency
         let keys=Set(fields.keys)
+        if let goal=grant.goal {
+            guard args["kind"] as? String=="goal",!grant.budgets,grant.expense==nil,grant.through==nil,
+                  device==grant.device,keys==["book_id","target_minor","due_date"],
+                  let check=journal.history[goal.statement]?.command.reconciliation,check.account==goal.account,
+                  let due=fields["due_date"],validDate(due),due>=check.through,
+                  let raw=fields["target_minor"],let target=Int64(raw),String(target)==raw,target>0,
+                  try BalanceComparison(journal,account:goal.account,through:check.through,balance:check.balance).book>0
+            else { throw FinanceError.invalid }
+            let previous=journal.savingsReview(account:goal.account).history.last
+            guard previous?.revision==goal.parent,previous==nil || previous?.statement==goal.statement else { throw FinanceError.stale }
+            let existing=previous?.goals ?? []
+            let added=SavingsGoal(id:financeID(),name:goal.name,target:target,allocated:0,due:due)
+            mutation=try journal.savingsMutation(statement:goal.statement,goals:existing+[added])
+            detail="新增储蓄目标 \(goal.name) · \(goal.account) · 核对日 \(check.through) · 到期 \(due)\n" +
+                "目标 \(target) \(currency.rawValue) 最小单位 · 初始分配 0 · 保留原有 \(existing.count) 项及已分配金额。不转账、不记账。"
+            return
+        }
         switch args["kind"] as? String {
         case "budget":
             let carry=fields["carry"] ?? "none"

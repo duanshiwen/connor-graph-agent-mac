@@ -1,0 +1,18 @@
+{
+  "goal": "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2027-03-31\"}}}",
+  "invalid": [
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"0\",\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"-1\",\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"01\",\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"9223372036854775808\",\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":80000,\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2027-02-29\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2026-12-30\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b2\",\"target_minor\":\"80000\",\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2027-03-31\",\"account_id\":\"bank1\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2027-03-31\",\"allocated_minor\":\"1\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2027-03-31\",\"name\":\"test\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r18\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"due_date\":\"2027-03-31\"}}}",
+    "{\"tool\":\"finance.plan.prepare\",\"arguments\":{\"expected_revision\":\"r17\",\"kind\":\"goal\",\"fields\":{\"book_id\":\"b1\",\"target_minor\":\"80000\",\"target_minor\":\"1\",\"due_date\":\"2027-03-31\"}}}"
+  ]
+}
