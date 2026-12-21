@@ -710,9 +710,9 @@ actor FinanceService {
         return draft
     }
 
-    func prepareSharedRepayment(_ fields:[String],access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
+    func prepareSharedRepayment(_ fields:[String],correcting:Bool=false,access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
         entityDraft=nil
-        let edit=try EntityEntry.repayment(displayed,fields)
+        let edit=try EntityEntry.repayment(displayed,fields,correcting:correcting)
         let draft=try prepareEntity(JSONEncoder().encode(edit),access:access)
         do {
             guard draft.before==displayed,try EntityLedger(draft.after).ledger.currency==snapshot().ledger.currency

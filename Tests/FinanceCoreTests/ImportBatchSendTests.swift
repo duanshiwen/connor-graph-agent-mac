@@ -585,8 +585,23 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(totals.expense,155)
         XCTAssertEqual(totals.knownAssets,345)
         XCTAssertThrowsError(try EntityEntry.repayment(view(),fields))
+        var revised=fields
+        revised[4]="1000"
+        revised[6]="20"
+        for (i,v) in [(4,"1001"),(2,"cash"),(0,"2024-03")] {
+            var bad=revised
+            bad[i]=v
+            XCTAssertThrowsError(try EntityEntry.repayment(view(),bad,correcting:true))
+        }
+        let change=try EntityEntry.repayment(view(),revised,correcting:true)
+        XCTAssertTrue(change.dependencies.isEmpty)
+        rows.append(try JSONEncoder().encode(change))
+        XCTAssertEqual(try EntityLedger(view()).totals.balances["loan"],0)
+        XCTAssertEqual(try EntityLedger(view()).totals.knownAssets,355)
+        XCTAssertThrowsError(try EntityEntry.repayment(view(),revised,correcting:true))
         let cancel=try EntityEntry(kind:.void,original:id).edit(view(),journal:seed)
         rows.append(try JSONEncoder().encode(cancel))
+        XCTAssertThrowsError(try EntityEntry.repayment(view(),revised,correcting:true))
         XCTAssertThrowsError(try EntityEntry.repayment(view(),fields))
         XCTAssertEqual(try EntityLedger(view()).totals.knownAssets,380)
         if let output=env["CONNOR_REPAYMENT_EXPORT"] {
@@ -864,6 +879,154 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             }
         }
         print("Accepted portable monthly versions")
+    }
+
+    func testProofNeedsLocalOriginalOnWritableSwitch() async throws {
+        let host=try service(),access=grant(host)
+        let setup=try await host.prepareSharedEntry(.init(kind:.setup),access:access)
+        _=try await host.confirmEntity(setup.ticket,access:access)
+        let payment=try await host.prepareSharedEntry(.init(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"100"),access:access)
+        let tx=try XCTUnwrap(payment.after.values.keys.first { payment.before.values[$0]==nil })
+        _=try await host.confirmEntity(payment.ticket,access:access)
+        let data=Data("synthetic receipt".utf8)
+        let doc=try await host.prepareOriginal(data)
+        try await host.confirmOriginal(doc.id)
+        let raw=try EntityProof.change(payment.after,tx,bytes:data)
+        do {
+            _=try await host.prepareEntity(JSONEncoder().encode(raw),access:access)
+            XCTFail("unverified direct digest")
+        } catch FinanceError.denied {}
+        let link=try await host.prepareSharedProof(tx,document:doc.id,access:access,displayed:payment.after)
+        let id=raw.affected_ids[0]
+        _=try await host.confirmEntity(link.ticket,access:access)
+        try await host.verifySharedProof(id,document:doc.id,access:access,displayed:link.after)
+        let dir=root.appendingPathComponent("proof-lab")
+        let lab=try WritableBranches(session:host.session,root:dir,master:master,book:seed.bookID)
+        var first=""
+        for originals in [false,true] {
+            let draft=try await host.beginReviewedBackup(includingOriginals:originals,access:access)
+            let file=try await host.confirmLocalBackup(id:draft.id,reentered:draft.material)
+            let open=try await lab.prepare(file,material:draft.material)
+            try await lab.confirm(open.token)
+            if originals {
+                try await lab.verifyLocalProof(id,document:doc.id)
+                let remove=try await lab.prepareLocalProof(id,document:nil)
+                try await lab.confirmLocal(remove.token)
+                do { try await lab.verifyLocalProof(id,document:doc.id); XCTFail() } catch {}
+                let renew=try await lab.prepareLocalProof(tx,document:doc.id)
+                try await lab.confirmLocal(renew.token)
+                try await lab.verifyLocalProof(id,document:doc.id)
+            } else {
+                first=draft.material
+                do { try await lab.verifyLocalProof(id,document:doc.id); XCTFail() } catch {}
+            }
+        }
+        let back=try await lab.prepareRollback(material:first)
+        try await lab.confirm(back.token)
+        do { try await lab.verifyLocalProof(id,document:doc.id); XCTFail() } catch {}
+        try await lab.close()
+    }
+
+    func testSevenGroupsReopenRollback() async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_GRAPH_PATH"],env["CONNOR_PROOF_PATH"] != nil,
+              env["CONNOR_REPAYMENT_PATH"] != nil,env["CONNOR_POSITION_PATH"] != nil,
+              env["CONNOR_SAVING_PATH"] != nil,env["CONNOR_DUE_PATH"] != nil,
+              env["CONNOR_PROOF_EXPORT"]==nil else { return }
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let key=Data(repeating:23,count:32).base64EncodedString()
+        let base=try Data(contentsOf:URL(fileURLWithPath:path).appendingPathComponent("base.bin"))
+        var rows=try codec.open(base,material:key)
+        func read(_ family:String,_ writer:String) throws -> [Data] {
+            let dir=try XCTUnwrap(env[family=="BUDGET" ? "CONNOR_BUDGET_VOTES":"CONNOR_"+family+"_PATH"])
+            let raw=try Data(contentsOf:URL(fileURLWithPath:dir).appendingPathComponent(writer+".json"))
+            return try JSONDecoder().decode([FinanceRecord].self,from:raw).map {
+                try $0.open(owner:"42",epoch:"1",key:SymmetricKey(data:Data(repeating:10,count:32)))
+            }
+        }
+        let families=["POSITION","DUE","SAVING","PROOF","REPAYMENT"]
+        for (family,start) in [("POSITION",1),("DUE",7),("REPAYMENT",7)] {
+            rows+=try read(family,"base").dropFirst(start)
+        }
+        for family in families {
+            for name in ["windows","android","harmony","linux","ios","mac"] { rows+=try read(family,name) }
+        }
+        rows.reverse()
+        XCTAssertEqual(rows.count,69)
+        let mixed=try EntityStream.replay(rows,book:seed.bookID)
+        XCTAssertEqual(mixed.conflicts.count,7)
+        for id in mixed.conflicts { XCTAssertEqual(mixed.heads[id]?.count,6) }
+        XCTAssertThrowsError(try mixed.month("2024-02"))
+        let material=Data(repeating:26,count:32).base64EncodedString()
+        if let output=env["CONNOR_COMBINED_EXPORT"] {
+            let writer=try XCTUnwrap(env["CONNOR_PROOF_WRITER"])
+            var picked=rows
+            for family in families+["CLAIM","BUDGET"] {
+                let chosen=try EntityStream.parse(read(family,writer)[0],book:seed.bookID)
+                let state=try EntityStream.replay(picked,book:seed.bookID)
+                let edit=try state.combine([chosen.affected_ids[0]:chosen.op_id],book:seed.bookID)
+                picked.append(try JSONEncoder().encode(edit))
+            }
+            let packet=try codec.seal(picked,material:material)
+            XCTAssertEqual(try codec.open(packet,material:material).count,76)
+            try packet.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        }
+        if let dir=env["CONNOR_COMBINED_PATH"] {
+            let copies=try ["windows","android","harmony","linux","mac","ios"].map {
+                try Data(contentsOf:URL(fileURLWithPath:dir).appendingPathComponent($0+".bin"))
+            }
+            let original=Set(rows)
+            let decisions=try codec.open(copies[0],material:material).filter { !original.contains($0) }
+            XCTAssertEqual(decisions.count,7)
+            var unified=try codec.reconcileHistory(copies+[copies[0]],material:material).rows
+            XCTAssertEqual(unified.count,111)
+            for raw in decisions {
+                let choice=try EntityStream.parse(raw,book:seed.bookID)
+                let state=try EntityStream.replay(unified,book:seed.bookID)
+                let edit=try state.combine([choice.affected_ids[0]:choice.op_id],book:seed.bookID)
+                XCTAssertEqual(edit.parents.count,6)
+                unified.append(try JSONEncoder().encode(edit))
+            }
+            XCTAssertEqual(unified.count,118)
+            XCTAssertEqual(try EntityLedger(EntityStream.replay(unified,book:seed.bookID)).totals.knownAssets,345)
+        }
+        let host=try service()
+        let directory=root.appendingPathComponent("combined")
+        let lab=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        let archive=try codec.seal(rows,material:key)
+        for _ in 0..<2 {
+            let first=try await lab.prepareGraphs([archive],material:key,template:seed)
+            try await lab.confirm(first.token)
+        }
+        for family in families+["CLAIM","BUDGET"] {
+            let chosen=try EntityStream.parse(read(family,"windows")[0],book:seed.bookID)
+            let choice=try await lab.prepareLocalDecision([chosen.affected_ids[0]:chosen.op_id])
+            try await lab.confirmLocal(choice.token)
+        }
+        let updated=try await lab.exportGraphs(material:key)
+        let revised=try codec.open(updated,material:key)
+        XCTAssertEqual(revised.count,76)
+        let ledger=try EntityLedger(EntityStream.replay(revised,book:seed.bookID))
+        XCTAssertEqual(ledger.totals.knownAssets,345)
+        XCTAssertEqual(ledger.totals.expense,155)
+        XCTAssertEqual(ledger.savings["bank"]?.suspended,true)
+        XCTAssertEqual(ledger.proofs.values.first?.stale,false)
+        let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"20"))
+        try await lab.confirmLocal(write.token)
+        try await lab.close()
+        let again=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        let value=try await again.localSummary()
+        XCTAssertTrue(value.contains("隔离费用 175"))
+        let back=try await again.prepareRollback(material:key)
+        try await again.confirm(back.token)
+        let disputed=try await again.localSummary()
+        XCTAssertTrue(disputed.contains("原始争议"))
+        let forward=try await again.prepareRollback(material:key)
+        try await again.confirm(forward.token)
+        let restored=try await again.localSummary()
+        XCTAssertEqual(value,restored)
+        try await again.close()
+        print("Accepted seven simultaneous conflicts")
     }
 
     func testPortableGraphActivationAndRollback() async throws {

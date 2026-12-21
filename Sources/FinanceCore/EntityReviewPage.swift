@@ -173,14 +173,16 @@ struct SharedProofEditor:View {
 }
 
 struct SharedRepaymentEditor:View {
-    let preview:([String])->Void
+    let preview:(([String],Bool))->Void
+    @State private var correcting=false
     private let labels=["计划期 YYYY-MM","实际支付日 YYYY-MM-DD","付款资产账户","负债账户","已还本金","利息分类","利息","手续费分类","手续费"]
     @State private var fields=["","","","","","","0","","0"]
     var body:some View {
         DisclosureGroup("已付还款分录") {
             Text("按最小单位填写。利息或手续费为零时对应分类可空。仅记录已付款，不发起支付。")
             ForEach(labels.indices,id:\.self) { i in TextField(labels[i],text:$fields[i]).frame(minHeight:48) }
-            Button("预览本金和费用") { preview(fields) }.frame(minHeight:48)
+            Toggle("更正该期已付款，保留原贷款和付款账户",isOn:$correcting).frame(minHeight:48)
+            Button(correcting ? "预览更正" : "预览本金和费用") { preview((fields,correcting)) }.frame(minHeight:48)
         }
     }
 }
@@ -336,7 +338,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil,attachment:(String,String?,Bool)? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -364,10 +366,10 @@ struct EntityReviewPage: View {
                     status="请核对原件、流水与版本。解绑会保留原件。"
                 }
             } else if let repayment,let view {
-                let draft=try await service.prepareSharedRepayment(repayment,access:access,displayed:view)
+                let draft=try await service.prepareSharedRepayment(repayment.0,correcting:repayment.1,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
                 preview=draft
-                status="请核对本金、利息和手续费。只记录已付款，不执行支付。"
+                status=(repayment.1 ? "更正已付款。":"新增记录。")+"请核对本金、利息和手续费。只记录已付款，不执行支付。"
             } else if let saving,let view {
                 let draft=try await service.prepareSharedSaving(saving,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }

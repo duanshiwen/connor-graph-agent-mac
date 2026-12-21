@@ -74,13 +74,13 @@ struct EntityEntry: Sendable {
                      body: .init(changes: [[id,"budget",old?.operation ?? "",value]]))
     }
 
-    static func repayment(_ view:EntityStream,_ f:[String]) throws -> EntityStream.Edit {
+    static func repayment(_ view:EntityStream,_ f:[String],correcting:Bool=false) throws -> EntityStream.Edit {
         guard f.count==9,validDate(f[0]+"-01"),validDate(f[1]) else { throw FinanceError.invalid }
         let ledger=try EntityLedger(view)
         let accounts=ledger.ledger.accounts
         let bank=f[2],loan=f[3]
         let id=try identity(view.bookID,"repayment",loan+"/"+f[0])
-        guard view.heads[id]==nil,accounts[bank] == .asset,accounts[loan] == .liability,
+        guard accounts[bank] == .asset,accounts[loan] == .liability,
               !ledger.archived.contains(bank),!ledger.archived.contains(loan),
               !ledger.receivables.contains(bank),ledger.suspended.isEmpty,
               !ledger.totals.missingOpenings.contains(loan),let debt=ledger.totals.balances[loan] else { throw FinanceError.invalid }
@@ -90,7 +90,19 @@ struct EntityEntry: Sendable {
             return n
         }
         var total=try amount(f[4])
-        guard debt <= -total else { throw FinanceError.invalid }
+        var parents=[String]()
+        var previous:Int64=0
+        if correcting {
+            guard let item=ledger.ledger.transactions.first(where:{$0.id==id}),
+                  let cell=view.values[id],view.heads[id]==[cell.operation],item.original_tx_id==nil,
+                  (2...4).contains(item.entries.count),let first=item.entries.first,let last=item.entries.last,
+                  first.account==loan,first.amount>0,last.account==bank,last.amount<0,
+                  item.entries.dropFirst().dropLast().allSatisfy({ accounts[$0.account] == .expense && $0.amount>0 })
+            else { throw FinanceError.invalid }
+            previous=first.amount
+            parents=[cell.operation]
+        } else if view.heads[id] != nil { throw FinanceError.duplicate }
+        guard Decimal(debt)<=Decimal(previous)-Decimal(total) else { throw FinanceError.invalid }
         var lines=[[loan,f[4]]]
         for i in [5,7] where f[i+1] != "0" {
             guard accounts[f[i]] == .expense,!ledger.archived.contains(f[i]),codes.insert(f[i]).inserted else { throw FinanceError.invalid }
@@ -107,8 +119,9 @@ struct EntityEntry: Sendable {
             }
         }
         let value=try PostingDigests.entityCanonical(JSONSerialization.data(withJSONObject:[f[1],ledger.ledger.currency.rawValue,lines] as [Any]))
+        guard view.values[id]?.value != value else { throw FinanceError.duplicate }
         return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:financeID(),command_id:financeID(),
-                     kind:"entity.write",affected_ids:[id],parents:[],dependencies:refs.sorted(),body:.init(changes:[[id,"posting","",value]]))
+                     kind:"entity.write",affected_ids:[id],parents:parents,dependencies:correcting ? [] : refs.sorted(),body:.init(changes:[[id,"posting",parents.first ?? "",value]]))
     }
 
     private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {

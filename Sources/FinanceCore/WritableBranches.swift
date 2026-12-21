@@ -260,8 +260,8 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(),fields:nil,attachment:(target,document))
     }
 
-    func prepareLocalRepayment(_ fields:[String]) async throws -> LocalPreview {
-        try await prepareLocalChange(EntityEntry(),fields:nil,repayment:fields)
+    func prepareLocalRepayment(_ fields:[String],correcting:Bool=false) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,repayment:(fields,correcting))
     }
     func prepareLocalSaving(_ fields:[String]) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,saving:fields)
@@ -283,7 +283,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -302,7 +302,7 @@ actor WritableBranches {
             var bytes:Data?
             if let document { bytes=try await copy.readOriginal(document) }
             edit=try EntityProof.change(before,target,bytes:bytes)
-        } else if let repayment { edit=try EntityEntry.repayment(before,repayment) }
+        } else if let repayment { edit=try EntityEntry.repayment(before,repayment.0,correcting:repayment.1) }
         else if let saving { edit=try EntitySaving.preview(before,saving) }
         else if let position { edit=try EntityPosition.preview(before,position) }
         else if let due { edit=try EntityDue.revise(before,due) }
@@ -473,14 +473,23 @@ actor WritableBranches {
         draft = nil
         defer { busy = false }
         let prior = try head.map { try Self.digest(folder($0.current)) }
-        let bundle = try OriginalBundle.decode(BackupContainer.open(archive, material: material))
-        guard !archive.dropFirst(8).prefix(12).elementsEqual(bundle.archive[8..<20]) else { throw FinanceError.corrupt }
-        let backup = try JSONDecoder().decode(AppleBackup.self, from: BackupContainer.open(bundle.archive, material: material))
+        let outer=try BackupContainer.open(archive,material:material)
+        let payload:Data,documents:[String:Data]
+        if outer.starts(with:OriginalBundle.magic) {
+            let bundle=try OriginalBundle.decode(outer)
+            guard !archive.dropFirst(8).prefix(12).elementsEqual(bundle.archive[8..<20]) else { throw FinanceError.corrupt }
+            payload=try BackupContainer.open(bundle.archive,material:material)
+            documents=bundle.documents
+        } else {
+            payload=outer
+            documents=[:]
+        }
+        let backup=try JSONDecoder().decode(AppleBackup.self,from:payload)
         let summary = try backup.inspect(scope: session.scope)
         guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
               backup.journal.bookID == book else { throw FinanceError.denied }
         let id = financeID()
-        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: bundle.documents.keys.sorted(), frozen: backup.frozen)
+        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: documents.keys.sorted(), frozen: backup.frozen)
         let dir = try folder(entry)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let box = try AES.GCM.seal(JSONEncoder().encode(backup.journal), using: localKey(entry), authenticating: session.storageBinding)
@@ -488,7 +497,7 @@ actor WritableBranches {
         try raw.write(to: dir.appendingPathComponent("journal"), options: .withoutOverwriting)
         let next = try service(entry)
         defer { next.session.revoke() }
-        try await next.installBranch(bundle.documents)
+        try await next.installBranch(documents)
         return try await stage(next, entry, prior, false)
     }
 
