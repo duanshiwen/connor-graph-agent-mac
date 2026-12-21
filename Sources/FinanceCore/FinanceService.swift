@@ -996,6 +996,10 @@ actor FinanceService {
         return true
     }
 
+    func cancelEntityDelivery(_ ticket:String) {
+        if entityBatch?.ticket==ticket { entityBatch=nil }
+    }
+
     func reviewEntityDelivery(limit:Int,access:ImportSendAccess) throws -> EntityDeliveryReview {
         entityBatch = nil
         guard !recoveredLocalOnly, !deliveringEntities, !sendingImport, (1...100).contains(limit) else { throw FinanceError.denied }

@@ -44,6 +44,7 @@ final class FinanceViewModel {
         sourceInputs = nil
         entityAccess = nil
         noticeTransport = nil
+        deliveryTransport = nil
         recoveryBranches = nil
         #endif
         service.session.revoke()
@@ -302,6 +303,7 @@ final class FinanceViewModel {
     var recoveryBranches: WritableBranches?
     var entityAccess: ImportSendAccess?
     var noticeTransport: SyntheticFinancePull?
+    var deliveryTransport: SyntheticFinancePull?
     var sourceInputs: (@Sendable () throws -> ImportSourceReview.Inputs)?
     func selectSyntheticWallet(_ bytes: Data) async throws {
         guard walletEnabled, !busy, !locked, !hidden, walletProgress == nil else { throw FinanceError.denied }
@@ -543,7 +545,7 @@ struct FinanceWorkspace: View {
                                 } else { Text("显示金额并解锁后可核对可写分支。") }
                             case .entities:
                                 if !model.hidden, let access = model.entityAccess {
-                                    EntityReviewPage(transport:model.noticeTransport, service: model.service, access: access)
+                                    EntityReviewPage(transport:model.noticeTransport, delivery:model.deliveryTransport, service: model.service, access: access)
                                 } else { Text("显示金额并授权后可核对多实体争议。") }
                             case .review:
                                 if model.hidden { Text("显示金额后可核对同源记录。") }

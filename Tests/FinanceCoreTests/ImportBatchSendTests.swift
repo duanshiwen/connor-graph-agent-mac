@@ -1767,6 +1767,47 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try view().month("2024-03").refunds.isEmpty)
     }
 
+    private func verifyThreeDeliveries(_ host:FinanceService,_ grant:ImportSendAccess,_ path:URL,
+        _ rows:[FinanceInbox.Delivery],_ votes:[FinanceRecord],_ first:SymmetricKey,_ second:SymmetricKey) async throws {
+        let server=Server()
+        await server.replaceHistory(rows.map { FinanceRecord(recordId:$0.recordId,envelope:$0.envelope) })
+        let cancelled=try await host.reviewEntityDelivery(limit:3,access:grant)
+        await host.cancelEntityDelivery(cancelled.ticket)
+        let blocked=SyntheticFinancePull(scope:host.session.scope,signer:signer) { _ in XCTFail();throw FinanceError.denied }
+        do { _=try await host.deliverReviewed(cancelled.ticket,access:grant,transport:blocked);XCTFail() } catch FinanceError.stale {}
+        let draft=try await host.reviewEntityDelivery(limit:3,access:grant)
+        XCTAssertEqual(draft.records,votes.map { $0.recordId })
+        let link=SyntheticFinancePull(scope:host.session.scope,signer:signer) { try await server.transport($0) }
+        await server.interruptAfterAccepting()
+        do { _=try await host.deliverReviewed(draft.ticket,access:grant,transport:link);XCTFail() } catch is CancellationError {}
+        await host.lock()
+        let next=try service(at:path)
+        let access=ImportSendAccess(session:next.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+            enabled:true,version:2,keys:["1":first,"2":second])
+        let relay=SyntheticFinancePull(scope:next.session.scope,signer:signer) { try await server.transport($0) }
+        do { _=try await next.deliverReviewed(draft.ticket,access:access,transport:relay);XCTFail() } catch FinanceError.stale {}
+        for limit in [1,2] {
+            let review=try await next.reviewEntityDelivery(limit:limit,access:access)
+            let count=try await next.deliverReviewed(review.ticket,access:access,transport:relay)
+            XCTAssertEqual(count,limit)
+        }
+        let sent=await server.offered
+        XCTAssertEqual(sent,votes)
+        let inbox=try await next.inboxSnapshot()
+        XCTAssertEqual(inbox.received,213)
+        XCTAssertTrue((inbox.pendingEntities?[seed.bookID] ?? []).isEmpty)
+        let view=try await next.inspectEntities(access)
+        XCTAssertEqual(view.history.count,203)
+        XCTAssertEqual(view.originalOffers.count,1)
+        XCTAssertEqual(try view.verifiedImports?.reviewedTotal(view),100)
+        let totals=try EntityLedger(view).totals
+        XCTAssertEqual(totals.knownAssets,72)
+        XCTAssertEqual(totals.balances["bank"],502)
+        XCTAssertEqual(totals.debt,480)
+        await next.lock()
+        print("Accepted 213 records after lost receipt")
+    }
+
     private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ picks:[String],replicas:[Data]=[]) async throws {
         let before=try await host.inspectEntities(access)
         XCTAssertEqual(before.conflicts.count,picks.count)
@@ -2320,7 +2361,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         XCTAssertEqual(rows.count,210)
                     }
                     for order in [activeVotes,Array(activeVotes.reversed())] {
-                        let host=try service(at:root.appendingPathComponent(financeID()))
+                        let location=root.appendingPathComponent(financeID())
+                        let host=try service(at:location)
                         let auth=access(host)
                         try await receive(host,0,100,156)
                         try await receive(host,100,156,156)
@@ -2360,9 +2402,12 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                             if order != activeVotes { replicas.reverse() }
                         }
                         try await verifyMixedRollback(host,rotated,order,replicas:replicas)
+                        var newVotes=[FinanceRecord]()
                         for (i,candidate) in order.enumerated() {
+                            do { _=try await host.reviewEntityDelivery(limit:3,access:rotated); XCTFail() } catch FinanceError.stale {}
                             let draft=try await host.prepareEntityChoice(candidate,access:rotated)
                             let vote=try await host.confirmEntity(draft.ticket,access:rotated)
+                            newVotes.append(vote)
                             let body=try vote.open(owner:"42",epoch:"1",key:second)
                             XCTAssertEqual(try EntityStream.parse(body,book:seed.bookID).parents.count,6)
                             let step=try await host.inspectEntities(rotated)
@@ -2379,7 +2424,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         XCTAssertEqual(ledger.watches.values.first?.note,"note-windows")
                         XCTAssertEqual(ledger.scenarios.values.first?.name,"trip-windows")
                         XCTAssertEqual(try ledger.scenarios.values.first?.project().balances,[600,-50,-50])
-                        await host.lock()
+                        if revote != nil,order==activeVotes {
+                            try await verifyThreeDeliveries(host,rotated,location,rows,newVotes,key,second)
+                        } else { await host.lock() }
                     }
                     print("Accepted",rows.count,"records and three independent decisions both ways")
                 }

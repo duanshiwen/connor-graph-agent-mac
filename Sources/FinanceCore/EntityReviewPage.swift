@@ -405,6 +405,47 @@ private struct SharedBudgetEditor: View {
 
 struct EntityReviewPage: View {
     var transport: SyntheticFinancePull? = nil
+    var delivery: SyntheticFinancePull? = nil
+    @State private var pendingBatch:FinanceService.EntityDeliveryReview?
+
+    private func openDelivery() async {
+        guard !busy,delivery != nil,pendingBatch==nil else { return }
+        busy=true
+        let token=generation
+        defer { busy=false }
+        do {
+            let batch=try await service.reviewEntityDelivery(limit:20,access:access)
+            guard generation==token else { await service.cancelEntityDelivery(batch.ticket);return }
+            pendingBatch=batch
+            status=""
+        } catch { if generation==token { status="请核对待发队列、争议和会话后再复核。" } }
+    }
+
+    private func stopDelivery() {
+        guard let pendingBatch else { return }
+        transfer?.cancel()
+        transfer=nil
+        Task { await service.cancelEntityDelivery(pendingBatch.ticket) }
+        self.pendingBatch=nil
+    }
+
+    private func sendBatch(_ review:FinanceService.EntityDeliveryReview) {
+        guard let delivery,transfer==nil,pendingBatch?.ticket==review.ticket else { return }
+        transfer=Task {
+            do {
+                let count=try await service.deliverReviewed(review.ticket,access:access,transport:delivery)
+                guard !Task.isCancelled,pendingBatch?.ticket==review.ticket else { return }
+                status="已核对 \(count) 条回声，请重新核验剩余队列。"
+            } catch {
+                guard !Task.isCancelled,pendingBatch?.ticket==review.ticket else { return }
+                status="传输中断，请重新复核。重试时会先查询原回执。"
+            }
+            transfer=nil
+            pendingBatch=nil
+            view=nil
+            selected.removeAll()
+        }
+    }
     @State private var notice:FinanceService.PartReview?
     @State private var transfer:Task<Void,Never>?
 
@@ -594,7 +635,12 @@ struct EntityReviewPage: View {
             Text("独立核对，不修改当前账本。")
             if !status.isEmpty { Text(status) }
             if preview==nil && view==nil { EntityMonthPanel(service:service,access:access) }
-            if let notice {
+            if let pendingBatch {
+                Text("仅向隔离测试端查回或补送 \(pendingBatch.records.count) 件密文。另外 \(pendingBatch.remaining) 件不在本次授权内。")
+                ForEach(pendingBatch.records,id:\.self) { id in Text(id).textSelection(.enabled) }
+                Button("确认查回并补送") { sendBatch(pendingBatch) }.disabled(transfer != nil).frame(minHeight:48)
+                Button("取消本次授权") { stopDelivery() }.frame(minHeight:48)
+            } else if let notice {
                 Text("原件 \(notice.document) · 共 \(notice.total) 块，需补 \(notice.missing.count) 块。")
                 Text("仅请求缺少的密文块，完整核验后保存在本机。取消后保留已验证的密文进度。")
                 Button("确认补取") { download(notice) }.disabled(transfer != nil).frame(minHeight:48)
@@ -643,6 +689,10 @@ struct EntityReviewPage: View {
                 }
                 EntityMonthPanel(service: service, access: access)
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
+                if delivery != nil {
+                    Button("复核待发密文") { Task { await openDelivery() } }
+                        .disabled(!view.conflicts.isEmpty || !view.waiting.isEmpty).frame(minHeight:48)
+                }
                 if !view.originalOffers.isEmpty {
                     DisclosureGroup("已核验原件公告 \(view.originalOffers.count) 件 · 不自动下载") {
                         ForEach(view.originalOffers.keys.sorted(),id:\.self) { id in
@@ -753,8 +803,9 @@ struct EntityReviewPage: View {
                 }
                 groupedOptions(view)
             }
-            if notice==nil { Button("重新核验") { Task { await perform() } }.frame(minHeight: 48) }
+            if notice==nil && pendingBatch==nil { Button("重新核验") { Task { await perform() } }.frame(minHeight: 48) }
         }.disabled(busy).task { await perform() }.onDisappear {
+            stopDelivery()
             cancelNotice()
             generation += 1
             selected.removeAll()
