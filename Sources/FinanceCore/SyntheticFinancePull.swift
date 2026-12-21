@@ -123,13 +123,26 @@ struct SyntheticFinancePull: Sendable {
         return try await signed(token, method: "POST", path: prefix + purpose.rawValue, body: body)
     }
 
-    func transfer(_ file: inout FinanceBlob.Receiver, upload: Bool, permission: SyntheticPartAccess) async throws {
+    struct ManifestRequest:Sendable {
+        let book:String
+        let content:SymmetricKey
+        let authorize:@Sendable () throws -> Void
+    }
+
+    @discardableResult
+    func transfer(_ file: inout FinanceBlob.Receiver, upload: Bool, permission: SyntheticPartAccess,
+                  activeVersion:(@Sendable () throws -> String)?=nil,manifest:ManifestRequest?=nil) async throws -> FinanceRecord? {
+        guard upload ? !file.downloadOnly : manifest==nil else { throw FinanceError.denied }
+        let version=try activeVersion?() ?? file.transferScope.version
+        guard let number=Int64(version),String(number)==version,let fileNumber=Int64(file.transferScope.version),
+              number>=fileNumber else { throw FinanceError.invalid }
         let id=file.transferID, identity=file.transferScope
         let count=file.transferCount
         func check() throws {
             try Task.checkCancellation()
             try permission.check(self,id,upload)
             guard scope.owner==identity.owner, scope.epoch==identity.epoch else { throw FinanceError.denied }
+            if let activeVersion,try activeVersion() != version { throw FinanceError.stale }
         }
         func exchange(_ method:String,_ suffix:String,_ body:Data) async throws -> [String:Any] {
             try check()
@@ -157,6 +170,7 @@ struct SyntheticFinancePull: Sendable {
                     switch slot["status"] {
                     case "missing","corrupt":
                         guard slot.count==2 else { throw FinanceError.corrupt }
+                        if slot["status"]=="missing",version != identity.version { throw FinanceError.stale }
                         missing.append(i)
                     case "stored":
                         let e=try source.verifiedPart(i).envelope
@@ -195,6 +209,12 @@ struct SyntheticFinancePull: Sendable {
             _=try file.read()
         }
         try check()
+        guard let manifest else { return nil }
+        guard version==identity.version else { throw FinanceError.stale }
+        try manifest.authorize()
+        let result=try file.sealManifest(book:manifest.book,content:manifest.content)
+        try check()
+        return result
     }
 
     private func signed(_ token: String, method: String, path: String, body: Data, proofEpoch: String? = nil) async throws -> Data {

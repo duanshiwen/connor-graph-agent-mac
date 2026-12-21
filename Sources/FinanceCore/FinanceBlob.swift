@@ -128,6 +128,42 @@ enum FinanceBlob {
         }
 
         #if FINANCE_ISOLATED_TESTS
+        private(set) var downloadOnly=false
+        private func manifestBytes(_ book:String) throws -> Data {
+            guard PostingDigests.validID(book),manifest.parts.count<=64 else { throw FinanceError.invalid }
+            let rows=manifest.parts.map { [$0.index,$0.length,$0.sha256] }
+            let fields:[Any]=["CNFM0001",scope.owner,scope.epoch,book,scope.version,manifest.blobId,
+                              manifest.length,manifest.sha256,key.withUnsafeBytes { Data($0) }.base64EncodedString(),rows]
+            return try JSONSerialization.data(withJSONObject:fields,options:.withoutEscapingSlashes)
+        }
+
+        func sealManifest(book:String,content:SymmetricKey) throws -> FinanceRecord {
+            guard !downloadOnly else { throw FinanceError.denied }
+            _=try read()
+            var raw=try manifestBytes(book)
+            defer { raw.resetBytes(in:raw.indices) }
+            return try FinanceRecord.seal(raw,owner:scope.owner,epoch:scope.epoch,version:scope.version,key:content)
+        }
+
+        init(remote:FinanceRecord,scope:Scope,book:String,content:SymmetricKey) throws {
+            guard remote.envelope.keyVersion==scope.version,remote.envelope.ciphertext.utf8.count<=10944
+            else { throw FinanceError.invalid }
+            var raw=try remote.open(owner:scope.owner,epoch:scope.epoch,key:content)
+            defer { raw.resetBytes(in:raw.indices) }
+            guard raw.count<=8192,let f=try JSONSerialization.jsonObject(with:raw) as? [Any],f.count==10,
+                  let id=f[5] as? String,id != remote.recordId,let length=f[6] as? String,let hash=f[7] as? String,
+                  let encoded=f[8] as? String,let secret=Data(base64Encoded:encoded),secret.count==32,
+                  let rows=f[9] as? [[String]],(1...64).contains(rows.count),rows.allSatisfy({ $0.count==3 })
+            else { throw FinanceError.invalid }
+            let meta=Manifest(blobId:id,length:length,sha256:hash,parts:rows.map { .init(index:$0[0],length:$0[1],sha256:$0[2]) })
+            try meta.validate()
+            self.manifest=meta
+            self.key=SymmetricKey(data:secret)
+            self.scope=scope
+            self.downloadOnly=true
+            guard try manifestBytes(book)==raw else { throw FinanceError.corrupt }
+        }
+
         var transferScope: Scope { scope }
         var transferID: String { manifest.blobId }
         var transferCount: Int { manifest.parts.count }

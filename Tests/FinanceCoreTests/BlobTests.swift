@@ -498,6 +498,33 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         try await client.transfer(&file,upload:true,permission:grant(true))
         let sent=await server.paths
         XCTAssertEqual(sent,["POSTlookup","PUT0","POSTlookup","PUT1","POSTlookup"])
+        let book="00000000-0000-4000-8000-000000000001"
+        let content=SymmetricKey(data:Data(repeating:31,count:32))
+        let issued=try await client.transfer(&file,upload:true,permission:grant(true),activeVersion:{"2"},
+                                              manifest:.init(book:book,content:content,authorize:{}))
+        let sealed=try XCTUnwrap(issued)
+        XCTAssertThrowsError(try Blob.Receiver(remote:sealed,scope:scope,book:financeID(),content:content))
+        XCTAssertThrowsError(try Blob.Receiver(remote:sealed,scope:scope,book:book,content:SymmetricKey(size:.bits256)))
+        let env=ProcessInfo.processInfo.environment
+        if let output=env["CONNOR_MANIFEST_OUTPUT"] {
+            try JSONEncoder().encode(sealed).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        }
+        var records=[sealed]
+        if let path=env["CONNOR_MANIFEST_READ"] {
+            for name in ["mac","ios","windows","harmony","android","linux"] {
+                let url=URL(fileURLWithPath:path).appendingPathComponent(name+".json")
+                records.append(try JSONDecoder().decode(FinanceRecord.self,from:Data(contentsOf:url)))
+            }
+        }
+        for record in records {
+            var remote=try Blob.Receiver(remote:record,scope:scope,book:book,content:content)
+            XCTAssertThrowsError(try remote.read())
+            do { try await client.transfer(&remote,upload:true,permission:grant(true)); XCTFail() } catch FinanceError.denied {}
+            try await client.transfer(&remote,upload:false,permission:grant(false))
+            XCTAssertEqual(try remote.read(),v.plaintext)
+        }
+        print("Accepted manifest records",records.count)
+        let prior=await server.paths.count
         let expired=grant(false)
         await server.fault(expired)
         do { try await client.transfer(&file,upload:true,permission:grant(true)); XCTFail() } catch FinanceError.corrupt {}
@@ -508,7 +535,7 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         try await client.transfer(&local,upload:false,permission:grant(false))
         XCTAssertEqual(try local.read(),v.plaintext)
         let all=await server.paths
-        XCTAssertFalse(all.contains("GET1"))
+        XCTAssertFalse(all.dropFirst(prior).contains("GET1"))
     }
 
     func testSharedBlobVectorAndRepair() throws {
