@@ -154,6 +154,30 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await fresh.close()
     }
 
+    func testSharedChartLinksAndStaleMaintenance() async throws {
+        let local = try service(), access = grant(local)
+        func save(_ input: EntityEntry) async throws {
+            let draft = try await local.prepareSharedEntry(input, access: access)
+            _ = try await local.confirmEntity(draft.ticket, access: access)
+        }
+        try await save(.init(kind: .setup))
+        let before = try await local.inspectEntities(access)
+        try await save(.init(kind: .liability, funding: "card", other: "信用卡"))
+        let link = EntityEntry(kind: .mapping, funding: "wallet", other: "card")
+        do { _ = try await local.prepareSharedEntry(link, access: access, displayed: before); XCTFail() } catch {}
+        try await save(link)
+        try await save(.init(kind: .rule, funding: "shop", other: "food"))
+        let close = EntityEntry(kind: .liability, funding: "card", other: "旧卡", archived: true)
+        do { try await save(close); XCTFail() } catch {}
+        do { try await save(.init(kind: .asset, funding: "card", other: "旧卡")); XCTFail() } catch {}
+        try await save(.init(kind: .mapping, funding: "wallet", other: "bank"))
+        try await save(close)
+        let ledger = try EntityLedger(await local.inspectEntities(access))
+        XCTAssertTrue(ledger.archived.contains("card"))
+        XCTAssertEqual(ledger.mappings["wallet"], "bank")
+        XCTAssertEqual(ledger.rules["shop"], "food")
+    }
+
     func testProtectedSharedEntriesFromEmptyChart() async throws {
         let local = try service(), access = grant(local)
         let setup = try await local.prepareSharedEntry(.init(kind: .setup), access: access)

@@ -30,7 +30,7 @@ struct EntityReviewPage: View {
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
             } else if let entry {
-                let draft = try await service.prepareSharedEntry(entry, access: access)
+                let draft = try await service.prepareSharedEntry(entry, access: access, displayed: view)
                 guard token == generation else { await service.cancelEntity(draft.ticket); return }
                 let ledger = try EntityLedger(draft.after)
                 let currency = ledger.ledger.currency
@@ -83,9 +83,16 @@ struct EntityReviewPage: View {
                             }.frame(minHeight: 48)
                         } else if let ledger = try? EntityLedger(view) {
                             Text(ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0] ?? "")" }.joined(separator: "，"))
+                            ForEach(ledger.mappings.keys.sorted(), id: \.self) { code in Text("来源 \(code) → \(ledger.mappings[code] ?? "")") }
+                            ForEach(ledger.rules.keys.sorted(), id: \.self) { code in Text("规则 \(code) → \(ledger.rules[code] ?? "")") }
                             Picker("类型", selection: $input.kind) {
                                 ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
-                            }.onChange(of: input.kind) { _,_ in input.original = "" }
+                            }.onChange(of: input.kind) { _,new in input = EntityEntry(kind: new) }
+                            if input.kind.maintenance {
+                                TextField(input.kind.role == nil ? "来源或商户标识" : "代码（已有代码将修改）", text: $input.funding)
+                                TextField(input.kind.role == nil ? "目标代码" : "显示名称", text: $input.other)
+                                if input.kind.role != nil { Toggle("归档已有科目或分类", isOn: $input.archived) }
+                            } else {
                             TextField("业务日期 YYYY-MM-DD", text: $input.date)
                             TextField("资金科目代码，转账填转出方", text: $input.funding)
                             TextField("分类或转入科目代码", text: $input.other)
@@ -99,6 +106,7 @@ struct EntityReviewPage: View {
                                         Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
                                     }
                                 }
+                            }
                             }
                             Button("预览录入") { Task { await perform(entry: input) } }.frame(minHeight: 48)
                         }

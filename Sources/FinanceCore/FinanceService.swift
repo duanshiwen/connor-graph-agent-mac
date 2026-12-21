@@ -634,8 +634,9 @@ actor FinanceService {
         return result
     }
 
-    func prepareSharedEntry(_ input: EntityEntry, access: ImportSendAccess) throws -> EntityPreview {
+    func prepareSharedEntry(_ input: EntityEntry, access: ImportSendAccess, displayed: EntityStream? = nil) throws -> EntityPreview {
         let state = try inspectEntities(access)
+        if let displayed, displayed != state { throw FinanceError.stale }
         let edit = try input.edit(state, journal: snapshot())
         let preview = try prepareEntity(JSONEncoder().encode(edit), access: access)
         do {

@@ -4,13 +4,63 @@ import Foundation
 struct EntityEntry: Sendable {
     enum Kind: String, CaseIterable, Sendable {
         case setup = "建立基本科目", expense = "支出", income = "收入", transfer = "转账", refund = "退款"
+        case asset = "资产科目", liability = "负债科目", expenseClass = "支出分类", incomeClass = "收入分类"
+        case mapping = "来源映射", rule = "商户规则"
+        var role: String? {
+            switch self {
+            case .asset: "asset"
+            case .liability: "liability"
+            case .expenseClass: "expense"
+            case .incomeClass: "income"
+            default: nil
+            }
+        }
+        var maintenance: Bool { role != nil || self == .mapping || self == .rule }
     }
     var kind: Kind = .expense
     var date = "", funding = "", other = "", minor = "", original = ""
 
+    var archived = false
+
+    private func change(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
+        let ledger = try EntityLedger(view)
+        let type: String
+        let fields: [String]
+        if let role = kind.role {
+            type = role == "asset" || role == "liability" ? "account" : "category"
+            fields = [funding, role, other, archived ? "archived" : "open"]
+            if let existing = ledger.ledger.accounts[funding], existing.rawValue != role { throw FinanceError.invalid }
+        } else {
+            type = kind == .mapping ? "mapping" : "rule"
+            fields = [funding, other]
+            guard !archived, ledger.ledger.accounts[other] != nil else { throw FinanceError.invalid }
+        }
+        guard ledger.ledger.currency == journal.ledger.currency else { throw FinanceError.stale }
+        var id = financeID(), parent = "", dependencies = Set<String>()
+        for (key, cell) in view.values {
+            if cell.kind == "preference" { dependencies.insert(cell.operation) }
+            guard ["account","category","mapping","rule"].contains(cell.kind) else { continue }
+            let prior = try JSONDecoder().decode([String].self, from: Data(cell.value.utf8))
+            if kind.role == nil, ["account","category"].contains(cell.kind), prior.first == other {
+                dependencies.insert(cell.operation)
+            }
+            guard cell.kind == type, prior.first == funding else { continue }
+            guard fields != prior else { throw FinanceError.duplicate }
+            id = key
+            parent = cell.operation
+        }
+        guard !archived || !parent.isEmpty else { throw FinanceError.invalid }
+        dependencies.remove(parent)
+        let value = try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
+        return .init(schema_version: "1", rules_version: "1", book_id: journal.bookID, op_id: financeID(),
+                     command_id: financeID(), kind: "entity.write", affected_ids: [id], parents: parent.isEmpty ? [] : [parent],
+                     dependencies: dependencies.sorted(), body: .init(changes: [[id, type, parent, value]]))
+    }
+
     func edit(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
         guard view.waiting.isEmpty, view.conflicts.isEmpty, journal.ledger.timezone == "Asia/Shanghai"
         else { throw FinanceError.stale }
+        if kind.maintenance { return try change(view, journal: journal) }
         var rows = [[String]](), dependencies = Set<String>()
         func add(_ type: String, _ fields: [Any]) throws {
             let data = try JSONSerialization.data(withJSONObject: fields)
@@ -35,7 +85,7 @@ struct EntityEntry: Sendable {
             case .expense,.refund: guard chart[other] == .expense else { throw FinanceError.invalid }
             case .income: guard chart[other] == .income else { throw FinanceError.invalid }
             case .transfer: guard money(other) else { throw FinanceError.invalid }
-            case .setup: throw FinanceError.invalid
+            default: throw FinanceError.invalid
             }
             for cell in view.values.values {
                 if cell.kind == "preference" { dependencies.insert(cell.operation) }
