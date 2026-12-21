@@ -127,6 +127,35 @@ private struct EntityMonthPanel: View {
     }
 }
 
+struct SharedDueEditor: View {
+    let submit:([String])->Void
+    @State private var series=""
+    @State private var month=""
+    @State private var day=""
+    @State private var amount=""
+    @State private var ref=""
+    @State private var action=0
+    var body:some View {
+        DisclosureGroup("订阅期次与已付核对") {
+            TextField("系列代码（小写英文字母）",text:$series)
+            TextField("期月 YYYY-MM",text:$month)
+            TextField("锚点日 1 至 31",text:$day)
+            TextField("应付金额（最小单位）",text:$amount)
+            Picker("操作",selection:$action) {
+                Text("新增期次或解除匹配").tag(0)
+                Text("跳过").tag(1)
+                Text("延期").tag(2)
+                Text("匹配支出").tag(3)
+            }.onChange(of:action) { _ in ref="" }
+            if action>=2 { TextField(action==2 ? "延期至 YYYY-MM-DD" : "已付流水编号",text:$ref) }
+            Button("预览订阅变化") {
+                let data=[series,month,day,amount,["open","skip","delay","paid"][action]]
+                submit(action>=2 ? data+[ref] : data)
+            }.frame(minHeight:48)
+        }
+    }
+}
+
 struct SharedClaimEditor: View {
     let submit: (String,[String]?) -> Void
     @State private var advance = ""
@@ -189,7 +218,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -205,6 +234,11 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let due,let view {
+                let draft=try await service.prepareSharedDue(due,access:access,displayed:view)
+                guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                preview=draft
+                status="仅关联已有流水，不执行付款。请核对订阅变化。"
             } else if let (id,payments) = claim, let view {
                 let draft = try await service.prepareSharedClaim(id,payments:payments,access:access,displayed:view)
                 guard token == generation else { await service.cancelEntity(draft.ticket); return }
@@ -296,6 +330,10 @@ struct EntityReviewPage: View {
                    old.claimSummary != updated.claimSummary {
                     Text("原应收\n" + old.claimSummary + "\n新应收\n" + updated.claimSummary)
                 }
+                if let updated=try? EntityLedger(preview.after),!updated.dues.isEmpty {
+                    if let old=try? EntityLedger(preview.before) { Text("原订阅\n"+old.dueSummary) }
+                    Text("新订阅\n"+updated.dueSummary)
+                }
                 if let ledger = try? EntityLedger(preview.after), !ledger.budgets.isEmpty {
                     if let prior = try? EntityLedger(preview.before), !prior.budgets.isEmpty {
                         Text("原各期（最小单位）\n" + prior.budgetSummary)
@@ -324,6 +362,8 @@ struct EntityReviewPage: View {
                             ForEach(ledger.mappings.keys.sorted(), id: \.self) { code in Text("来源 \(code) → \(ledger.mappings[code] ?? "")") }
                             ForEach(ledger.rules.keys.sorted(), id: \.self) { code in Text("规则 \(code) → \(ledger.rules[code] ?? "")") }
                             if !ledger.claimSummary.isEmpty { Text(ledger.claimSummary) }
+                            if !ledger.dues.isEmpty { Text(ledger.dueSummary).textSelection(.enabled) }
+                            SharedDueEditor { data in Task { await perform(due:data) } }
                             SharedClaimEditor { id,payments in Task { await perform(claim:(id,payments)) } }
                             SharedBudgetEditor(ledger: ledger) { fields in Task { await perform(budget: fields) } }
                             Picker("类型", selection: $input.kind) {

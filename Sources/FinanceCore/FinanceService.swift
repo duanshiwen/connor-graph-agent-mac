@@ -696,6 +696,17 @@ actor FinanceService {
         return result
     }
 
+    func prepareSharedDue(_ fields:[String],access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
+        entityDraft=nil
+        let edit=try EntityDue.revise(displayed,fields)
+        let draft=try prepareEntity(JSONEncoder().encode(edit),access:access)
+        do {
+            guard draft.before==displayed,try EntityLedger(draft.after).ledger.currency==snapshot().ledger.currency
+            else { throw FinanceError.stale }
+            return draft
+        } catch { entityDraft=nil; throw error }
+    }
+
     func prepareSharedClaim(_ id:String, payments:[String]?, access:ImportSendAccess, displayed:EntityStream) throws -> EntityPreview {
         entityDraft = nil
         let edit = try EntityLedger.link(displayed,advance:id,repayments:payments)

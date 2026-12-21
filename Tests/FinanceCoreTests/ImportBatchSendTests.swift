@@ -343,6 +343,38 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testLiveAndRecoveredDueStayIndependent() async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_DUE_PATH"],env["CONNOR_DUE_EXPORT"]==nil else { return }
+        let key=SymmetricKey(data:Data(repeating:10,count:32))
+        let file=URL(fileURLWithPath:path).appendingPathComponent("base.json")
+        let rows=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+        let host=try service()
+        let access=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                    enabled:true,version:1,keys:["1":key])
+        let deliveries=rows.reversed().enumerated().map { i,r in
+            FinanceInbox.Delivery(cursor:String(i+1),deviceId:financeID(),recordId:r.recordId,envelope:r.envelope)
+        }
+        let page=FinanceInbox.Page(records:deliveries,nextCursor:"8",highWater:"8",hasMore:false)
+        try await host.receivePage(scope:host.session.scope,after:"0",data:JSONEncoder().encode(page))
+        let current=try await host.inspectEntities(access)
+        let fields=["rent","2024-02","31","120"]
+        let preview=try await host.prepareSharedDue(fields+["skip"],access:access,displayed:current)
+        _=try await host.confirmEntity(preview.ticket,access:access)
+        let backup=try await host.beginReviewedBackup(includingOriginals:true,access:access)
+        let archive=try await host.confirmLocalBackup(id:backup.id,reentered:backup.material)
+        let lab=try WritableBranches(session:host.session,root:root.appendingPathComponent("due"),master:master,book:seed.bookID)
+        let stage=try await lab.prepare(archive,material:backup.material)
+        try await lab.confirm(stage.token)
+        let change=try await lab.prepareLocalDue(fields+["delay","2024-03-01"])
+        try await lab.confirmLocal(change.token)
+        let revised=try await lab.localSummary()
+        XCTAssertTrue(revised.contains("延期待付"))
+        let original=try await host.inspectEntities(access)
+        XCTAssertTrue(try EntityLedger(original).dueSummary.contains("已跳过"))
+        try await lab.close()
+    }
+
     func testRestoreMultiAuthorClaimWithoutSender() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["CONNOR_CLAIM_PATH"], env["CONNOR_CLAIM_EXPORT"] == nil else { return }

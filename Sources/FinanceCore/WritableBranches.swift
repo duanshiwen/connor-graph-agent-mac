@@ -4,6 +4,18 @@ import CryptoKit
 import Darwin
 
 // A separate local root. Never select a live journal or restore a transport grant.
+extension EntityLedger {
+    var dueSummary:String {
+        dues.keys.sorted().compactMap { id -> String? in
+            guard let row=dues[id] else { return nil }
+            let f=row.fields
+            let status=row.suspended ? "暂停关联，请复核" : ["open":"待付","skip":"已跳过","delay":"延期待付","paid":"已付"][f[4]]!
+            let ref=f.count==7 ? "\n流水 "+f[5]+" · 版本 "+f[6] : ""
+            return "\(f[0]) · \(f[1]) · 锚点 \(f[2]) · \(row.date) · \(row.amount) · \(status)"+ref
+        }.joined(separator:"\n")
+    }
+}
+
 actor WritableBranches {
     private struct Entry: Codable {
         let id: String
@@ -162,7 +174,7 @@ actor WritableBranches {
         let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
         let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary
+            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -226,6 +238,10 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(),fields:nil,source:(id,selected))
     }
 
+    func prepareLocalDue(_ fields:[String]) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,due:fields)
+    }
+
     func prepareLocalClaim(_ id:String,payments:[String]?) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,claim:(id,payments))
     }
@@ -234,7 +250,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -249,7 +265,8 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let (id,payments) = claim {
+        if let due { edit=try EntityDue.revise(before,due) }
+        else if let (id,payments) = claim {
             edit = try EntityLedger.link(before,advance:id,repayments:payments)
         } else if let (id,selected) = source {
             guard let group = try before.verifiedImports?.groups.first(where:{ try SourceRevision.entity($0.source) == id }),
@@ -296,6 +313,10 @@ actor WritableBranches {
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
             if !before.conflicts.isEmpty && !after.claimSummary.isEmpty { detail += "\n请核对应收候选及失效关联。" }
             if claim != nil { detail += "\n原应收\n" + (try EntityLedger(before)).claimSummary }
+            if !after.dues.isEmpty {
+                if let old=try? EntityLedger(before) { detail += "\n原订阅\n"+old.dueSummary }
+                detail += "\n新订阅\n"+after.dueSummary
+            }
             if !after.claimSummary.isEmpty { detail += "\n新应收\n" + after.claimSummary }
             if !after.excluded.isEmpty {
                 for key in after.excluded.keys.sorted() { detail += "\n\(key) · 排除 \(after.excluded[key] ?? 0)" }
