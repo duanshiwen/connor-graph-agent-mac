@@ -9,6 +9,7 @@ struct WritableBranchPage: View {
     @State private var preview: WritableBranches.Preview?
     @State private var message = ""
     @State private var picking = false
+    @State private var continuing = false
     @State private var busy = false
     @State private var child: FinanceViewModel?
     @State private var generation = 0
@@ -59,6 +60,7 @@ struct WritableBranchPage: View {
                 Button("用前一分支的恢复码预览切回") {
                     perform { preview = try await branches.prepareRollback(material: key) }
                 }.disabled(key.isEmpty).frame(minHeight: 48)
+                Button("在独立流水区续记") { key = ""; continuing = true }.frame(minHeight: 48)
                 Button("进入已选分支") {
                     perform {
                         let active = try await branches.current()
@@ -76,11 +78,96 @@ struct WritableBranchPage: View {
                 preview = try await branches.prepare(data, material: key)
             }
         }
+        .sheet(isPresented: $continuing) {
+            BranchEntryPage(branches: branches).frame(minWidth: 300, minHeight: 360)
+        }
         .sheet(isPresented: Binding(get: { child != nil }, set: { if !$0 { clear() } })) {
             if let child { FinanceWorkspace(model: child, selectedMail: nil).frame(minWidth: 300, minHeight: 360) }
         }
         .onDisappear { clear() }
         .privacySensitive()
+    }
+}
+
+private struct BranchEntryPage: View {
+    let branches: WritableBranches
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var input = EntityEntry()
+    @State private var detail = ""
+    @State private var issue = ""
+    @State private var draft: WritableBranches.LocalPreview?
+    @State private var busy = false
+    @State private var generation = 0
+
+    private func reset() {
+        generation += 1
+        if let draft { Task { await branches.cancelLocal(draft.token) } }
+        input = EntityEntry()
+        draft = nil
+        detail = ""
+        issue = ""
+    }
+
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil) async {
+        guard !busy, phase == .active else { return }
+        busy = true
+        let current = generation
+        defer { busy = false }
+        do {
+            if let confirm { try await branches.confirmLocal(confirm) }
+            if let entry {
+                let next = try await branches.prepareLocal(entry)
+                guard current == generation else { await branches.cancelLocal(next.token); return }
+                draft = next
+                issue = ""
+            } else {
+                let text = try await branches.localSummary()
+                guard current == generation else { return }
+                detail = text
+                issue = ""
+                draft = nil
+                input = EntityEntry()
+            }
+        } catch {
+            if current == generation {
+                draft = nil
+                detail = ""
+                issue = "请核对联合备份的完整科目、流水和当前授权后重新读取。"
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            Button("返回分支") { reset(); dismiss() }.frame(minHeight: 48)
+            Text("仅在恢复副本的独立流水区保存，不会发送或改动原账。")
+            if !issue.isEmpty { Text(issue) }
+            if let draft {
+                Text(draft.detail)
+                Button("确认续记") { Task { await run(confirm: draft.token) } }.frame(minHeight: 48)
+                Button("取消") { reset(); Task { await run() } }.frame(minHeight: 48)
+            } else if !detail.isEmpty {
+                Text(detail).textSelection(.enabled)
+                Picker("操作", selection: $input.kind) {
+                    ForEach(EntityEntry.Kind.allCases.filter { !$0.maintenance && $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
+                }.onChange(of: input.kind) { _, new in input = EntityEntry(kind: new) }
+                if input.kind != .amend && input.kind != .void {
+                    TextField("业务日 YYYY-MM-DD", text: $input.date)
+                    TextField("资金科目代码", text: $input.funding)
+                    TextField("分类或转入科目代码", text: $input.other)
+                }
+                if input.kind != .void { TextField("金额（最小单位）", text: $input.minor) }
+                if input.kind == .amend || input.kind == .void || input.kind == .refund {
+                    TextField("原流水编号", text: $input.original)
+                }
+                Button("预览续记") { Task { await run(input) } }.frame(minHeight: 48)
+            } else {
+                Button("重新读取") { Task { await run() } }.frame(minHeight: 48)
+            }
+        }.disabled(busy).privacySensitive().task { await run() }
+        .onDisappear { reset() }
+        .onChange(of: phase) { _, new in if new != .active { reset(); dismiss() } }
     }
 }
 #endif
