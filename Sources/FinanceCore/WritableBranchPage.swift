@@ -9,6 +9,7 @@ struct WritableBranchPage: View {
     @State private var preview: WritableBranches.Preview?
     @State private var message = ""
     @State private var picking = false
+    @State private var pickingGraphs = false
     @State private var copies = [String]()
     @State private var selectedCopy = ""
     @State private var continuing = false
@@ -45,9 +46,10 @@ struct WritableBranchPage: View {
 
     var body: some View {
         List {
-            Text("仅恢复同代合成联合备份。写入独立目录，保留当前账本，不继承同步权限。")
+            Text("仅恢复同代合成备份或共享历史。写入独立目录，保留当前账本，不继承同步权限。")
             if let preview {
                 let summary = preview.summary
+                Text("共享复核输入 \(summary.frozenInputCount) 条。")
                 Text("待封装 \(summary.pendingCount) 项，冻结密文 \(summary.frozenCount) 条，其中待核对 \(summary.frozenAwaiting) 条、原设备已核验 \(summary.frozenVerified) 条。仅保留历史，不发送。")
                 Text("操作 \(summary.operationCount) 项 · 有效流水 \(summary.postingCount) 笔 · 原件 \(summary.originalIDs?.count ?? 0) 件")
                 Button(preview.rollback ? "确认切回前一分支" : "确认切换到可写副本") {
@@ -71,6 +73,25 @@ struct WritableBranchPage: View {
                 }
                 if !selectedCopy.isEmpty { Text("请选择恢复目标最初使用的备份，不要选择供件方文件。只读副本不保存来源密钥。") }
                 Button(selectedCopy.isEmpty ? "选择联合备份并预览" : "选择原目标备份并核验补件") { picking = true }.disabled(key.isEmpty).frame(minHeight: 48)
+                if selectedCopy.isEmpty {
+                    Text("单独接手共享历史时，普通账为空并生成新的本机去重密钥，不含原件、来源和历史月报。")
+                    Button("选择同一恢复码的共享历史并预览合并") { pickingGraphs=true }
+                        .disabled(key.isEmpty).frame(minHeight:48)
+                        .fileImporter(isPresented:$pickingGraphs,allowedContentTypes:[.data],allowsMultipleSelection:true) { result in
+                            guard let urls=try? result.get(),(1...32).contains(urls.count) else { key=""; return }
+                            perform {
+                                var data=[Data](),total=0
+                                for url in urls {
+                                    let bytes=try await service.pickedBackupData(url)
+                                    total+=bytes.count
+                                    guard total<=64<<20 else { throw FinanceError.invalid }
+                                    data.append(bytes)
+                                }
+                                let journal=try await service.snapshot()
+                                preview=try await branches.prepareGraphs(data,material:key,template:journal)
+                            }
+                        }
+                }
                 Button("用前一分支的恢复码预览切回") {
                     perform { preview = try await branches.prepareRollback(material: key) }
                 }.disabled(key.isEmpty).frame(minHeight: 48)

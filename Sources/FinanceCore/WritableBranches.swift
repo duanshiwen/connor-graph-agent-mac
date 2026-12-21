@@ -344,6 +344,27 @@ actor WritableBranches {
             HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(id.utf8), info: Data("rollback".utf8), outputByteCount: 32)))
     }
 
+    func prepareGraphs(_ archives:[Data],material:String,template:Journal) async throws -> Preview {
+        try check()
+        draft=nil
+        localDraft=nil
+        guard template.bookID==book,(1...32).contains(archives.count),
+              archives.reduce(0,{ $0+$1.count })<=64<<20 else { throw FinanceError.invalid }
+        let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
+        let rows=try codec.reconcile(archives,material:material)
+        let inputs=rows.map { FrozenEntityEvidence.Audit.Input(record:financeID(),body:$0) }
+        let graph=FrozenEntityEvidence.Audit(inputs:inputs,reviewed:nil)
+        let empty=Journal(currency:template.ledger.currency,timezone:template.ledger.timezone,
+                          accounts:["bank":.asset,"food":.expense,"salary":.income],liquid:["bank"],bookID:book)
+        _ = try graph.projection(empty)
+        let frozen=try FrozenEntityEvidence(book:book,packets:[],audit:graph)
+        // New deduplication key for the empty local journal only. Never import a source grant.
+        let backup=try AppleBackup(scope:session.scope,journal:empty,sourceKey:SymmetricKey(size:.bits256),frozen:frozen)
+        let inner=try BackupContainer.seal(JSONEncoder().encode(backup),material:material)
+        let bundle=try OriginalBundle.encode(archive:inner,ids:[]) { _ in throw FinanceError.invalid }
+        return try await prepare(BackupContainer.seal(bundle,material:material),material:material)
+    }
+
     func prepare(_ archive: Data, material: String) async throws -> Preview {
         try check()
         localDraft = nil

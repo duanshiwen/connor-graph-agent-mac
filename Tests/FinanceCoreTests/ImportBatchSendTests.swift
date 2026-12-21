@@ -413,6 +413,41 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testPortableGraphActivationAndRollback() async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_GRAPH_PATH"],env["CONNOR_GRAPH_EXPORT"]==nil else { return }
+        func load(_ name:String) throws -> Data {
+            try Data(contentsOf:URL(fileURLWithPath:path).appendingPathComponent(name+".bin"))
+        }
+        let host=try service()
+        let directory=root.appendingPathComponent("graph")
+        let key=Data(repeating:23,count:32).base64EncodedString()
+        let lab=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        let copies=try ["windows","android","linux","harmony","mac","ios"].map(load)
+        let combined=try await lab.prepareGraphs(copies,material:key,template:seed)
+        XCTAssertEqual(combined.summary.frozenInputCount,43)
+        try await lab.confirm(combined.token)
+        let next=try await lab.prepareGraphs([load("linux")],material:key,template:seed)
+        XCTAssertEqual(next.summary.frozenInputCount,33)
+        XCTAssertEqual(next.summary.operationCount,0)
+        try await lab.confirm(next.token)
+        let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"20"))
+        try await lab.confirmLocal(write.token)
+        try await lab.close()
+        let again=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        let value=try await again.localSummary()
+        XCTAssertTrue(value.contains("隔离费用 140"))
+        let back=try await again.prepareRollback(material:key)
+        try await again.confirm(back.token)
+        let disputed=try await again.localSummary()
+        XCTAssertTrue(disputed.contains("原始争议"))
+        let forward=try await again.prepareRollback(material:key)
+        try await again.confirm(forward.token)
+        let restored=try await again.localSummary()
+        XCTAssertEqual(value,restored)
+        try await again.close()
+    }
+
     func testSharedClaimExchange() throws {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["CONNOR_CLAIM_PATH"] else { return }
