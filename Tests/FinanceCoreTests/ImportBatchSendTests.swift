@@ -1826,6 +1826,73 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         print("Accepted 213 records after lost receipt")
     }
 
+    private func verifyJointReplica(_ lab:WritableBranches,_ view:EntityStream,_ replicas:[Data],_ key:String) async throws {
+        let source=try await lab.current()
+        let expense=try Posting(id:financeID(),business_date:"2024-04-09",entries:[Entry("food",3),Entry("bank",-3)])
+        let command=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,
+            changes:[Revision(txID:expense.id,parent:nil,replacement:expense)])
+        let preview=try await source.prepare(command)
+        _=try await source.confirmFromNativeView(preview)
+        let data=Data("connor-revote-proof-v1".utf8)
+        let original=try await source.prepareOriginal(data)
+        try await source.confirmOriginal(original.id)
+        let ledger=try EntityLedger(view)
+        let posting=try XCTUnwrap(ledger.ledger.transactions.first { $0.business_date=="2024-04-08" })
+        let proof=try XCTUnwrap(EntityProof.change(view,posting.id,bytes:data).affected_ids.first)
+        let link=try await lab.prepareLocalProof(posting.id,document:original.id)
+        try await lab.confirmLocal(link.token)
+        try await lab.verifyLocalProof(proof,document:original.id)
+        let active=try await lab.current()
+        let request=try await active.beginLocalBackup(includingOriginals:true)
+        let package=try await active.confirmLocalBackup(id:request.id,reentered:request.material)
+        let destination=root.appendingPathComponent(financeID())
+        let fresh=try service(at:root.appendingPathComponent(financeID()))
+        let localKey=SymmetricKey(size:.bits256)
+        func open() throws -> WritableBranches {
+            try WritableBranches(session:fresh.session,root:destination,master:localKey,book:seed.bookID)
+        }
+        let box=try open()
+        let unresolved=try await box.prepareGraphs(replicas,material:key,template:seed)
+        try await box.confirm(unresolved.token)
+        var bad=package
+        bad[bad.count-1]^=1
+        do { _=try await box.prepare(bad,material:request.material);XCTFail() } catch {}
+        do { _=try await box.prepare(package,material:key);XCTFail() } catch {}
+        let restore=try await box.prepare(package,material:request.material)
+        let hidden=try await box.current().originalIDs()
+        XCTAssertTrue(hidden.isEmpty)
+        try await box.confirm(restore.token)
+        try await box.close()
+        let reopened=try open()
+        let branch=try await reopened.current()
+        let ordinary=try await branch.snapshot()
+        XCTAssertEqual(ordinary.ledger.transactions.map { $0.id },[expense.id])
+        let bytes=try await branch.readOriginal(original.id)
+        XCTAssertEqual(bytes,data)
+        try await reopened.verifyLocalProof(proof,document:original.id)
+        let write=try await reopened.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-10",funding:"bank",other:"food",minor:"1"))
+        try await reopened.confirmLocal(write.token)
+        let back=try await reopened.prepareRollback(material:key)
+        try await reopened.confirm(back.token)
+        let prior=try await reopened.current().originalIDs()
+        XCTAssertTrue(prior.isEmpty)
+        let again=try await reopened.prepareRollback(material:request.material)
+        try await reopened.confirm(again.token)
+        try await reopened.verifyLocalProof(proof,document:original.id)
+        let graph=try await reopened.exportGraphs(material:key)
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let result=try codec.reconcileHistory([graph],material:key)
+        XCTAssertEqual(result.rows.count,206)
+        XCTAssertEqual(result.imports.count,4)
+        XCTAssertEqual(result.cuts["2024-03"]?.first?.count,152)
+        XCTAssertEqual(result.cuts["2024-04"]?.first?.count,204)
+        let updated=try EntityLedger(result.audit(seed).projection(seed))
+        XCTAssertEqual(updated.totals.knownAssets,69)
+        try await reopened.close()
+        await fresh.lock()
+        print("Joint replica preserves original and independent ledger")
+    }
+
     private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ picks:[String],replicas:[Data]=[]) async throws {
         let before=try await host.inspectEntities(access)
         XCTAssertEqual(before.conflicts.count,picks.count)
@@ -1894,6 +1961,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(totals.debt,480)
         let reports=try await restored.localMonths("2024-03")
         XCTAssertEqual(reports.last?.totals.debt,490)
+        if !replicas.isEmpty { try await verifyJointReplica(restored,state,replicas,key) }
         try await restored.close()
         let current=try await host.inspectEntities(access)
         XCTAssertEqual(current,before)
