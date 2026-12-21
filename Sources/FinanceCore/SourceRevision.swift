@@ -135,7 +135,7 @@ extension FrozenEntityEvidence.Audit {
                     revisions.append(edit.op_id)
                     continue
                 }
-                guard unresolved.isEmpty, edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget","account","category","mapping","rule"].contains(row[1]),
+                guard unresolved.isEmpty, edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget","account","category","mapping","rule","claim"].contains(row[1]),
                       row[2] == (current[row[0]] ?? ""), edit.dependencies.allSatisfy(operations.contains),
                       operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
                 else { throw FinanceError.corrupt }

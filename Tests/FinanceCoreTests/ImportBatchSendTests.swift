@@ -343,6 +343,55 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testRestoreMultiAuthorClaimWithoutSender() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["CONNOR_CLAIM_PATH"], env["CONNOR_CLAIM_EXPORT"] == nil else { return }
+        let key = SymmetricKey(data:Data(repeating:10,count:32))
+        func load(_ writer:String) throws -> [FinanceRecord] {
+            let file = URL(fileURLWithPath:path).appendingPathComponent(writer+".json")
+            return try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+        }
+        let rows = try load("base")
+        let peers = try ["windows","android","harmony","linux","mac","ios"].flatMap(load)
+        func edit(_ record:FinanceRecord) throws -> EntityStream.Edit {
+            try EntityStream.parse(record.open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+        }
+        let advance = try edit(rows[1]).affected_ids[0]
+        let pay = try edit(rows[3]).affected_ids[0]
+        let host = try service()
+        let permission = ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                          enabled:true,version:1,keys:["1":key])
+        let frames = peers + Array(rows.reversed())
+        let deliveries = frames.enumerated().map { i, record in
+            FinanceInbox.Delivery(cursor:String(i+1),deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)
+        }
+        let page = FinanceInbox.Page(records:deliveries,nextCursor:"13",highWater:"13",hasMore:false)
+        try await host.receivePage(scope:host.session.scope,after:"0",data:JSONEncoder().encode(page))
+        let backup = try await host.beginReviewedBackup(includingOriginals:true,access:permission)
+        let archive = try await host.confirmLocalBackup(id:backup.id,reentered:backup.material)
+        let lab = try WritableBranches(session:host.session,root:root.appendingPathComponent("claim"),master:master,book:seed.bookID)
+        let stage = try await lab.prepare(archive,material:backup.material)
+        try await lab.confirm(stage.token)
+        let first = try edit(peers[0])
+        let choice = try await lab.prepareLocalDecision([first.affected_ids[0]:first.op_id])
+        try await lab.confirmLocal(choice.token)
+        let remove = try await lab.prepareLocalClaim(advance,payments:nil)
+        try await lab.confirmLocal(remove.token)
+        let restore = try await lab.prepareLocalClaim(advance,payments:[pay])
+        try await lab.confirmLocal(restore.token)
+        let child = try await lab.current()
+        let packet = try await child.beginLocalBackup(includingOriginals:true)
+        XCTAssertEqual(packet.preview.frozenCount,0)
+        let data = try await child.confirmLocalBackup(id:packet.id,reentered:packet.material)
+        let copy = try await lab.prepare(data,material:packet.material)
+        try await lab.confirm(copy.token)
+        let detail = try await lab.localSummary()
+        XCTAssertTrue(detail.contains("待收 30000"))
+        let stillOpen = try await host.inspectEntities(permission)
+        XCTAssertEqual(stillOpen.conflicts.count,1)
+        try await lab.close()
+    }
+
     func testSharedClaimExchange() throws {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["CONNOR_CLAIM_PATH"] else { return }
@@ -359,6 +408,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let view = try EntityStream.replay(Array(frames.prefix(n).reversed()),book:seed.bookID)
             let ledger = try EntityLedger(view)
             XCTAssertEqual(ledger.claims[id]?.outstanding,Int64(balance))
+            XCTAssertTrue(try view.month("2024-02").claimSummary.contains("待收 \(balance)"))
+            XCTAssertTrue(try view.month("2024-01").claimSummary.isEmpty)
             XCTAssertEqual(ledger.totals.expense,0)
         }
         let state = try EntityStream.replay(frames,book:seed.bookID)

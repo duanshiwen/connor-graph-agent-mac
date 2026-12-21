@@ -79,7 +79,7 @@ struct EntityLedger: Sendable {
             dependencies: [], body: .init(changes: [[id, "posting", parent, value]]))
     }
 
-    init(_ view: EntityStream, isolatedSubtotal: Bool = false) throws {
+    init(_ view: EntityStream, isolatedSubtotal: Bool = false, claimUntil:String? = nil) throws {
         guard view.waiting.isEmpty, view.conflicts.isEmpty else { throw FinanceError.stale }
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
@@ -157,9 +157,20 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
-        let rows = try view.values.values.filter { $0.kind == "claim" }.map {
+        var rows = try view.values.values.filter { $0.kind == "claim" }.map {
             try JSONDecoder().decode([String].self,from:Data($0.value.utf8))
         }.filter { $0.count > 1 }
+        if let until = claimUntil {
+            rows = rows.compactMap { fields -> [String]? in
+                if let p = byId[fields[0]], p.business_date >= until { return nil }
+                var relevant = [String]()
+                for i in stride(from:0,to:fields.count,by:2) {
+                    if let p = byId[fields[i]], p.business_date >= until { continue }
+                    relevant += [fields[i], fields[i+1]]
+                }
+                return relevant
+            }
+        }
         if !rows.isEmpty {
             var journal = Journal(currency:currency,timezone:"Asia/Shanghai",accounts:accounts,liquid:[],bookID:view.bookID)
             journal.ledger = ledger

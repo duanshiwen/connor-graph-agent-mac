@@ -24,6 +24,7 @@ struct EntityStream: Equatable, Sendable {
             let amount: Int64
         }
         let contributions: [Metric:[Contribution]]
+        let claimSummary: String
         func amount(_ metric: Metric) -> Int64 {
             switch metric {
             case .income: totals.income
@@ -42,7 +43,8 @@ struct EntityStream: Equatable, Sendable {
         guard period.utf8.count == 7, validDate(period+"-01"),
               let y = Int(period.prefix(4)), let m = Int(period.suffix(2)) else { throw FinanceError.invalid }
         let end = String(format: "%04d-%02d-01", y + (m == 12 ? 1 : 0), m % 12 + 1)
-        let ledger = try EntityLedger(self).ledger
+        let projection = try EntityLedger(self,claimUntil:end)
+        let ledger = projection.ledger
         let keys = Set(ledger.transactions.filter { $0.business_date >= period+"-01" && $0.business_date < end }.map(\.id))
         var evidence = [Month.Metric:[Month.Contribution]]()
         for tx in ledger.transactions where tx.business_date < end {
@@ -63,7 +65,7 @@ struct EntityStream: Equatable, Sendable {
         }
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
-            rows: values.filter { keys.contains($0.key) }, contributions: evidence)
+            rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary)
         for metric in Month.Metric.allCases {
             let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
             guard sum == Decimal(report.amount(metric)) else { throw FinanceError.corrupt }

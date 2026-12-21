@@ -162,14 +162,19 @@ private struct BranchEntryPage: View {
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
         defer { busy = false }
         do {
             if let confirm { try await branches.confirmLocal(confirm) }
-            if source {
+            if let (id,payments) = claim {
+                let next = try await branches.prepareLocalClaim(id,payments:payments)
+                guard current == generation else { await branches.cancelLocal(next.token); return }
+                draft = next
+                issue = ""
+            } else if source {
                 let pair = picks.components(separatedBy:"=")
                 guard pair.count == 2, !pair[1].isEmpty else { throw FinanceError.invalid }
                 let next = try await branches.prepareLocalSource(pair[0],selected:pair[1] == "0" ? "" : pair[1])
@@ -226,6 +231,7 @@ private struct BranchEntryPage: View {
                 Button("取消") { reset(); Task { await run() } }.frame(minHeight: 48)
             } else if !detail.isEmpty {
                 Text(detail).textSelection(.enabled)
+                SharedClaimEditor { id,payments in Task { await run(claim:(id,payments)) } }
                 DisclosureGroup("裁决本分支争议") {
                     TextField("实体=操作，关联组用英文逗号分隔", text: $picks)
                     Button("预览来源复核，填 来源组=0 撤回") { Task { await run(source:true) } }.frame(minHeight:48)

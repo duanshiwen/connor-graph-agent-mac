@@ -162,7 +162,7 @@ actor WritableBranches {
         let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
         let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary
+            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -226,11 +226,15 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(),fields:nil,source:(id,selected))
     }
 
+    func prepareLocalClaim(_ id:String,payments:[String]?) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,claim:(id,payments))
+    }
+
     func prepareLocalRefund(_ input: EntityEntry) async throws -> LocalPreview {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -245,7 +249,9 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let (id,selected) = source {
+        if let (id,payments) = claim {
+            edit = try EntityLedger.link(before,advance:id,repayments:payments)
+        } else if let (id,selected) = source {
             guard let group = try before.verifiedImports?.groups.first(where:{ try SourceRevision.entity($0.source) == id }),
                   !group.disputed.isEmpty else { throw FinanceError.stale }
             let heads = before.heads[id] ?? []
@@ -288,6 +294,8 @@ actor WritableBranches {
             let after = try EntityLedger(projection,isolatedSubtotal:repair || selection != nil)
             guard after.ledger.currency == journal.ledger.currency else { throw FinanceError.invalid }
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
+            if claim != nil { detail += "\n原应收\n" + (try EntityLedger(before)).claimSummary }
+            if !after.claimSummary.isEmpty { detail += "\n新应收\n" + after.claimSummary }
             if !after.excluded.isEmpty {
                 detail += "\n仍有 \(after.excluded.count) 笔超额退款未计入，以上仅为小计。"
             } else if !after.budgets.isEmpty {
