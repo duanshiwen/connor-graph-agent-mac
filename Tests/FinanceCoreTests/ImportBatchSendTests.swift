@@ -296,10 +296,12 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             try JSONEncoder().encode(records).write(to: own, options: .withoutOverwriting)
             return
         }
+        var batches = [[FinanceRecord]]()
         for name in ["mac", "ios", "linux", "windows", "android", "harmony"] {
             let bytes = try Data(contentsOf: folder.appendingPathComponent(name + ".json"))
             let records = try JSONDecoder().decode([FinanceRecord].self, from: bytes)
             XCTAssertEqual(records.count, 3)
+            batches.append(records)
             let scope = FinanceSession.Scope(owner: "42", device: device, session: financeID(), epoch: "1", generation: 1)
             let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
             let destination = root.appendingPathComponent(financeID())
@@ -351,6 +353,28 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let restored = try await final.snapshot()
             XCTAssertEqual(restored.history.count, 2)
             XCTAssertEqual(try restored.summary().expense, 0)
+        }
+        if ProcessInfo.processInfo.environment["CONNOR_VERIFY_IMPORT_SOURCES"] == "1" {
+            func inspect(_ input: [[FinanceRecord]]) throws -> ImportSourceReview {
+                try ImportSourceReview.compare(input, seed: seed, session: local.session, keys: keys)
+            }
+            let merged = try inspect(batches)
+            XCTAssertEqual(merged.total, 50100)
+            XCTAssertEqual(merged.groups.count, 501)
+            XCTAssertTrue(merged.groups.allSatisfy {
+                $0.aliases.count == 5 && $0.representative?.operation == "01426346-0b41-4d5a-9f88-6b6e8a10a74b"
+            })
+            XCTAssertEqual(try inspect(Array(batches.reversed()) + [Array(batches[0].reversed())]), merged)
+            let group = try XCTUnwrap(merged.groups.first)
+            let row = try XCTUnwrap(group.representative)
+            let different = ImportSourceReview.Member(operation: row.operation, transaction: row.transaction,
+                day: row.day, expense: row.expense, funding: row.funding, amount: 101)
+            let conflict = try ImportSourceReview.resolve(group.source, members: group.aliases + [different])
+            XCTAssertNil(conflict.representative)
+            XCTAssertEqual(conflict.disputed.count, 6)
+            XCTAssertThrowsError(try inspect([Array(batches[0].dropLast())]))
+            await local.lock()
+            XCTAssertThrowsError(try inspect(batches))
         }
         print("Accepted six import batches from authenticated envelopes")
     }
