@@ -41,6 +41,12 @@ actor WritableBranches {
     private var active: FinanceService?
     private var head: Head?
     private var stamp: Data?
+    private var authorizationGeneration=UUID()
+    func questionGeneration() throws -> UUID {
+        try check()
+        guard let stamp,try Data(contentsOf:root.appendingPathComponent("head"))==stamp else { throw FinanceError.stale }
+        return authorizationGeneration
+    }
     private var busy = false
     struct LocalPreview: Sendable {
         let token: String
@@ -417,6 +423,7 @@ actor WritableBranches {
             active?.session.revoke()
             active = next
             stamp = raw
+            authorizationGeneration=UUID()
             head = update
         }
     }
@@ -562,6 +569,7 @@ actor WritableBranches {
             active?.session.revoke()
             active = next
             stamp = raw
+            authorizationGeneration=UUID()
             head = updated
         }
     }

@@ -6,6 +6,10 @@ actor ProtectedMonthQuestion {
     enum Source:Sendable {
         case live(FinanceService,ImportSendAccess)
         case branch(WritableBranches)
+        func identity() async throws -> UUID? {
+            if case .branch(let branches)=self { return try await branches.questionGeneration() }
+            return nil
+        }
         func read(_ period:String) async throws -> [EntityStream.Month] {
             switch self {
             case .live(let service,let access): try await service.monthHistory(period,access:access)
@@ -13,12 +17,16 @@ actor ProtectedMonthQuestion {
             }
         }
     }
+    enum Metric:String,CaseIterable,Sendable {
+        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",saving="期末预留"
+    }
     private struct Request {
+        let identity:UUID?
         let token:String
         let source:Source
         let report:EntityStream.Month
         let version:Int
-        let metric:EntityStream.Month.Metric
+        let metric:Metric
         let page:Int
         let expires:ContinuousClock.Instant
     }
@@ -28,15 +36,19 @@ actor ProtectedMonthQuestion {
     private func check(_ request:Request,_ stamp:Int) async throws {
         try Task.checkCancellation()
         let versions=try await request.source.read(request.report.period)
-        guard generation==stamp,request.expires>ContinuousClock.now,
+        let generationID=try await request.source.identity()
+        guard generationID==request.identity,generation==stamp,request.expires>ContinuousClock.now,
               versions.indices.contains(request.version-1),
               versions[request.version-1]==request.report else { throw FinanceError.stale }
         try Task.checkCancellation()
     }
-    func prepare(_ source:Source,report:EntityStream.Month,version:Int,metric:EntityStream.Month.Metric,page:Int) async throws -> String {
+    func prepare(_ source:Source,report:EntityStream.Month,version:Int,metric:Metric,page:Int) async throws -> String {
         cancel()
         guard version>0,(0...100000).contains(page) else { throw FinanceError.invalid }
-        let request=Request(token:financeID(),source:source,report:report,version:version,metric:metric,page:page,
+        let stamp=generation
+        let identity=try await source.identity()
+        guard stamp==generation else { throw FinanceError.stale }
+        let request=Request(identity:identity,token:financeID(),source:source,report:report,version:version,metric:metric,page:page,
                             expires:ContinuousClock.now.advanced(by:.seconds(60)))
         try await check(request,generation)
         current=request
@@ -53,15 +65,36 @@ actor ProtectedMonthQuestion {
         let report=request.report, metric=request.metric
         let prefix="\(report.period) · 第 \(request.version) 版 · \(metric.rawValue) · \(report.currency.rawValue) 最小单位"
         let result:String
-        if request.page==0 {
-            result=prefix+"\n"+String(report.amount(metric))
-        } else {
-            let rows=report.contributions[metric] ?? []
+        if metric == .saving {
+            let plans=report.savings.keys.sorted().compactMap { report.savings[$0] }.filter { $0.reserved>0 }
+            guard !plans.isEmpty,plans.allSatisfy({ !$0.suspended && !report.totals.missingOpenings.contains($0.fields[0]) &&
+                report.totals.balances[$0.fields[0]]==$0.verified }) else { throw FinanceError.stale }
+            if request.page==0 {
+                let reserved=plans.reduce(Decimal.zero) { $0+Decimal($1.reserved) }
+                let verified=plans.reduce(Decimal.zero) { $0+Decimal($1.verified) }
+                result=prefix+"\n已分配账户核对余额 \(verified) − 预留 \(reserved) = 可分配 \(verified-reserved)。预留不改变净资产。"
+            } else {
+                var rows=[String]()
+                for plan in plans {
+                    rows.append("\(plan.fields[0]) · 已核对 \(plan.verified) · 预留 \(plan.reserved) · 可分配 \(plan.verified-plan.reserved)")
+                    for i in stride(from:4,to:plan.fields.count,by:2) { rows.append(plan.fields[i]+" · "+plan.fields[i+1]) }
+                    rows += plan.basis.map { "依据操作 "+$0 }
+                }
+                let start=(request.page-1)*20
+                guard rows.indices.contains(start) else { throw FinanceError.invalid }
+                result=prefix+" · 第 \(request.page) 页\n"+rows.dropFirst(start).prefix(20).joined(separator:"\n")
+            }
+        } else if let amount=EntityStream.Month.Metric(rawValue:metric.rawValue) {
+            if request.page==0 {
+                result=prefix+"\n"+String(report.amount(amount))
+            } else {
+            let rows=report.contributions[amount] ?? []
             let start=(request.page-1)*20
             guard rows.indices.contains(start) || (rows.isEmpty && start==0) else { throw FinanceError.invalid }
             let entries=rows.dropFirst(start).prefix(20).map { "\($0.day) · \($0.amount)\n流水 \($0.id)\n操作 \($0.operation)" }
             result=prefix+" · 第 \(request.page) 页\n"+(entries.isEmpty ? "没有非零分录" : entries.joined(separator:"\n"))
-        }
+            }
+        } else { throw FinanceError.invalid }
         try await check(request,generation)
         return result
     }
@@ -75,7 +108,7 @@ struct ProtectedMonthQuestionView:View {
     let report:EntityStream.Month
     let version:Int
     @State private var questions=ProtectedMonthQuestion()
-    @State private var metric=EntityStream.Month.Metric.expense
+    @State private var metric=ProtectedMonthQuestion.Metric.expense
     @State private var page="1"
     @State private var details=false
     @State private var token:String?
@@ -119,7 +152,7 @@ struct ProtectedMonthQuestionView:View {
     var body:some View {
         DisclosureGroup("本机单次核算") {
             Picker("指标",selection:$metric) {
-                ForEach(EntityStream.Month.Metric.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                ForEach(ProtectedMonthQuestion.Metric.allCases,id:\.self) { Text($0.rawValue).tag($0) }
             }
             Toggle("仅查看所选页的依据",isOn:$details).frame(minHeight:48)
             if details { TextField("页码（每页最多 20 条）",text:$page) }
