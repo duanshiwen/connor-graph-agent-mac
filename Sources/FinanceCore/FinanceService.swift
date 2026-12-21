@@ -345,6 +345,7 @@ actor FinanceService {
 
     func lock() {
         #if FINANCE_ISOLATED_TESTS
+        entityDraft = nil
         sourceTicket = nil
         deviceDraft = nil
         #endif
@@ -487,6 +488,87 @@ actor FinanceService {
     }
 
 #if FINANCE_ISOLATED_TESTS
+    struct EntityPreview: Sendable {
+        let ticket: String
+        let before, after: EntityStream
+    }
+    private var entityDraft: (preview: EntityPreview, record: FinanceRecord, access: ImportSendAccess,
+                              expires: ContinuousClock.Instant)?
+
+    private func projectEntities(_ inbox: FinanceInbox, book: String, access: ImportSendAccess,
+                                 candidate: FinanceRecord? = nil) throws -> EntityStream {
+        guard lockFD == -1, inbox.received == inbox.highWater, inbox.deviceSlot == nil else { throw FinanceError.denied }
+        try access.check(session, book: book)
+        var raw = [Data]()
+        defer { for i in raw.indices { raw[i].resetBytes(in: raw[i].indices) } }
+        func open(_ record: FinanceRecord) throws -> Data {
+            try Task.checkCancellation()
+            guard let key = access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
+            return try record.open(owner: inbox.owner, epoch: inbox.epoch, key: key)
+        }
+        for item in inbox.items.values { raw.append(try open(item.record)) }
+        for item in inbox.pendingEntities?[book] ?? [] { raw.append(try open(item)) }
+        let before = try EntityStream.replay(raw, book: book)
+        guard let candidate else { return before }
+        let body = try open(candidate)
+        let edit = try EntityStream.parse(body, book: book)
+        for row in edit.body.changes {
+            guard EntityStream.parents(row) == before.heads[row[0], default: []] else { throw FinanceError.stale }
+        }
+        for previous in raw {
+            let other = try EntityStream.parse(previous, book: book)
+            guard other.op_id != edit.op_id, other.command_id != edit.command_id else { throw FinanceError.duplicate }
+        }
+        raw.append(body)
+        let after = try EntityStream.replay(raw, book: book)
+        guard edit.affected_ids.allSatisfy({ after.values[$0]?.operation == edit.op_id }) else { throw FinanceError.stale }
+        return after
+    }
+
+    func inspectEntities(_ access: ImportSendAccess) throws -> EntityStream {
+        let book = try snapshot().bookID
+        let view = try inboxTransaction(write: false) { try projectEntities($0, book: book, access: access) }
+        try access.check(session, book: book)
+        return view
+    }
+
+    func prepareEntity(_ body: Data, access: ImportSendAccess) throws -> EntityPreview {
+        entityDraft = nil
+        let book = try snapshot().bookID
+        let version = String(access.version)
+        try access.check(session, book: book)
+        guard let key = access.keys[version] else { throw FinanceError.denied }
+        let record = try FinanceRecord.seal(body, owner: session.scope.owner, epoch: session.scope.epoch,
+                                            version: version, key: key)
+        let preview = try inboxTransaction(write: false) { inbox in
+            try EntityPreview(ticket: financeID(), before: projectEntities(inbox, book: book, access: access),
+                              after: projectEntities(inbox, book: book, access: access, candidate: record))
+        }
+        try session.authorized(writing: true) {
+            entityDraft = (preview, record, access, now().advanced(by: .seconds(300)))
+        }
+        return preview
+    }
+
+    func confirmEntity(_ ticket: String, access: ImportSendAccess) throws -> FinanceRecord {
+        defer { entityDraft = nil }
+        guard let draft = entityDraft, draft.preview.ticket == ticket, draft.access === access,
+              draft.expires > now() else { throw FinanceError.stale }
+        let book = try snapshot().bookID
+        try Self.publication.withLock {
+            try inboxTransaction(write: true) { inbox in
+                _ = try projectEntities(inbox, book: book, access: access, candidate: draft.record)
+                try Task.checkCancellation()
+                try checkCurrentFile()
+                try access.check(session, book: book)
+                guard draft.expires > now() else { throw FinanceError.stale }
+                if inbox.pendingEntities == nil { inbox.pendingEntities = [:] }
+                inbox.pendingEntities?[book, default: []].append(draft.record)
+            }
+        }
+        return draft.record
+    }
+
     private var sourceTicket: ImportSourceReview.Ticket?
 
     private func sourceAudit(_ input: ImportSourceReview.Inputs, journal: Journal,
@@ -512,6 +594,7 @@ actor FinanceService {
     }
 
     func previewSource(_ input: ImportSourceReview.Inputs, source: String, selected: String?) throws -> ImportSourceReview.Ticket {
+        entityDraft = nil
         sourceTicket = nil
         let current = try inspectSources(input)
         guard let group = current.review.groups.first(where: { $0.source == source }), !group.disputed.isEmpty
@@ -1214,6 +1297,7 @@ actor FinanceService {
 
     func cancel() {
         #if FINANCE_ISOLATED_TESTS
+        entityDraft = nil
         sourceTicket = nil
         deviceDraft = nil
         #endif

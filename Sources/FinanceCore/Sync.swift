@@ -72,6 +72,7 @@ struct FinanceInbox: Codable, Sendable {
     #if FINANCE_ISOLATED_TESTS
     var isolatedBatches: [String: Data]?
     var deviceSlot: DeviceSlot?
+    var pendingEntities: [String:[FinanceRecord]]?
     var sourceChoices: [String: [ImportSourceReview.Choice]]?
     var hasPostingProjection: Bool { recovery != nil }
     #endif

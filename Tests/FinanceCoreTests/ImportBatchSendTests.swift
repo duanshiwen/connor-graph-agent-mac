@@ -53,6 +53,35 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         return try await local.confirmFromNativeView(preview)
     }
 
+    func testEncryptedEntityResolutionRechecksChangedHeads() async throws {
+        let local = try service(), access = grant(local)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self, from: Data(contentsOf: url))
+        let packets = try sample.operations.map { try JSONEncoder().encode($0) }
+        func receive(_ index: Int, after: Int) async throws {
+            let record = try FinanceRecord.seal(packets[index], owner: "42", epoch: "1", version: "1", key: keys["1"]!)
+            let cursor = String(after + 1)
+            let item = FinanceInbox.Delivery(cursor: cursor, deviceId: device, recordId: record.recordId, envelope: record.envelope)
+            let page = FinanceInbox.Page(records: [item], nextCursor: cursor, highWater: cursor, hasMore: false)
+            try await local.receivePage(scope: local.session.scope, after: String(after), data: JSONEncoder().encode(page))
+        }
+        for (i,n) in [2,0,1].enumerated() { try await receive(n, after: i) }
+        let stale = try await local.prepareEntity(packets[3], access: access)
+        XCTAssertEqual(stale.before.conflicts.count, 2)
+        try await receive(4, after: 3)
+        do { _ = try await local.confirmEntity(stale.ticket, access: access); XCTFail() } catch FinanceError.stale {}
+        try await receive(3, after: 4)
+        let final = try await local.prepareEntity(packets[5], access: access)
+        _ = try await local.confirmEntity(final.ticket, access: access)
+        await local.lock()
+        let reopened = try service()
+        let restored = try await reopened.inspectEntities(grant(reopened))
+        XCTAssertTrue(restored.conflicts.isEmpty)
+        XCTAssertTrue(restored.values.values.contains { $0.value == "餐饮115" })
+        let journal = try await reopened.snapshot()
+        XCTAssertTrue(journal.history.isEmpty)
+    }
+
     func testSingleCreationLostAcknowledgementAndAuthenticatedEcho() async throws {
         let local = try service(), server = Server()
         let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)])
