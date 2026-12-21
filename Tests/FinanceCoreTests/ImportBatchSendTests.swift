@@ -496,6 +496,43 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testHistoricalDeliveryArchive() throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let folder=env["CONNOR_FROZEN_PATH"],let cuts=env["CONNOR_CUTS_PATH"],let monthly=env["CONNOR_MONTH_INTEROP"] else { return }
+        func load(_ path:String,_ name:String) throws -> Data {
+            try Data(contentsOf:URL(fileURLWithPath:path).appendingPathComponent(name))
+        }
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let material=Data(repeating:26,count:32).base64EncodedString()
+        let graph=try codec.read(load(cuts,"base.bin"),material:Data(repeating:24,count:32).base64EncodedString())
+        let packets=Array(try JSONDecoder().decode([FinanceRecord].self,from:load(monthly,"windows.json")).prefix(3))
+        let device="00000000-0000-4000-8000-000000000099"
+        let marks=[FrozenEntityEvidence.Receipt(device:device,record:packets[1].recordId,cursor:31,verified:false),
+                   FrozenEntityEvidence.Receipt(device:device,record:packets[2].recordId,cursor:32,verified:true)]
+        let bytes=try codec.sealFrozen(.init(history:graph,packets:packets,receipts:marks),material:material)
+        func verify(_ data:Data) throws {
+            let frozen=try codec.readFrozen(data,material:material)
+            XCTAssertEqual(packets.sorted { $0.recordId<$1.recordId },frozen.packets)
+            XCTAssertEqual(marks,frozen.receipts?.sorted { $0.cursor<$1.cursor })
+            XCTAssertEqual(Set(graph.rows),Set(frozen.history.rows))
+            XCTAssertEqual(graph.cuts,frozen.history.cuts)
+            XCTAssertThrowsError(try codec.read(data,material:material))
+        }
+        try verify(bytes)
+        let text=String(decoding:try BackupContainer.open(bytes,material:material),as:UTF8.self)
+        for (from,to) in [("|31|","|32|"),("|verified","|unknown"),("|31|","|031|"),("||pending","|1|pending"),
+                          (packets[0].envelope.nonce,packets[1].envelope.nonce)] {
+            let bad=try BackupContainer.seal(Data(text.replacingOccurrences(of:from,with:to).utf8),material:material)
+            XCTAssertThrowsError(try codec.readFrozen(bad,material:material))
+        }
+        if let output=env["CONNOR_FROZEN_EXPORT"] {
+            try bytes.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        } else {
+            for name in ["windows","mac","ios","android","linux","harmony"] { try verify(load(folder,name+".bin")) }
+        }
+        print("Accepted frozen delivery history")
+    }
+
     func testPortableImportCandidates() async throws {
         let env=ProcessInfo.processInfo.environment
         guard let path=env["CONNOR_EVIDENCE_PATH"] else { return }
