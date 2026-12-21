@@ -233,7 +233,7 @@ actor FinanceService {
      #endif
     private var selectedMail: FinanceSelectedMail?
     private var originalExport: OriginalExport?
-    private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, expires: ContinuousClock.Instant)?
+    private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, evidence: FrozenEntityEvidence?, expires: ContinuousClock.Instant)?
     private var pending: (preview: Preview, projection: Journal.Projection)?
     private var pendingCSV: JournalCSV.Ticket?
     private var bookingGrant: BookingGrant?
@@ -2115,16 +2115,24 @@ actor FinanceService {
         let preview = OriginalPreview(id: package.blobId, byteCount: bytes.count, partCount: package.parts.count,
                                       reuseID: independentCopy ? nil : try store.match(bytes), independentCopy: independentCopy)
         try session.authorized(writing: true) {
-            originalDraft = (preview, package, now().advanced(by: .seconds(300)))
+            originalDraft = (preview, package, nil, now().advanced(by: .seconds(300)))
         }
         return preview
     }
 
     func confirmOriginal(_ id: String) throws {
+        try commitOriginal(id,proofRestore:false)
+    }
+
+    private func commitOriginal(_ id:String,proofRestore:Bool) throws {
         try session.authorized(writing: true) {
-            guard let draft = originalDraft, draft.preview.id == id, draft.expires > now() else {
+            guard let draft = originalDraft, draft.preview.id == id, draft.expires > now(),
+                  (draft.evidence != nil) == proofRestore else {
                 throw FinanceError.stale
             }
+            #if FINANCE_ISOLATED_TESTS
+            guard !proofRestore || frozenEvidence == draft.evidence else { throw FinanceError.stale }
+            #endif
             try originals().commit(draft.package, reuse: draft.preview.reuseID, independent: draft.preview.independentCopy)
             originalDraft = nil
         }
@@ -2169,6 +2177,28 @@ actor FinanceService {
         }
         return encrypted
     }
+
+    #if FINANCE_ISOLATED_TESTS
+    func prepareProofOriginal(_ archive:Data,material:String,proof id:String) throws -> OriginalPreview {
+        cancel()
+        try session.authorized(writing:true) {}
+        guard recoveredLocalOnly,let audit=frozenEvidence?.audit else { throw FinanceError.denied }
+        let view=try audit.projection(snapshot())
+        guard let proof=try EntityLedger(view).proofs[id] else { throw FinanceError.invalid }
+        let header=try originalPrefix()
+        var payload=try BackupContainer.open(archive,material:material)
+        defer { payload.resetBytes(in:payload.indices) }
+        guard payload.starts(with:header),proof.matches(payload.dropFirst(header.count)) else { throw FinanceError.invalid }
+        let preview=try prepareOriginal(Data(payload.dropFirst(header.count)),independentCopy:true)
+        originalDraft?.evidence=frozenEvidence
+        return preview
+    }
+
+    func confirmProofOriginal(_ id:String) throws {
+        try checkCurrentFile()
+        try commitOriginal(id,proofRestore:true)
+    }
+    #endif
 
     func prepareOriginalRestore(_ archive: Data, material: String) throws -> OriginalPreview {
         cancel()

@@ -334,6 +334,7 @@ private struct BranchEntryPage: View {
                 Button("取消") { reset(); Task { await run() } }.frame(minHeight: 48)
             } else if !detail.isEmpty {
                 Text(detail).textSelection(.enabled)
+                BranchProofRestore(branches:branches)
                 SharedProofEditor { data in Task { await run(attachment:data) } }
                 SharedRepaymentEditor { data in Task { await run(repayment:data) } }
                 SharedSavingEditor { data in Task { await run(saving:data) } }
