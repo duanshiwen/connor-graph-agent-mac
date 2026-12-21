@@ -11,6 +11,67 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
         try Data(contentsOf:URL(fileURLWithPath:folder).appendingPathComponent(name))
     }
 
+    private let resumed=Data(repeating:29,count:32).base64EncodedString()
+    private func settle(_ lab:WritableBranches,codec:EntityArchive) async throws -> Data {
+        for correcting in [false,true] {
+            let parts=["2024-03","2024-03-01","bank","loan",correcting ? "310":"300","interest",correcting ? "18":"20","fees",correcting ? "2":"5"]
+            let draft=try await lab.prepareLocalRepayment(parts,correcting:correcting)
+            try await lab.confirmLocal(draft.token)
+            let cut=try await lab.prepareLocalMonth("2024-03")
+            try await lab.confirmLocal(cut.token)
+        }
+        let months=try await lab.localMonths("2024-03")
+        XCTAssertEqual(months.map{$0.totals.debt},[500,490])
+        XCTAssertEqual(months.map{$0.totals.knownAssets},[303,308])
+        XCTAssertEqual(months.last?.totals.balances["bank"],748)
+        let bytes=try await lab.exportGraphs(material:resumed,includeFrozen:true)
+        let decoded=try codec.readFrozen(bytes,material:resumed)
+        XCTAssertEqual(decoded.history.rows.count,152)
+        return bytes
+    }
+
+    func testReadResumed() async throws {
+        guard let folder=ProcessInfo.processInfo.environment["CONNOR_RESUMED_PATH"] else { return }
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at:root) }
+        for name in ["mac","ios","windows","android","harmony","linux"] {
+            let file=try read(folder,name+".bin")
+            let input=try codec.readFrozen(file,material:resumed)
+            XCTAssertEqual(input.history.rows.count,152)
+            let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:financeID(),epoch:"1",generation:1)
+            let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+            let lab=try WritableBranches(session:session,root:root.appendingPathComponent(name),master:SymmetricKey(size:.bits256),book:seed.bookID)
+            let draft=try await lab.prepareGraphs([file],material:resumed,template:seed,includeFrozen:true)
+            try await lab.confirm(draft.token)
+            let feb=try await lab.localMonths("2024-02")
+            let mar=try await lab.localMonths("2024-03")
+            XCTAssertEqual(feb.count,7)
+            XCTAssertEqual(feb.last?.totals.debt,800)
+            XCTAssertEqual(feb.last?.receivable,Decimal(30000))
+            XCTAssertEqual(mar.map{$0.totals.debt},[500,490])
+            XCTAssertEqual(mar.last?.totals.balances["bank"],748)
+            XCTAssertEqual(mar.last?.totals.knownAssets,308)
+            let edit=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-03-02",funding:"bank",other:"food",minor:"8"))
+            try await lab.confirmLocal(edit.token)
+            let output=try await lab.exportGraphs(material:pass,includeFrozen:true)
+            let copy=try codec.readFrozen(output,material:pass)
+            XCTAssertEqual(copy.history.rows.count,153)
+            XCTAssertEqual(copy.history.imports,input.history.imports)
+            XCTAssertEqual(copy.receipts,input.receipts)
+            XCTAssertEqual(copy.packets,input.packets)
+            let totals=try EntityLedger(copy.history.audit(seed).projection(seed)).totals
+            XCTAssertEqual(totals.balances["bank"],740)
+            XCTAssertEqual(totals.knownAssets,300)
+            let oldFeb=try await lab.localMonths("2024-02")
+            let oldMar=try await lab.localMonths("2024-03")
+            XCTAssertEqual(feb,oldFeb)
+            XCTAssertEqual(mar,oldMar)
+            try await lab.close()
+        }
+        print("Accepted six resumed ledgers with nine historical reports")
+    }
+
     func testSeparateOriginalAndWritableReceipt() async throws {
         let env=ProcessInfo.processInfo.environment
         guard env["CONNOR_RECEIPT_OUTPUT"] != nil || env["CONNOR_RECEIPT_PATH"] != nil else { return }
@@ -34,7 +95,7 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
         }
         let wrong=try await export(Data("wrong receipt".utf8))
         let own=try await export(receipt)
-        let names=env["CONNOR_RECEIPT_OUTPUT"]==nil ? ["windows","android","linux","harmony","mac","ios"] : [writer]
+        let names=env["CONNOR_RECEIPT_OUTPUT"]==nil && env["CONNOR_RESUMED_OUTPUT"]==nil ? ["windows","android","linux","harmony","mac","ios"] : [writer]
         for name in names {
             let graph=try read(folder,name+".bin")
             let file=try env["CONNOR_RECEIPT_PATH"].map { try read($0,name+".bin") } ?? own
@@ -176,6 +237,25 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
                         let op=try XCTUnwrap(all[6].rows[key]?.operation)
                         XCTAssertTrue(value.contains(op))
                     }
+                }
+            }
+            if name==writer {
+                // Reopen the whole package with a fresh session and fresh device storage.
+                let current=try await again.current()
+                let whole=try await current.beginLocalBackup(includingOriginals:true)
+                let package=try await current.confirmLocalBackup(id:whole.id,reentered:whole.material)
+                let scope2=FinanceSession.Scope(owner:"42",device:financeID(),session:financeID(),epoch:"1",generation:1)
+                let device=try FinanceSession(scope:scope2,foreground:true,unlocked:true,writable:true)
+                let migrated=try WritableBranches(session:device,root:root.appendingPathComponent(financeID()),master:SymmetricKey(size:.bits256),book:seed.bookID)
+                let copy=try await migrated.prepare(package,material:whole.material)
+                try await migrated.confirm(copy.token)
+                try await migrated.verifyLocalProof(proof,document:preview.id)
+                let result=try await migrated.localMonths("2024-02")
+                XCTAssertEqual(result,all)
+                let output=try await settle(migrated,codec:codec)
+                try await migrated.close()
+                if let target=env["CONNOR_RESUMED_OUTPUT"] {
+                    try output.write(to:URL(fileURLWithPath:target),options:.withoutOverwriting)
                 }
             }
             try await again.close()
