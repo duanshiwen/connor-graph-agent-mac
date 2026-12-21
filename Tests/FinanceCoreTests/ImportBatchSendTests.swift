@@ -1718,6 +1718,47 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(untouched.history.isEmpty)
     }
 
+    private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ selected:String) async throws {
+        let before=try await host.inspectEntities(access)
+        let id=try XCTUnwrap(before.conflicts.first)
+        let draft=try await host.beginReviewedBackup(includingOriginals:false,access:access)
+        let key=draft.material
+        let graph=try await host.confirmSharedHistory(id:draft.id,reentered:key,includeFrozen:false)
+        let directory=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        for _ in 0..<2 {
+            let stage=try await lab.prepareGraphs([graph],material:key,template:seed)
+            try await lab.confirm(stage.token)
+        }
+        let decision=try await lab.prepareLocalDecision([id:selected])
+        try await lab.confirmLocal(decision.token)
+        let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2"))
+        try await lab.confirmLocal(write.token)
+        try await lab.close()
+        let restored=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        let back=try await restored.prepareRollback(material:key)
+        try await restored.confirm(back.token)
+        let pending=try await restored.localSummary()
+        XCTAssertTrue(pending.contains(selected))
+        let forward=try await restored.prepareRollback(material:key)
+        try await restored.confirm(forward.token)
+        let file=try await restored.exportGraphs(material:key)
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let state=try codec.reconcileHistory([file],material:key).audit(seed).projection(seed)
+        let totals=try EntityLedger(state).totals
+        XCTAssertEqual(totals.knownAssets,70)
+        XCTAssertEqual(totals.balances["bank"],500)
+        XCTAssertEqual(totals.debt,480)
+        let reports=try await restored.localMonths("2024-03")
+        XCTAssertEqual(reports.last?.totals.debt,490)
+        try await restored.close()
+        let current=try await host.inspectEntities(access)
+        XCTAssertEqual(current,before)
+        let inbox=try await host.inboxSnapshot()
+        XCTAssertTrue((inbox.pendingEntities?[seed.bookID] ?? []).isEmpty)
+        print("Accepted independent rollback of disputed 174 record history")
+    }
+
     func testBusinessFeedWithManifestFirst() async throws {
         guard let folder=ProcessInfo.processInfo.environment["CONNOR_BUSINESS_PAGES"] else { return }
         let key=SymmetricKey(data:Data(repeating:30,count:32))
@@ -1864,6 +1905,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     if !missing { try await receive(host,168,174,174) }
                     do { _=try await host.confirmEntity(stale.ticket,access:auth); XCTFail() } catch FinanceError.stale {}
                     if missing { try await receive(host,168,174,174) }
+                    if !missing {
+                        try await verifyMixedRollback(host,auth,selected)
+                    }
                     let choice=try await host.prepareEntityChoice(selected,access:auth)
                     let vote=try await host.confirmEntity(choice.ticket,access:auth)
                     let body=try vote.open(owner:"42",epoch:"1",key:key)
