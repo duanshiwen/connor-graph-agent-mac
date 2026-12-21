@@ -2083,6 +2083,18 @@ actor FinanceService {
         nativeRead?.consumed=false
     }
 
+    func checkMonthGrant(_ grant:SummaryGrant) throws {
+        try session.authorized {
+            guard grant===summaryGrant,grant.book==state?.bookID else { throw FinanceError.denied }
+        }
+    }
+    func selectedReport(_ id:String,grant:SummaryGrant) throws -> MonthReport {
+        try checkMonthGrant(grant)
+        guard let report=try snapshot().reports.first(where:{ $0.id==id }),report.bookID==grant.book else { throw FinanceError.stale }
+        try checkMonthGrant(grant)
+        return report
+    }
+
     private struct SummaryCard {
         let revision: Int
         let expires: ContinuousClock.Instant

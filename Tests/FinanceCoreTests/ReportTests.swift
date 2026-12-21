@@ -106,7 +106,7 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(missing.translatedClosing)
     }
 
-    func testTranslateEachAccountAndBusinessDayLine() throws {
+    func testTranslateEachAccountAndBusinessDayLine() async throws {
         struct Sample: Decodable {
             let base, display: Currency
             let month: String
@@ -135,6 +135,40 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         input.closingRate = rates[2]
         XCTAssertEqual(try journal.monthReport(input).translatedClosing, 75015)
         XCTAssertEqual(saved.translatedClosing, 75016)
+        _=try journal.apply(.init(requestID:saved.id,bookID:journal.bookID,currency:f.base,changes:[],report:saved),sync:false)
+        var local=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"salary":.income],liquid:["bank"])
+        let cash=try Posting(id:"local",business_date:"2024-02-02",entries:[Entry("bank",1000),Entry("salary",-1000)])
+        _=try local.apply(.init(requestID:financeID(),bookID:local.bookID,currency:.CNY,
+                                changes:[Revision(txID:cash.id,parent:nil,replacement:cash)]),sync:false)
+        let other=try local.monthReport(.init(month:f.month,display:.CNY))
+        _=try local.apply(.init(requestID:other.id,bookID:local.bookID,currency:.CNY,changes:[],report:other),sync:false)
+        let scope=FinanceSession.Scope(owner:"42",device:"d",session:"s",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        func service(_ book:Journal)->FinanceService {
+            FinanceService(isolated:book,file:FileManager.default.temporaryDirectory.appendingPathComponent(financeID()),session:session)
+        }
+        let a=service(journal),b=service(local)
+        let ga=try await a.authorizeSummaryFromNativeView(scope:scope,book:journal.bookID)
+        let gb=try await b.authorizeSummaryFromNativeView(scope:scope,book:local.bookID)
+        let bank=UUID()
+        func reader(_ id:UUID) throws -> ConsolidatedRead {
+            try ConsolidatedRead(books:[.init(service:a,grant:ga,alias:"usd",version:saved.id,verifiedAccounts:["bank":bank,"cash":UUID()]),
+                .init(service:b,grant:gb,alias:"cny",version:other.id,verifiedAccounts:["bank":id])],
+                from:"2024-02-01",until:"2024-03-01",currency:.CNY)
+        }
+        let raw=Data(#"{"tool":"finance.report","arguments":{"book_ids":["usd","cny"],"kind":"assets","period":{"from":"2024-02-01","to_exclusive":"2024-03-01"},"report_currency":"CNY"}}"#.utf8)
+        let denied=try await reader(bank).request(raw)
+        XCTAssertEqual(denied.status,"DENIED")
+        let good=try reader(UUID())
+        let card=await good.request(raw)
+        let report=try await good.review(XCTUnwrap(card.card_ref))
+        XCTAssertTrue(report.lines.contains("合并估值净资产 76016"))
+        XCTAssertTrue(report.lines.contains("合并收入 1012"))
+        let held=try reader(UUID())
+        let ticket=await held.request(raw)
+        let ref=try XCTUnwrap(ticket.card_ref)
+        await b.revokeSummaryAccess()
+        do { _=try await held.review(ref);XCTFail() } catch {}
     }
 
     func testFrozenEvidenceAndRecalculation() async throws {
