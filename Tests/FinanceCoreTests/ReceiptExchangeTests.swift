@@ -90,6 +90,38 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
                 for other in ["fees=9,food=31","food=40","food=31,food=9","bank=31,fees=9"] {
                     XCTAssertThrowsError(try EntityEntry(kind:.amend,other:other,minor:"40",original:row.id).edit(updated,journal:seed))
                 }
+                for (category,amount) in [("food","12"),("fees","9")] {
+                    let refund=EntityEntry(kind:.refund,date:"2024-04-01",funding:"bank",other:category,minor:amount,original:row.id)
+                    let preview=try await reopened.prepareLocal(refund)
+                    try await reopened.confirmLocal(preview.token)
+                }
+                let bytesAfterRefund=try await reopened.exportGraphs(material:pass,includeFrozen:true)
+                let audit=try codec.readFrozen(bytesAfterRefund,material:pass).history.audit(seed)
+                let paid=try audit.projection(seed)
+                let settled=try EntityLedger(paid)
+                XCTAssertEqual(settled.totals.knownAssets,289)
+                XCTAssertEqual(settled.totals.balances["bank"],729)
+                XCTAssertThrowsError(try EntityEntry(kind:.amend,other:"food=30,fees=10",minor:"40",original:row.id).edit(paid,journal:seed))
+                let extra=try EntityEntry(kind:.refund,date:"2024-04-02",funding:"bank",other:"fees",minor:"1",original:row.id).edit(paid,journal:seed)
+                var rows=try audit.inputs.compactMap { input -> Data? in
+                    let raw=try JSONSerialization.jsonObject(with:input.body) as? [String:Any]
+                    return (raw?["kind"] as? String)?.hasPrefix("entity.") == true ? input.body : nil
+                }
+                rows.append(contentsOf:audit.localChanges ?? [])
+                rows.append(try JSONEncoder().encode(extra))
+                let blocked=try EntityStream.replay(rows,book:seed.bookID)
+                XCTAssertThrowsError(try EntityLedger(blocked))
+                let review=try EntityLedger(blocked,isolatedSubtotal:true)
+                XCTAssertEqual(review.excluded.count,3)
+                XCTAssertEqual(review.totals.knownAssets,268)
+                XCTAssertEqual(review.totals.balances["bank"],708)
+                let fix=try EntityLedger.correct(blocked,book:seed.bookID,id:extra.affected_ids[0],parent:extra.op_id,minor:"0")
+                rows.append(try JSONEncoder().encode(fix))
+                XCTAssertEqual(try EntityLedger(EntityStream.replay(rows,book:seed.bookID)).totals.knownAssets,289)
+                for refund in settled.ledger.transactions where refund.original_tx_id == row.id {
+                    let reverse=try await reopened.prepareLocal(EntityEntry(kind:.void,original:refund.id))
+                    try await reopened.confirmLocal(reverse.token)
+                }
                 let undo=try await reopened.prepareLocal(EntityEntry(kind:.void,original:row.id))
                 try await reopened.confirmLocal(undo.token)
                 let cleared=try await reopened.exportGraphs(material:pass,includeFrozen:true)

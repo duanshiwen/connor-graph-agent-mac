@@ -200,19 +200,26 @@ struct EntityLedger: Sendable {
         let byId = Dictionary(uniqueKeysWithValues: postings.map { ($0.id,$0) })
         var blocked = [String:Int64]()
         for (id, group) in Dictionary(grouping: postings.filter { $0.original_tx_id != nil }, by: { $0.original_tx_id ?? "" }) {
-            guard let original = byId[id], original.original_tx_id == nil, original.entries.count == 2,
-                  let expense = original.entries.first(where: { accounts[$0.account] == .expense }), expense.amount > 0,
-                  let funding = original.entries.first(where: { accounts[$0.account] == .asset || accounts[$0.account] == .liability })
-            else { throw FinanceError.invalid }
+            guard let original = byId[id], original.original_tx_id == nil, (2...17).contains(original.entries.count),
+                  let funding = original.entries.first(where: { accounts[$0.account] == .asset || accounts[$0.account] == .liability }),
+                  funding.amount < 0 else { throw FinanceError.invalid }
+            var remaining = [String:Decimal]()
+            for line in original.entries where line.account != funding.account {
+                guard accounts[line.account] == .expense, line.amount > 0, remaining[line.account] == nil
+                else { throw FinanceError.invalid }
+                remaining[line.account] = Decimal(line.amount)
+            }
+            guard remaining.count + 1 == original.entries.count else { throw FinanceError.invalid }
             var amounts = [String:Int64]()
             for refund in group {
                 guard refund.business_date >= original.business_date, refund.entries.count == 2,
-                      refund.entries.contains(where: { $0.account == expense.account }),
-                      let credit = refund.entries.first(where: { $0.account == funding.account }), credit.amount > 0
+                      let credit = refund.entries.first(where: { $0.account == funding.account }), credit.amount > 0,
+                      let debit = refund.entries.first(where: { remaining[$0.account] != nil }), debit.amount == -credit.amount
                 else { throw FinanceError.invalid }
+                remaining[debit.account, default:0] -= Decimal(credit.amount)
                 amounts[refund.id] = credit.amount
             }
-            if amounts.values.reduce(Decimal.zero, { $0 + Decimal($1) }) > Decimal(expense.amount) {
+            if remaining.values.contains(where: { $0 < 0 }) {
                 blocked.merge(amounts) { old,_ in old }
             }
         }
