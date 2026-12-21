@@ -373,6 +373,7 @@ struct EntityStream: Equatable, Sendable {
     var conflicts = Set<String>()
     var waiting = Set<String>()
     var aliases = [String:String]()
+    var originalOffers = [String:FinanceRecord]()
     var verifiedImports: ImportSourceReview?
 
     private var components = [String:Set<String>]()

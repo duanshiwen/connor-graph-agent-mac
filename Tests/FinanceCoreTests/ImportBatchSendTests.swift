@@ -1970,6 +1970,38 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     XCTAssertEqual(try result.verifiedImports?.reviewedTotal(result),100)
                     let history=try await host.monthHistory("2024-03",access:auth)
                     XCTAssertEqual(history.last?.totals.debt,490)
+                    if let path=ProcessInfo.processInfo.environment["CONNOR_MANIFEST_READ"] {
+                        let second=SymmetricKey(data:Data(repeating:31,count:32))
+                        let rotated=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                            enabled:true,version:2,keys:["1":key,"2":second])
+                        rows=Array(rows.prefix(174))
+                        for (i,name) in names.enumerated() {
+                            let url=URL(fileURLWithPath:path).appendingPathComponent(name+".json")
+                            let p=try JSONDecoder().decode(FinanceRecord.self,from:Data(contentsOf:url))
+                            rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:p.recordId,envelope:p.envelope))
+                        }
+                        try await receive(host,174,180,180)
+                        do { _=try await host.inspectEntities(auth); XCTFail() } catch FinanceError.denied {}
+                        let replay=try await host.inspectEntities(rotated)
+                        XCTAssertEqual(replay.originalOffers.count,1)
+                        XCTAssertEqual(try replay.month("2024-03").operations.count,171)
+                        XCTAssertEqual(try EntityLedger(replay).totals.knownAssets,72)
+                        let offered=try XCTUnwrap(replay.originalOffers.values.first)
+                        let preview=try await host.prepareManifestDownload(offered,activeDeviceKey:signer.publicKey.rawRepresentation,access:rotated)
+                        XCTAssertEqual(preview.missing,[0,1])
+                        await host.cancel()
+                        let ids=try await host.originalIDs()
+                        XCTAssertTrue(ids.isEmpty)
+                        let clear=try offered.open(owner:"42",epoch:"1",key:second)
+                        var fields=try XCTUnwrap(JSONSerialization.jsonObject(with:clear) as? [Any])
+                        if missing { fields[3]=financeID() } else { fields[8]=Data(repeating:4,count:32).base64EncodedString() }
+                        let bad=try FinanceRecord.seal(JSONSerialization.data(withJSONObject:fields,options:.withoutEscapingSlashes),owner:"42",epoch:"1",version:"2",key:second)
+                        rows.append(.init(cursor:"181",deviceId:rows[0].deviceId,recordId:bad.recordId,envelope:bad.envelope))
+                        try await receive(host,180,181,181)
+                        do { _=try await host.inspectEntities(rotated); XCTFail() } catch {}
+                        rows=Array(rows.prefix(174))
+                        print("Accepted 180 records with six matching sealed notices")
+                    }
                     await host.lock()
                 }
                 print("Accepted 174 records with independent changes after six-way review")

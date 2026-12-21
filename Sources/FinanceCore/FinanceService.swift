@@ -632,6 +632,8 @@ actor FinanceService {
             guard let key = access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
             return try record.open(owner: inbox.owner, epoch: inbox.epoch, key: key)
         }
+        var originals=[String:FinanceRecord]()
+        var digests=[String:SHA256.Digest]()
         var index=[String:Int]()
         func append(_ bytes:Data,id:String) throws {
             if let previous=index[id] {
@@ -652,6 +654,18 @@ actor FinanceService {
         for item in inbox.items.values {
             var data = try open(item.record)
             defer { data.resetBytes(in: data.indices) }
+            if data.first==91 {
+                let record=item.record, version=record.envelope.keyVersion
+                guard let key=access.keys[version] else { throw FinanceError.denied }
+                let scope=try FinanceBlob.Scope(owner:inbox.owner,epoch:inbox.epoch,version:version)
+                let file=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
+                let id=file.transferID, digest=SHA256.hash(data:data)
+                if let known=digests[id], known != digest { throw FinanceError.corrupt }
+                digests[id]=digest
+                if let old=originals[id],old.recordId<record.recordId { continue }
+                originals[id]=record
+                continue
+            }
             _ = try PostingDigests.entityCanonical(data)
             guard let frame = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                   let target = frame["book_id"] as? String, PostingDigests.validID(target) else { throw FinanceError.corrupt }
@@ -684,6 +698,7 @@ actor FinanceService {
             try append(packet,id:edit.op_id)
         }
         var before = try EntityStream.replay(raw, book: book)
+        before.originalOffers=originals
         if !batches.isEmpty {
             let journal = try snapshot()
             let chart = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
@@ -735,6 +750,7 @@ actor FinanceService {
         raw.append(body)
         var after = try EntityStream.replay(raw, book: book)
         after.verifiedImports = before.verifiedImports
+        after.originalOffers=originals
         guard edit.affected_ids.allSatisfy({ after.values[$0]?.operation == edit.op_id }) else { throw FinanceError.stale }
         return after
     }
