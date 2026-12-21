@@ -21,6 +21,27 @@ struct EntityArchive {
         guard view.waiting.isEmpty else { throw FinanceError.invalid }
         if view.conflicts.isEmpty { _ = try EntityLedger(view) }
     }
+    // Build a preview off the active journal. Never replace an existing operation.
+    func reconcile(_ archives:[Data],material:String) throws -> [Data] {
+        var seen=[String:Data](), result=[Data]()
+        var length=0
+        for archive in archives {
+            for raw in try open(archive,material:material) {
+                let id=try EntityStream.parse(raw,book:book).op_id
+                if let previous=seen[id] {
+                    guard previous==raw else { throw FinanceError.corrupt }
+                    continue
+                }
+                length+=4*((raw.count+2)/3)+1
+                guard length<=16<<20,seen.count<16384 else { throw FinanceError.invalid }
+                seen[id]=raw
+                result.append(raw)
+            }
+        }
+        guard try length+header(result.count).utf8.count<=16<<20 else { throw FinanceError.invalid }
+        try check(result)
+        return result
+    }
     func seal(_ rows:[Data],material:String) throws -> Data {
         var bytes=Data(try header(rows.count).utf8)
         defer { bytes.resetBytes(in:bytes.indices) }

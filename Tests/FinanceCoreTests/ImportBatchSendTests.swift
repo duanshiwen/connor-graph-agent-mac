@@ -514,7 +514,31 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         try verifyGraph(loadGraph("windows"))
                         try result.write(to:URL(fileURLWithPath:file),options:.withoutOverwriting)
                     } else {
-                        for name in ["windows","mac","ios","linux","android","harmony"] { try verifyGraph(loadGraph(name)) }
+                        let names=["windows","mac","ios","linux","android","harmony"]
+                        let copies=try names.map { name in
+                            try verifyGraph(loadGraph(name))
+                            return try Data(contentsOf:URL(fileURLWithPath:folder).appendingPathComponent(name+".bin"))
+                        }
+                        var union=try codec.reconcile(Array(copies.reversed())+copies,material:material)
+                        XCTAssertEqual(union.count,43)
+                        for (count,id) in [(2,budgetWinner.affected_ids[0]),(1,first.affected_ids[0])] {
+                            let current=try EntityStream.replay(union,book:seed.bookID)
+                            XCTAssertEqual(current.conflicts.count,count)
+                            XCTAssertThrowsError(try current.month("2024-02"))
+                            let options=try XCTUnwrap(current.options[id])
+                            XCTAssertEqual(options.count,6)
+                            let chosen=try current.combine([id:try XCTUnwrap(options.keys.sorted().first)],book:seed.bookID)
+                            XCTAssertEqual(chosen.parents.count,6)
+                            union.append(try JSONEncoder().encode(chosen))
+                        }
+                        let closed=try EntityStream.replay(union,book:seed.bookID)
+                        XCTAssertEqual(try closed.month("2024-02").totals.netAssets,380)
+                        let income=EntityEntry(kind:.income,date:"2024-02-29",funding:"bank",other:"salary",minor:"20")
+                        union.append(try JSONEncoder().encode(income.edit(closed,journal:seed)))
+                        let next=try codec.open(codec.seal(union,material:material),material:material)
+                        XCTAssertEqual(next.count,46)
+                        XCTAssertEqual(try EntityStream.replay(next,book:seed.bookID).month("2024-02").totals.netAssets,400)
+                        XCTAssertEqual(try closed.month("2024-02").totals.netAssets,380)
                     }
                     print("Accepted portable graphs")
                 }
