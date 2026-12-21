@@ -46,7 +46,7 @@ actor WritableBranches {
         let token: String
         let detail: String
     }
-    private var localDraft: (preview: LocalPreview, next: Entry, prior: Data, expires: ContinuousClock.Instant)?
+    private var localDraft: (proof:(String,EntityProof)?, preview: LocalPreview, next: Entry, prior: Data, expires: ContinuousClock.Instant)?
     private var draft: (preview: Preview, next: Entry, prior: Data?, target: Data, expires: ContinuousClock.Instant)?
 
     init(session: FinanceSession, root: URL, master: SymmetricKey, book: String) throws {
@@ -174,7 +174,7 @@ actor WritableBranches {
         let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
         let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary + "\n" + ledger.positionSummary + "\n" + ledger.savingSummary
+            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary + "\n" + ledger.positionSummary + "\n" + ledger.savingSummary + "\n" + ledger.proofSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -218,7 +218,7 @@ actor WritableBranches {
         let detail = "\(period) · 第 \(cuts.count) 版 · 收入 \(month.totals.income) · 费用 \(month.totals.expense) · 结余 \(month.totals.surplus)（最小单位）。仅在本分支留存。"
         try session.authorized(writing: true) {}
         let result = LocalPreview(token: financeID(), detail: detail)
-        localDraft = (result, next, prior, .now.advanced(by: .seconds(300)))
+        localDraft = (nil, result, next, prior, .now.advanced(by: .seconds(300)))
         return result
     }
 
@@ -236,6 +236,28 @@ actor WritableBranches {
 
     func prepareLocalSource(_ id:String, selected:String) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,source:(id,selected))
+    }
+
+    func verifyLocalProof(_ id:String,document:String) async throws {
+        try check()
+        guard let entry=head?.current,let audit=entry.frozen?.audit else { throw FinanceError.denied }
+        busy=true
+        defer { busy=false }
+        let copy=try service(entry)
+        defer { copy.session.revoke() }
+        _=try await copy.verifyBranch(entry.documents)
+        let ledger=try EntityLedger(audit.projection(await copy.snapshot()))
+        let bytes=try await copy.readOriginal(document)
+        try checkAfterRead(ledger.proofs[id]?.matches(bytes)==true)
+    }
+
+    private func checkAfterRead(_ matches:Bool) throws {
+        try session.authorized {}
+        guard matches,try Data(contentsOf:root.appendingPathComponent("head"))==stamp else { throw FinanceError.stale }
+    }
+
+    func prepareLocalProof(_ target:String,document:String?) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,attachment:(target,document))
     }
 
     func prepareLocalRepayment(_ fields:[String]) async throws -> LocalPreview {
@@ -261,7 +283,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -276,7 +298,11 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let repayment { edit=try EntityEntry.repayment(before,repayment) }
+        if let (target,document)=attachment {
+            var bytes:Data?
+            if let document { bytes=try await copy.readOriginal(document) }
+            edit=try EntityProof.change(before,target,bytes:bytes)
+        } else if let repayment { edit=try EntityEntry.repayment(before,repayment) }
         else if let saving { edit=try EntitySaving.preview(before,saving) }
         else if let position { edit=try EntityPosition.preview(before,position) }
         else if let due { edit=try EntityDue.revise(before,due) }
@@ -330,6 +356,7 @@ actor WritableBranches {
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
             if !before.conflicts.isEmpty && !after.claimSummary.isEmpty { detail += "\n请核对应收候选及失效关联。" }
             if claim != nil { detail += "\n原应收\n" + (try EntityLedger(before)).claimSummary }
+            if !after.proofs.isEmpty { detail += "\n凭证关联\n"+after.proofSummary }
             if !after.savings.isEmpty {
                 if let old=try? EntityLedger(before) { detail += "\n原分配\n"+old.savingSummary }
                 detail += "\n新分配\n"+after.savingSummary
@@ -353,7 +380,12 @@ actor WritableBranches {
         }
         try session.authorized(writing: true) {}
         let result = LocalPreview(token: financeID(), detail: detail)
-        localDraft = (result, next, prior, .now.advanced(by: .seconds(300)))
+        var binding:(String,EntityProof)?
+        if let document=attachment?.1 {
+            guard let link=try EntityLedger(projection).proofs[edit.affected_ids[0]] else { throw FinanceError.stale }
+            binding=(document,link)
+        }
+        localDraft = (binding, result, next, prior, .now.advanced(by: .seconds(300)))
         return result
     }
 
@@ -370,6 +402,10 @@ actor WritableBranches {
         defer { busy = false }
         let next = try service(pending.next)
         _ = try await next.verifyBranch(pending.next.documents)
+        if let (document,link)=pending.proof {
+            let bytes=try await next.readOriginal(document)
+            guard link.matches(bytes) else { throw FinanceError.stale }
+        }
         let update = Head(current: pending.next, previous: head?.previous)
         let encrypted = try AES.GCM.seal(JSONEncoder().encode(update), using: key, authenticating: binding)
         guard let raw = encrypted.combined else { throw FinanceError.corrupt }

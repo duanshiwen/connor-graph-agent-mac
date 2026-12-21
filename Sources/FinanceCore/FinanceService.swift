@@ -540,7 +540,7 @@ actor FinanceService {
         let ticket: String
         let before, after: EntityStream
     }
-    private var entityDraft: (preview: EntityPreview, record: FinanceRecord, access: ImportSendAccess,
+    private var entityDraft: (document:String?, preview: EntityPreview, record: FinanceRecord, access: ImportSendAccess,
                               expires: ContinuousClock.Instant)?
 
     struct MonthPreview: Sendable {
@@ -696,6 +696,20 @@ actor FinanceService {
         return result
     }
 
+    func verifySharedProof(_ id:String,document:String,access:ImportSendAccess,displayed:EntityStream) throws {
+        guard try inspectEntities(access)==displayed,
+              try EntityLedger(displayed).proofs[id]?.matches(readOriginal(document))==true else { throw FinanceError.stale }
+    }
+
+    func prepareSharedProof(_ target:String,document:String?,access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
+        entityDraft=nil
+        try access.check(session,book:displayed.bookID)
+        let edit=try EntityProof.change(displayed,target,bytes:document.map { try readOriginal($0) })
+        let draft=try prepareCheckedEntity(JSONEncoder().encode(edit),access:access,document:document)
+        guard draft.before==displayed else { entityDraft=nil; throw FinanceError.stale }
+        return draft
+    }
+
     func prepareSharedRepayment(_ fields:[String],access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
         entityDraft=nil
         let edit=try EntityEntry.repayment(displayed,fields)
@@ -812,6 +826,10 @@ actor FinanceService {
     }
 
     func prepareEntity(_ body: Data, access: ImportSendAccess) throws -> EntityPreview {
+        try prepareCheckedEntity(body,access:access,document:nil)
+    }
+
+    private func prepareCheckedEntity(_ body:Data,access:ImportSendAccess,document:String?) throws -> EntityPreview {
         guard !recoveredLocalOnly else { throw FinanceError.denied }
         entityDraft = nil
         let book = try snapshot().bookID
@@ -825,7 +843,10 @@ actor FinanceService {
                               after: projectEntities(inbox, book: book, access: access, candidate: record))
         }
         try session.authorized(writing: true) {
-            entityDraft = (preview, record, access, now().advanced(by: .seconds(300)))
+            let edit=try EntityStream.parse(body,book:book)
+            if edit.kind=="entity.write",let row=edit.body.changes.first(where:{$0[1]=="proof"}),
+               try EntityProof(book,row[0],row[3]).version != nil,document==nil { throw FinanceError.denied }
+            entityDraft = (document, preview, record, access, now().advanced(by: .seconds(300)))
         }
         return preview
     }
@@ -834,6 +855,12 @@ actor FinanceService {
         defer { entityDraft = nil }
         guard let draft = entityDraft, draft.preview.ticket == ticket, draft.access === access,
               draft.expires > now() else { throw FinanceError.stale }
+        if let document=draft.document {
+            try access.check(session,book:draft.preview.before.bookID)
+            let proofs=try EntityLedger(draft.preview.after).proofs
+            let changed=proofs.filter { draft.preview.before.values[$0.key] != draft.preview.after.values[$0.key] }
+            guard changed.count==1,try changed.first?.value.matches(readOriginal(document))==true else { throw FinanceError.stale }
+        }
         let book = try snapshot().bookID
         try Self.publication.withLock {
             try inboxTransaction(write: true) { inbox in

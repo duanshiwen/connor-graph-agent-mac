@@ -151,6 +151,27 @@ private struct EntityMonthPanel: View {
     }
 }
 
+struct SharedProofEditor:View {
+    let request:((String,String?,Bool))->Void
+    @State private var target=""
+    @State private var document=""
+    @State private var unlink=false
+    var body:some View {
+        DisclosureGroup("原件与流水关联") {
+            Text("关联只记录摘要与版本。核验仅在本次读取时有效，不会上传原件。")
+            Toggle("操作已有凭证关联",isOn:$unlink).onChange(of:unlink) { _ in target="" }
+            TextField(unlink ? "关联编号" : "流水编号",text:$target).frame(minHeight:48)
+            TextField("本机已导入的原件编号",text:$document).frame(minHeight:48)
+            if unlink {
+                Button("读取原件并核验") { request((target,document,true)) }.frame(minHeight:48)
+            }
+            Button(unlink ? "预览解绑" : "读取原件并预览关联") {
+                request((target,unlink ? nil : document,false))
+            }.frame(minHeight:48)
+        }
+    }
+}
+
 struct SharedRepaymentEditor:View {
     let preview:([String])->Void
     private let labels=["计划期 YYYY-MM","实际支付日 YYYY-MM-DD","付款资产账户","负债账户","已还本金","利息分类","利息","手续费分类","手续费"]
@@ -315,7 +336,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -331,6 +352,17 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let (id,document,verify)=attachment,let view {
+                if verify,let document {
+                    try await service.verifySharedProof(id,document:document,access:access,displayed:view)
+                    guard token==generation else { return }
+                    status="本次读取的原件与凭证、流水版本相符。"
+                } else {
+                    let draft=try await service.prepareSharedProof(id,document:document,access:access,displayed:view)
+                    guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                    preview=draft
+                    status="请核对原件、流水与版本。解绑会保留原件。"
+                }
             } else if let repayment,let view {
                 let draft=try await service.prepareSharedRepayment(repayment,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
@@ -442,6 +474,7 @@ struct EntityReviewPage: View {
                    old.claimSummary != updated.claimSummary {
                     Text("原应收\n" + old.claimSummary + "\n新应收\n" + updated.claimSummary)
                 }
+                if let updated=try? EntityLedger(preview.after),!updated.proofs.isEmpty { Text("凭证关联\n"+updated.proofSummary) }
                 if let updated=try? EntityLedger(preview.after),!updated.savings.isEmpty {
                     if let old=try? EntityLedger(preview.before) { Text("原分配\n"+old.savingSummary) }
                     Text("新分配\n"+updated.savingSummary)
@@ -485,6 +518,8 @@ struct EntityReviewPage: View {
                             if !ledger.dues.isEmpty { Text(ledger.dueSummary).textSelection(.enabled) }
                             if !ledger.positions.isEmpty { Text(ledger.positionSummary).textSelection(.enabled) }
                             if !ledger.savings.isEmpty { Text(ledger.savingSummary) }
+                            if !ledger.proofs.isEmpty { Text(ledger.proofSummary) }
+                            SharedProofEditor { data in Task { await perform(attachment:data) } }
                             SharedRepaymentEditor { data in Task { await perform(repayment:data) } }
                 SharedSavingEditor { data in Task { await perform(saving:data) } }
                             SharedPositionEditor { data in Task { await perform(position:data) } }

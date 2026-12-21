@@ -234,14 +234,25 @@ private struct BranchEntryPage: View {
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
         defer { busy = false }
         do {
             if let confirm { try await branches.confirmLocal(confirm) }
-            if let repayment {
+            if let (id,document,verify)=attachment {
+                if verify,let document {
+                    try await branches.verifyLocalProof(id,document:document)
+                    guard current==generation else { return }
+                    issue="本次读取的原件与凭证、流水版本相符。"
+                } else {
+                    let next=try await branches.prepareLocalProof(id,document:document)
+                    guard current==generation else { await branches.cancelLocal(next.token); return }
+                    draft=next
+                    issue=""
+                }
+            } else if let repayment {
                 let next=try await branches.prepareLocalRepayment(repayment)
                 guard current==generation else { await branches.cancelLocal(next.token); return }
                 draft=next
@@ -323,6 +334,7 @@ private struct BranchEntryPage: View {
                 Button("取消") { reset(); Task { await run() } }.frame(minHeight: 48)
             } else if !detail.isEmpty {
                 Text(detail).textSelection(.enabled)
+                SharedProofEditor { data in Task { await run(attachment:data) } }
                 SharedRepaymentEditor { data in Task { await run(repayment:data) } }
                 SharedSavingEditor { data in Task { await run(saving:data) } }
                 SharedPositionEditor { data in Task { await run(position:data) } }
