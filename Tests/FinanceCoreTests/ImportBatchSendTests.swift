@@ -321,12 +321,29 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(packet.count,1)
             decisions[name]=packet.first
         }
-        try await receive(176,182)
+        try await receive(176,181)
         do { _=try await local.confirmEntity(preview.ticket,access:access);XCTFail() } catch {}
+        let five=try await local.inspectEntities(access)
+        let early=try XCTUnwrap(decisions[names.last!])
+        let held=try await local.prepareCombined(choices.mapValues { _ in early.op_id },displayed:five,access:access)
+        try await receive(181,182)
+        do { _=try await local.confirmEntity(held.ticket,access:access);XCTFail() } catch {}
         let six=try await local.inspectEntities(access)
         XCTAssertEqual(six.conflicts.count,4)
         let winner=try XCTUnwrap(decisions["windows"])
-        let last=try await local.prepareCombined(choices.mapValues { _ in winner.op_id },displayed:six,access:access)
+        let selected=choices.mapValues { _ in winner.op_id }
+        let material=try await local.beginReviewedBackup(includingOriginals:false,access:access)
+        let history=try await local.confirmSharedHistory(id:material.id,reentered:material.material,includeFrozen:false)
+        let lab=try WritableBranches(session:local.session,root:root.appendingPathComponent(financeID()),master:master,book:seed.bookID)
+        let stage=try await lab.prepareGraphs([history],material:material.material,template:seed)
+        try await lab.confirm(stage.token)
+        let available=try await lab.decisionList()
+        let chosen=try await lab.prepareLocalDecision(selected,displayed:available)
+        try await lab.confirmLocal(chosen.token)
+        let merged=try await lab.decisionList()
+        XCTAssertEqual(try EntityLedger(merged.view).totals.knownAssets,70)
+        try await lab.close()
+        let last=try await local.prepareCombined(selected,displayed:six,access:access)
         _=try await local.confirmEntity(last.ticket,access:access)
         let done=try await local.inspectEntities(access)
         XCTAssertTrue(done.conflicts.isEmpty)
