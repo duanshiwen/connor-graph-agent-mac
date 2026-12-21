@@ -261,12 +261,13 @@ struct OriginalLibrary: View {
                         Text("仅读取选中这一封邮件在本机的完整纯文本正文，最多 1 MiB。不含附件，不联网，不更改已读状态，不自动入账。")
                         if let mailDraft {
                             Text("正文 " + String(mailDraft.byteCount) + " 字节，尚未保存。")
-                            Button("确认加密保存正文") {
+                            if let id = mailDraft.reuseID { Text("内容一致，将复用原件 " + id) }
+                            Button(mailDraft.reuseID == nil ? "确认加密保存正文" : "确认复用") {
                                 run {
                                     defer { self.mailDraft = nil; mailAvailable = false }
                                     try await service.confirmSelectedMail(mail, id: mailDraft.id)
                                     ids = try await service.originalIDs()
-                                    status = "正文已作为原件保存。"
+                                    status = mailDraft.reuseID == nil ? "正文已作为原件保存。" : "已复用原件。"
                                 }
                             }.frame(minHeight: 48)
                         } else {
@@ -297,12 +298,13 @@ struct OriginalLibrary: View {
                         Button("取消", role: .cancel) { discard() }.frame(minHeight: 48)
                     } else if let draft {
                         Text("待保存 " + String(draft.byteCount) + " 字节，共 " + String(draft.partCount) + " 块")
-                        Button("确认加密保存到本机") {
+                        if let id = draft.reuseID { Text("内容一致，将复用原件 " + id) }
+                        Button(draft.reuseID == nil ? "确认加密保存到本机" : "确认复用") {
                             run {
                                 try await service.confirmOriginal(draft.id)
                                 self.draft = nil
                                 ids = try await service.originalIDs()
-                                status = "已加密保存。"
+                                status = draft.reuseID == nil ? "已加密保存。" : "已复用原件。"
                             }
                         }.frame(minHeight: 48)
                         Button("取消", role: .cancel) { discard() }.frame(minHeight: 48)

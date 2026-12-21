@@ -93,6 +93,7 @@ public final class FinanceSelectedMail: @unchecked Sendable {
     private var reader: (@MainActor @Sendable () async throws -> String)?
     private var active = true
     private var package: FinanceBlob.Package?
+    private var reuseID: String?
     private let expires = ContinuousClock.now.advanced(by: .seconds(300))
 
     public init(owner: String, epoch: String, sessionID: String, mailbox: String, sender: String, date: Date,
@@ -125,14 +126,14 @@ public final class FinanceSelectedMail: @unchecked Sendable {
         }
     }
 
-    fileprivate func stage(_ value: FinanceBlob.Package) throws {
-        try checked { package = value }
+    fileprivate func stage(_ value: FinanceBlob.Package, reuse: String?) throws {
+        try checked { package = value; reuseID = reuse }
     }
 
-    fileprivate func commit(_ id: String, save: (FinanceBlob.Package) throws -> Void) throws {
+    fileprivate func commit(_ id: String, save: (FinanceBlob.Package, String?) throws -> Void) throws {
         try checked {
             guard let package, package.blobId == id else { throw FinanceError.stale }
-            try save(package)
+            try save(package, reuseID)
             self.package = nil
             active = false
         }
@@ -1117,6 +1118,8 @@ actor FinanceService {
         let id: String
         let byteCount: Int
         let partCount: Int
+        var reuseID: String?
+        var independentCopy = false
     }
 
     private struct OriginalStore {
@@ -1141,13 +1144,14 @@ actor FinanceService {
             return bytes
         }
 
-        func receiver(_ folder: URL, id: String) throws -> FinanceBlob.Receiver {
+        func receiver(_ folder: URL, id: String, metadataOnly: Bool = false) throws -> FinanceBlob.Receiver {
             guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
                 throw FinanceError.corrupt
             }
             let header = try readFile(folder.appendingPathComponent("metadata"), limit: 1 << 20)
             var receiver = try FinanceBlob.Receiver(blobId: id, sealedMetadata: header, scope: scope, contentKey: contentKey)
             guard receiver.missing.count <= 64 else { throw FinanceError.invalid }
+            if metadataOnly { return receiver }
             for i in receiver.missing {
                 guard let raw = try? readFile(folder.appendingPathComponent(String(i)), limit: 1 << 20),
                       let part = try? JSONDecoder().decode(FinanceBlob.Part.self, from: raw),
@@ -1155,6 +1159,36 @@ actor FinanceService {
                 try? receiver.receive(part)
             }
             return receiver
+        }
+
+        func match(_ bytes: Data) throws -> String? {
+            let manager = FileManager.default
+            guard manager.fileExists(atPath: root.path) else { return nil }
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            for id in try manager.contentsOfDirectory(atPath: root.path).sorted()
+                where UUID(uuidString: id)?.uuidString.lowercased() == id {
+                try Task.checkCancellation()
+                let folder = try directory(id)
+                let header = try receiver(folder, id: id, metadataOnly: true)
+                if header.matches(bytes, digest: digest) {
+                    guard try receiver(folder, id: id).read() == bytes else { throw FinanceError.corrupt }
+                    return id
+                }
+            }
+            return nil
+        }
+
+        func commit(_ package: FinanceBlob.Package, reuse: String?, independent: Bool = false) throws {
+            if !independent {
+                var candidate = try FinanceBlob.Receiver(blobId: package.blobId, sealedMetadata: package.sealedMetadata,
+                                                         scope: scope, contentKey: contentKey)
+                for part in package.parts { try candidate.receive(part) }
+                var bytes = try candidate.read()
+                defer { bytes.resetBytes(in: bytes.indices) }
+                guard try match(bytes) == reuse else { throw FinanceError.stale }
+                if reuse != nil { return }
+            }
+            try save(package)
         }
 
         func save(_ package: FinanceBlob.Package) throws {
@@ -1214,8 +1248,9 @@ actor FinanceService {
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw FinanceError.denied }
             let store = try originals()
             let package = try FinanceBlob.seal(Data(text.utf8), scope: store.scope, contentKey: store.contentKey)
-            try session.authorized(writing: true) { try mail.stage(package) }
-            return OriginalPreview(id: package.blobId, byteCount: text.utf8.count, partCount: package.parts.count)
+            let reuse = try store.match(Data(text.utf8))
+            try session.authorized(writing: true) { try mail.stage(package, reuse: reuse) }
+            return OriginalPreview(id: package.blobId, byteCount: text.utf8.count, partCount: package.parts.count, reuseID: reuse)
         } catch {
             revokeSelectedMail(mail)
             throw error
@@ -1231,7 +1266,7 @@ actor FinanceService {
         guard selectedMail === mail else { throw FinanceError.denied }
         defer { revokeSelectedMail(mail) }
         try session.authorized(writing: true) {
-            try mail.commit(id) { try originals().save($0) }
+            try mail.commit(id) { try originals().commit($0, reuse: $1) }
         }
     }
 
@@ -1243,13 +1278,14 @@ actor FinanceService {
         return try prepareOriginal(data)
     }
 
-    func prepareOriginal(_ bytes: Data) throws -> OriginalPreview {
+    func prepareOriginal(_ bytes: Data, independentCopy: Bool = false) throws -> OriginalPreview {
         cancel()
         try session.authorized(writing: true) {}
         guard (1...(16 << 20)).contains(bytes.count) else { throw FinanceError.invalid }
         let store = try originals()
         let package = try FinanceBlob.seal(bytes, scope: store.scope, contentKey: store.contentKey)
-        let preview = OriginalPreview(id: package.blobId, byteCount: bytes.count, partCount: package.parts.count)
+        let preview = OriginalPreview(id: package.blobId, byteCount: bytes.count, partCount: package.parts.count,
+                                      reuseID: independentCopy ? nil : try store.match(bytes), independentCopy: independentCopy)
         try session.authorized(writing: true) {
             originalDraft = (preview, package, now().advanced(by: .seconds(300)))
         }
@@ -1261,7 +1297,7 @@ actor FinanceService {
             guard let draft = originalDraft, draft.preview.id == id, draft.expires > now() else {
                 throw FinanceError.stale
             }
-            try originals().save(draft.package)
+            try originals().commit(draft.package, reuse: draft.preview.reuseID, independent: draft.preview.independentCopy)
             originalDraft = nil
         }
     }
@@ -1312,7 +1348,7 @@ actor FinanceService {
         let header = try originalPrefix()
         let payload = try BackupContainer.open(archive, material: material)
         guard payload.count > header.count, payload.starts(with: header) else { throw FinanceError.denied }
-        return try prepareOriginal(Data(payload.dropFirst(header.count)))
+        return try prepareOriginal(Data(payload.dropFirst(header.count)), independentCopy: true)
     }
 
     func originalIDs() throws -> [String] {

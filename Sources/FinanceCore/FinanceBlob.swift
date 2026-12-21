@@ -122,6 +122,10 @@ enum FinanceBlob {
             self.scope = scope
         }
 
+        func matches(_ bytes: Data, digest: String) -> Bool {
+            manifest.length == String(bytes.count) && manifest.sha256 == digest
+        }
+
         var missing: [Int] { manifest.parts.indices.filter { verified[$0] == nil } }
 
         private func open(_ part: Part, at index: Int) throws -> Data {
