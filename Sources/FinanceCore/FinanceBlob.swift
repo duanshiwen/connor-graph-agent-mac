@@ -127,6 +127,15 @@ enum FinanceBlob {
             manifest.length == String(bytes.count) && manifest.sha256 == digest
         }
 
+        #if FINANCE_ISOLATED_TESTS
+        var transferScope: Scope { scope }
+        var transferID: String { manifest.blobId }
+        var transferCount: Int { manifest.parts.count }
+        func verifiedPart(_ index: Int) throws -> Part {
+            guard let part=verified[index] else { throw FinanceError.stale }
+            return part
+        }
+        #endif
         var missing: [Int] { manifest.parts.indices.filter { verified[$0] == nil } }
 
         private func open(_ part: Part, at index: Int) throws -> Data {

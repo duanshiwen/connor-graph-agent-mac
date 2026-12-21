@@ -381,6 +381,94 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         let parts: [FinanceBlob.Part]
     }
 
+    private actor PartServer {
+        let parts:[FinanceBlob.Part]
+        let key:Curve25519.Signing.PublicKey
+        var seen=Set<Int>()
+        var paths=[String]()
+        var mismatch=false
+        var cancel:SyntheticPartAccess?
+        var purpose=""
+        init(_ parts:[FinanceBlob.Part],_ key:Curve25519.Signing.PublicKey) {
+            self.parts=parts
+            self.key=key
+        }
+        func fault(_ revoke:SyntheticPartAccess?=nil) { mismatch=true; cancel=revoke }
+        func call(_ req:SyntheticFinancePull.Request) throws -> Data {
+            func ok(_ value:Any) throws -> Data {
+                try JSONSerialization.data(withJSONObject:["code":0,"data":value])
+            }
+            if req.path.hasSuffix("/challenge") {
+                purpose=try JSONDecoder().decode([String:String].self,from:req.body)["purpose"]!
+                return try ok(["userId":"42","epoch":"1","challenge":financeID()])
+            }
+            XCTAssertEqual(req.path,"/api/v1/sync/finance/v1/"+purpose)
+            let digest=SHA256.hash(data:req.body).map { String(format:"%02x",$0) }.joined()
+            let h=req.headers
+            let proof=["finance_v1","42","1",h["X-Finance-Device"]!,h["X-Finance-Challenge"]!,req.method,req.path,digest].joined(separator:"\n")
+            XCTAssertTrue(key.isValidSignature(Data(base64Encoded:h["X-Finance-Signature"]!)!,for:Data(proof.utf8)))
+            let index=String(purpose.split(separator:"/").last!)
+            paths.append(req.method+index)
+            if req.method=="GET" {
+                XCTAssertTrue(req.body.isEmpty)
+                cancel?.revoke()
+                return try ok(["envelope":JSONSerialization.jsonObject(with:JSONEncoder().encode(parts[Int(index)!].envelope))])
+            }
+            let fields=try JSONSerialization.jsonObject(with:req.body) as! [String:Any]
+            XCTAssertEqual(fields.count,2)
+            XCTAssertEqual(fields["epoch"] as? String,"1")
+            if req.method=="POST" {
+                let rows=(fields["indices"] as! [String]).map { id -> [String:String] in
+                    let i=Int(id)!
+                    if !seen.contains(i) { return ["index":id,"status":"missing"] }
+                    let e=parts[i].envelope
+                    let raw=Data(#"{"alg":"\#(e.alg)","keyVersion":"\#(e.keyVersion)","nonce":"\#(e.nonce)","ciphertext":"\#(e.ciphertext)"}"#.utf8)
+                    return ["index":id,"status":"stored","digest":mismatch ? "" : Data(SHA256.hash(data:raw)).base64EncodedString()]
+                }
+                return try ok(["parts":rows])
+            }
+            let i=Int(index)!
+            XCTAssertEqual(req.method,"PUT")
+            let raw=try JSONSerialization.data(withJSONObject:fields["envelope"]!)
+            XCTAssertEqual(try JSONDecoder().decode(FinanceRecord.Envelope.self,from:raw),parts[i].envelope)
+            XCTAssertTrue(seen.insert(i).inserted)
+            if i==0 { throw CancellationError() }
+            return try ok(["status":"accepted"])
+        }
+    }
+
+    func testSignedPartRetryUsesOnlyMissingCiphertext() async throws {
+        let data=try Data(contentsOf:XCTUnwrap(Bundle.module.url(forResource:"blob-v1",withExtension:"json")))
+        let v=try JSONDecoder().decode(Vector.self,from:data)
+        let scope=try Blob.Scope(owner:v.userId,epoch:v.epoch,version:v.keyVersion)
+        var file=try Blob.Receiver(synthetic:data,scope:scope)
+        for part in v.parts { try file.receive(part) }
+        let session=try FinanceSession(scope:.init(owner:"42",device:financeID(),session:financeID(),epoch:"1",generation:1),
+                                       foreground:true,unlocked:true,writable:true)
+        let signer=Curve25519.Signing.PrivateKey()
+        let server=PartServer(v.parts,signer.publicKey)
+        let client=SyntheticFinancePull(scope:session.scope,signer:signer) { try await server.call($0) }
+        let id=file.transferID
+        func grant(_ upload:Bool)->SyntheticPartAccess {
+            SyntheticPartAccess(session,activeDeviceKey:signer.publicKey.rawRepresentation,blobID:id,upload:upload)
+        }
+        do { try await client.transfer(&file,upload:true,permission:grant(true)); XCTFail() } catch is CancellationError {}
+        try await client.transfer(&file,upload:true,permission:grant(true))
+        let sent=await server.paths
+        XCTAssertEqual(sent,["POSTlookup","PUT0","POSTlookup","PUT1","POSTlookup"])
+        let expired=grant(false)
+        await server.fault(expired)
+        do { try await client.transfer(&file,upload:true,permission:grant(true)); XCTFail() } catch FinanceError.corrupt {}
+        var local=try Blob.Receiver(synthetic:data,scope:scope)
+        try local.receive(v.parts[1])
+        do { try await client.transfer(&local,upload:false,permission:expired); XCTFail() } catch FinanceError.denied {}
+        XCTAssertEqual(local.missing,[0])
+        try await client.transfer(&local,upload:false,permission:grant(false))
+        XCTAssertEqual(try local.read(),v.plaintext)
+        let all=await server.paths
+        XCTAssertFalse(all.contains("GET1"))
+    }
+
     func testSharedBlobVectorAndRepair() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "blob-v1", withExtension: "json"))
         let data = try Data(contentsOf: url)

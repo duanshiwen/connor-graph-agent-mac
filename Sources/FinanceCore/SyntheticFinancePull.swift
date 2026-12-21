@@ -22,6 +22,36 @@ final class SyntheticRepairAccess: @unchecked Sendable {
     }
 }
 
+final class SyntheticPartAccess: @unchecked Sendable {
+    private let session:FinanceSession
+    private let key:Data
+    private let file:String
+    private let upload:Bool
+    private let mutex=NSLock()
+    private var used=[String:ContinuousClock.Instant]()
+    private var active=true
+    init(_ session:FinanceSession,activeDeviceKey:Data,blobID:String,upload:Bool) {
+        self.session=session
+        key=activeDeviceKey
+        file=blobID
+        self.upload=upload
+    }
+    func revoke() { mutex.withLock { active=false } }
+    fileprivate func check(_ transport:SyntheticFinancePull,_ id:String,_ direction:Bool) throws {
+        guard mutex.withLock({ active }),session.scope==transport.scope,id==file,direction==upload,
+              key==transport.signer.publicKey.rawRepresentation else { throw FinanceError.denied }
+        try session.authorized(writing:upload) {}
+    }
+    fileprivate func reserve(_ nonce:String,_ expiry:ContinuousClock.Instant) throws {
+        try mutex.withLock {
+            let now=ContinuousClock.now
+            used=used.filter { $0.value>now }
+            guard active,expiry>now,used[nonce]==nil else { throw FinanceError.stale }
+            used[nonce]=expiry
+        }
+    }
+}
+
 /// In-process adapter for Go's finance_integration challenge and pull endpoints.
 /// The fixture signer is ephemeral and unrelated to real device authorization.
 struct SyntheticFinancePull: Sendable {
@@ -91,6 +121,80 @@ struct SyntheticFinancePull: Sendable {
     func post(_ purpose: Purpose, token: String, body: Data) async throws -> Data {
         guard purpose != .pull, body.count <= 4 << 20 else { throw FinanceError.invalid }
         return try await signed(token, method: "POST", path: prefix + purpose.rawValue, body: body)
+    }
+
+    func transfer(_ file: inout FinanceBlob.Receiver, upload: Bool, permission: SyntheticPartAccess) async throws {
+        let id=file.transferID, identity=file.transferScope
+        let count=file.transferCount
+        func check() throws {
+            try Task.checkCancellation()
+            try permission.check(self,id,upload)
+            guard scope.owner==identity.owner, scope.epoch==identity.epoch else { throw FinanceError.denied }
+        }
+        func exchange(_ method:String,_ suffix:String,_ body:Data) async throws -> [String:Any] {
+            try check()
+            let path="blobs/"+id+"/"+suffix
+            let expiry=ContinuousClock.now.advanced(by:.seconds(120))
+            let challenge=try await challengeFor(path,next:nil)
+            try check()
+            try permission.reserve(challenge.token,expiry)
+            let reply=try await signed(challenge.token,method:method,path:prefix+path,body:body)
+            try check()
+            guard ContinuousClock.now<expiry,let fields=try JSONSerialization.jsonObject(with:reply) as? [String:Any]
+            else { throw FinanceError.corrupt }
+            return fields
+        }
+        func gaps(_ source:FinanceBlob.Receiver) async throws -> [Int] {
+            var missing=[Int]()
+            for start in stride(from:0,to:count,by:100) {
+                let indices=Array(start..<min(start+100,count))
+                let body=try JSONSerialization.data(withJSONObject:["epoch":scope.epoch,"indices":indices.map(String.init)] as [String:Any])
+                let reply=try await exchange("POST","lookup",body)
+                guard reply.count==1, let slots=reply["parts"] as? [[String:String]],slots.count==indices.count
+                else { throw FinanceError.corrupt }
+                for (i,slot) in zip(indices,slots) {
+                    guard slot["index"]==String(i) else { throw FinanceError.corrupt }
+                    switch slot["status"] {
+                    case "missing","corrupt":
+                        guard slot.count==2 else { throw FinanceError.corrupt }
+                        missing.append(i)
+                    case "stored":
+                        let e=try source.verifiedPart(i).envelope
+                        let bytes=Data(#"{"alg":"\#(e.alg)","keyVersion":"\#(e.keyVersion)","nonce":"\#(e.nonce)","ciphertext":"\#(e.ciphertext)"}"#.utf8)
+                        guard slot.count==3,slot["digest"]==Data(SHA256.hash(data:bytes)).base64EncodedString()
+                        else { throw FinanceError.corrupt }
+                    default: throw FinanceError.corrupt
+                    }
+                }
+            }
+            return missing
+        }
+        try check()
+        if upload {
+            _=try file.read()
+            let missing=try await gaps(file)
+            for i in missing {
+                struct Payload:Encodable { let epoch:String; let envelope:FinanceRecord.Envelope }
+                let body=try JSONEncoder().encode(Payload(epoch:scope.epoch,envelope:file.verifiedPart(i).envelope))
+                let reply=try await exchange("PUT","parts/"+String(i),body)
+                guard reply.count==1, let status=reply["status"] as? String, ["accepted","duplicate"].contains(status)
+                else { throw FinanceError.corrupt }
+            }
+            if !missing.isEmpty {
+                guard try await gaps(file).isEmpty else { throw FinanceError.stale }
+            }
+        } else {
+            for i in file.missing {
+                let reply=try await exchange("GET","parts/"+String(i),Data())
+                guard reply.count==1, let raw=reply["envelope"] as? [String:String],raw.count==4
+                else { throw FinanceError.corrupt }
+                let part=try JSONDecoder().decode(FinanceRecord.Envelope.self,from:JSONSerialization.data(withJSONObject:raw))
+                try check()
+                try file.receive(.init(index:String(i),envelope:part))
+            }
+            _=try file.read()
+        }
+        try check()
     }
 
     private func signed(_ token: String, method: String, path: String, body: Data, proofEpoch: String? = nil) async throws -> Data {
