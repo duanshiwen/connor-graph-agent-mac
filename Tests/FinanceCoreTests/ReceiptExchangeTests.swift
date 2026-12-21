@@ -30,6 +30,47 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
         return bytes
     }
 
+    func testThreeFrozenCopiesRemainIndependentlyWritable() async throws {
+        guard let folder=ProcessInfo.processInfo.environment["CONNOR_RESUMED_PATH"] else { return }
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at:root) }
+        let master=SymmetricKey(size:.bits256)
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:financeID(),epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let lab=try WritableBranches(session:session,root:root,master:master,book:seed.bookID)
+        var ids=[String]()
+        for name in ["windows","android","linux"] {
+            let bytes=try read(folder,name+".bin")
+            let draft=try await lab.prepareGraphs([bytes],material:resumed,template:seed,includeFrozen:true)
+            try await lab.confirm(draft.token)
+            ids.append(draft.destination)
+            if name != "linux" {
+                let entry=EntityEntry(kind:.expense,date:"2024-03-02",funding:"bank",other:"food",minor:name=="windows" ? "8":"9")
+                let edit=try await lab.prepareLocal(entry)
+                try await lab.confirmLocal(edit.token)
+            }
+        }
+        try await lab.close()
+        let reopened=try WritableBranches(session:session,root:root,master:master,book:seed.bookID)
+        let history=try await reopened.historyIDs()
+        XCTAssertEqual(history,[ids[1],ids[0]])
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        for (destination,expected) in [(ids[0],300),(nil as String?,308),(ids[1],299)] {
+            let preview=try await reopened.prepareRollback(material:resumed,destination:destination)
+            try await reopened.confirm(preview.token)
+            let bytes=try await reopened.exportGraphs(material:pass,includeFrozen:true)
+            let data=try codec.readFrozen(bytes,material:pass)
+            let value=try EntityLedger(data.history.audit(seed).projection(seed)).totals
+            XCTAssertEqual(value.knownAssets,Int64(expected))
+            let trail=try await reopened.auditPage("",16)
+            XCTAssertTrue(trail.contains(expected==308 ? "共 152 条":"共 153 条"))
+            let reports=try await reopened.localMonths("2024-03")
+            XCTAssertEqual(reports.map{$0.totals.debt},[500,490])
+        }
+        try await reopened.close()
+        print("Accepted three independent writable frozen branches")
+    }
+
     func testReadResumed() async throws {
         guard let folder=ProcessInfo.processInfo.environment["CONNOR_RESUMED_PATH"] else { return }
         let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
