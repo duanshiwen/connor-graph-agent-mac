@@ -413,13 +413,17 @@ struct EntityStream: Equatable, Sendable {
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
             guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
-                  ["account","category","mapping","rule","preference","posting","source","budget","claim","due","position","saving","proof"].contains(row[1]),
+                  ["account","category","mapping","rule","preference","posting","source","budget","claim","due","position","saving","proof","watch"].contains(row[1]),
                   !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
             if row[1] == "source" {
                 guard e.affected_ids.count == 1, e.dependencies.isEmpty else { throw FinanceError.invalid }
                 _ = try SourceRevision(row[3], id: row[0])
+            }
+            if row[1]=="watch" {
+                guard e.affected_ids.count==1,e.dependencies.isEmpty else { throw FinanceError.invalid }
+                _=try EntityWatch.read(book,row[0],row[3])
             }
             if row[1]=="proof" {
                 let proof=try EntityProof(book,row[0],row[3])
@@ -578,6 +582,17 @@ struct EntityStream: Equatable, Sendable {
                             let refs=ops[id]!.dependencies.map(root)
                             guard Set(refs).count==refs.count else { throw FinanceError.invalid }
                             try item.validate(refs.map { ops[$0]! })
+                        }
+                    }
+                    if row[1]=="watch" {
+                        let current=try EntityWatch.read(book,row[0],row[3])
+                        let prior=ps.map { ops[$0]!.body.changes[0][3] }
+                        if ops[id]!.kind=="entity.resolve" {
+                            guard prior.contains(row[3]) else { throw FinanceError.stale }
+                        } else {
+                            for old in prior {
+                                guard old != row[3],try EntityWatch.read(book,row[0],old).currency==current.currency else { throw FinanceError.stale }
+                            }
                         }
                     }
                     if row[1]=="position" {

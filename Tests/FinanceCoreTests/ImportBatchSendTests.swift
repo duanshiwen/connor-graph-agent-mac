@@ -1856,6 +1856,57 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ledger.totals.debt,490)
         XCTAssertEqual(ledger.totals.balances["bank"],748)
         XCTAssertEqual(ledger.claims.values.first?.outstanding,30000)
+        let watchEnv=ProcessInfo.processInfo.environment
+        if let author=watchEnv["CONNOR_WATCH_AUTHOR"],let output=watchEnv["CONNOR_WATCH_OUTPUT"] {
+            var fields=["XNAS","DEMO","USD","on","note-"+author,"2024-03-02","1234",author]
+            for (index,value) in [(0,"xnas"),(2,"GBP"),(3,"yes"),(4,String(repeating:"a",count:2001)),(5,"2024-02-30"),(6,"01"),(6,"1000000000000"),(7," ")] {
+                var bad=fields
+                bad[index]=value
+                XCTAssertThrowsError(try EntityWatch.revise(view,bad))
+            }
+            let auth=access(end)
+            let edit=try EntityWatch.revise(view,fields)
+            let draft=try await end.prepareEntity(JSONEncoder().encode(edit),access:auth)
+            let record=try await end.confirmEntity(draft.ticket,access:auth)
+            let latest=try await end.inspectEntities(auth)
+            XCTAssertEqual(try EntityLedger(latest).watches.values.first?.note,"note-"+author)
+            XCTAssertThrowsError(try EntityWatch.revise(latest,fields))
+            fields[2]="CNY"
+            XCTAssertThrowsError(try EntityWatch.revise(latest,fields))
+            try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+            print("watch author "+author)
+            return
+        }
+        if let folder=watchEnv["CONNOR_WATCH_READ"] {
+            let auth=access(end)
+            var selected=""
+            for (i,name) in names.enumerated() {
+                let url=URL(fileURLWithPath:folder).appendingPathComponent(name+".json")
+                let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:url))
+                XCTAssertEqual(batch.count,1)
+                let record=try XCTUnwrap(batch.first)
+                if name=="windows" { selected=try EntityStream.parse(record.open(owner:"42",epoch:"1",key:key),book:seed.bookID).op_id }
+                rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:record.recordId,envelope:record.envelope))
+            }
+            try await receive(end,156,162,162)
+            let decision=try await end.prepareEntityChoice(selected,access:auth)
+            XCTAssertEqual(decision.before.heads[decision.before.conflicts.first ?? ""]?.count,6)
+            _=try await end.confirmEntity(decision.ticket,access:auth)
+            let agreed=try await end.inspectEntities(auth)
+            let off=try EntityWatch.revise(agreed,["XNAS","DEMO","USD","off","reviewed","2024-03-02","1234","windows"])
+            let draft=try await end.prepareEntity(JSONEncoder().encode(off),access:auth)
+            _=try await end.confirmEntity(draft.ticket,access:auth)
+            let result=try EntityLedger(await end.inspectEntities(auth))
+            let watch=try XCTUnwrap(result.watches.values.first)
+            XCTAssertFalse(watch.watch)
+            XCTAssertEqual(watch.note,"reviewed")
+            XCTAssertEqual(watch.quotes.first?.price_minor,"1234")
+            XCTAssertEqual(result.totals.knownAssets,308)
+            XCTAssertEqual(result.totals.debt,490)
+            XCTAssertEqual(result.totals.balances["bank"],748)
+            print("watch decision checked after six heads")
+            return
+        }
         let entry=EntityEntry(kind:.expense,date:"2024-03-02",funding:"bank",other:"food=30,fees=8",minor:"38")
         for value in ["food=38","food=30,food=8","food=30,fees=7","food=38,fees=0","bank=30,fees=8","food=30,fees=08"] {
             var bad=entry

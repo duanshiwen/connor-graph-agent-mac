@@ -46,7 +46,42 @@ struct EntityDue: Sendable, Equatable {
     }
 }
 
+enum EntityWatch {
+    static func read(_ book:String,_ id:String,_ raw:String) throws -> WatchSnapshot {
+        let bytes=Data(raw.utf8)
+        let fields=try JSONDecoder().decode([String].self,from:bytes)
+        guard (5...12293).contains(fields.count),(fields.count-5)%3==0,
+              try PostingDigests.entityCanonical(bytes)==raw,
+              ["on","off"].contains(fields[3]),let unit=Currency(rawValue:fields[2]),
+              try EntityEntry.identity(book,"watch",fields[0]+"/"+fields[1])==id else { throw FinanceError.invalid }
+        var quotes=[WatchSnapshot.Quote]()
+        for i in stride(from:5,to:fields.count,by:3) {
+            guard let price=Int64(fields[i+1]),price<=999999999999 else { throw FinanceError.invalid }
+            quotes.append(.init(date:fields[i],price_minor:fields[i+1],source:fields[i+2]))
+        }
+        let result=WatchSnapshot(id:id,instrument:fields[1],market:fields[0],currency:unit,watch:fields[3]=="on",note:fields[4],quotes:quotes)
+        try result.validate()
+        return result
+    }
+
+    static func revise(_ view:EntityStream,_ fields:[String]) throws -> EntityStream.Edit {
+        guard fields.count>=5,!view.incompleteImports else { throw FinanceError.invalid }
+        _=try EntityLedger(view)
+        let id=try EntityEntry.identity(view.bookID,"watch",fields[0]+"/"+fields[1])
+        let raw=try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
+        let current=try read(view.bookID,id,raw)
+        if let old=view.values[id] {
+            guard old.kind=="watch",old.value != raw,try read(view.bookID,id,old.value).currency==current.currency else { throw FinanceError.invalid }
+        }
+        let parents=view.heads[id] ?? []
+        return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:financeID(),command_id:financeID(),
+            kind:"entity.write",affected_ids:[id],parents:parents,dependencies:[],
+            body:.init(changes:[[id,"watch",parents.joined(separator:","),raw]]))
+    }
+}
+
 struct EntityLedger: Sendable {
+    private(set) var watches=[String:WatchSnapshot]()
     var positionSummary:String { Self.describePositions(positions) }
     static func describePositions(_ positions:[String:EntityPosition])->String {
         positions.keys.sorted().compactMap { id -> String? in
@@ -165,7 +200,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" && cell.kind != "proof" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" && cell.kind != "proof" && cell.kind != "watch" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -245,6 +280,9 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
+        for (id,cell) in view.values where cell.kind=="watch" {
+            watches[id]=try EntityWatch.read(view.bookID,id,cell.value)
+        }
         for (id,cell) in view.values where cell.kind=="position" {
             var row=try EntityPosition(view.bookID,id,cell.value)
             let account=row.fields[0]
