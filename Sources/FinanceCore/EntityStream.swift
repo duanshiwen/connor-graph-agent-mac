@@ -119,6 +119,8 @@ struct EntityStream: Sendable {
         guard ordered.count == ops.count else { throw FinanceError.corrupt }
         var frozen = Set<String>()
         for (entity,versions) in graph {
+            let kinds = Set(versions.keys.compactMap { id in ops[id]?.body.changes.first(where: { $0[0] == entity })?[1] })
+            guard kinds.count == 1 else { throw FinanceError.invalid }
             func tips(_ ids: Set<String>) -> [String] {
                 ids.subtracting(ids.flatMap { versions[$0] ?? [] }).sorted()
             }

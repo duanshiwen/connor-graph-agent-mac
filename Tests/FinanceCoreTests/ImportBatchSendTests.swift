@@ -152,6 +152,23 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(result.values.values.contains { $0.value == "餐饮120" })
     }
 
+    func testOneTimeBudgetGrantAndMissingData() async throws {
+        let local = try service()
+        let budget = MonthlyBudget(id: financeID(), firstMonth: "2024-01", lastMonth: "2024-02", expense: nil,
+                                   cap: 5000, carryPositive: true)
+        let draft = try await local.prepareBudget(budget)
+        _ = try await local.confirmFromNativeView(draft)
+        let value = try await local.oneTimeLocalAnswer(.budget, month: "2024-02", book: seed.bookID)
+        XCTAssertEqual(value, 10000)
+        let status = await local.requestSummary(scope: local.session.scope, book: seed.bookID, grant: nil)
+        XCTAssertNil(status.card_ref)
+        for field in [LocalMetric.claims, .cost, .market] {
+            do { _ = try await local.oneTimeLocalAnswer(field, month: "2024-02", book: seed.bookID); XCTFail() } catch {}
+        }
+        await local.lock()
+        do { _ = try await local.oneTimeLocalAnswer(.budget, month: "2024-02", book: seed.bookID); XCTFail() } catch {}
+    }
+
     func testEncryptedEntityResolutionRechecksChangedHeads() async throws {
         let local = try service(), access = grant(local)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

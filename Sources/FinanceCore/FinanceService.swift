@@ -1270,6 +1270,23 @@ actor FinanceService {
     func failSummaryForTesting(_ text: String) { injectedError = text }
     #endif
 
+    func oneTimeLocalAnswer(_ metric: LocalMetric, month: String, book: String) throws -> Int64 {
+        // Native button only. Do not replace an existing host grant.
+        let temporary = summaryGrant == nil
+        let grant = try summaryGrant ?? authorizeSummaryFromNativeView(scope: session.scope, book: book)
+        defer { if temporary { revokeSummaryAccess() } }
+        let reply = requestSummary(scope: session.scope, book: book, grant: grant)
+        guard let ref = reply.card_ref, let card = cards.removeValue(forKey: ref) else { throw FinanceError.denied }
+        let journal = try snapshot()
+        guard journal.bookID == book, !Task.isCancelled else { throw FinanceError.denied }
+        let value = try metric.answer(journal, month: month)
+        return try session.authorized {
+            guard grant === summaryGrant, card.expires > now(), card.revision == journal.history.count, state?.history.count == journal.history.count, !Task.isCancelled else { throw FinanceError.stale }
+            try checkCurrentFile()
+            return value
+        }
+    }
+
     func requestSummary(scope: FinanceSession.Scope, book: String, grant: SummaryGrant?) -> SummaryStatus {
         do {
             try session.authorized {}

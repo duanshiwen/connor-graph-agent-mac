@@ -19,6 +19,7 @@ struct ReportsView: View {
                         Task { await model.prepareReport(inputs) }
                     }.frame(minHeight: 48)
                 }
+                PrivateQuestionSection(service: service, journal: journal, month: month)
                 ForEach(journal.reports) { report in
                     DisclosureGroup(report.inputs.month + " · " + String(report.id.prefix(8))) {
                         ReportDetail(report: report, journal: journal)
