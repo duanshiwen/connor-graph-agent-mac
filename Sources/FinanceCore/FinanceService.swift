@@ -1002,10 +1002,13 @@ actor FinanceService {
                 }
             }
         }
+        let sentFrom=inboxStamp
+        guard case .present=sentFrom else { throw FinanceError.stale }
         let result = try await uploadSynthetic(packet, key: content, currentVersion: access.version,
                                                scope: scope, transport: transport, uncertain: true) {
             try access.check(grant, book: book, transport: transport)
-            guard FileStamp.read(ledger) == stamp else { throw FinanceError.stale }
+            guard FileStamp.read(ledger) == stamp,
+                  FileStamp.read(ledger.appendingPathExtension("inbox")) == sentFrom else { throw FinanceError.stale }
         }
         switch result {
         case .conflict: return .conflict

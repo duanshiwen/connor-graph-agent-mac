@@ -42,7 +42,21 @@ final class EntityRedeliveryTests:XCTestCase,@unchecked Sendable {
             } else { try await receive(padded,0) }
             try await receive(local ? body : padded,local ? 0 : 1)
             _=try await service.inspectEntities(access)
-            try await receive(local ? padded : body,local ? 1 : 2)
+            if local {
+                let record=try FinanceRecord.seal(padded,owner:"42",epoch:"1",version:"1",key:content)
+                let incoming=FinanceInbox.Delivery(cursor:"2",deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)
+                let page=try JSONEncoder().encode(FinanceInbox.Page(records:[incoming],nextCursor:"2",highWater:"2",hasMore:false))
+                let scope=service.session.scope
+                let client=SyntheticFinancePull(scope:scope,signer:signer) { request in
+                    if request.path.hasSuffix("/challenge") {
+                        return try JSONSerialization.data(withJSONObject:["code":0,"data":["userId":"42","epoch":"1","challenge":financeID()]])
+                    }
+                    guard request.path.hasSuffix("/lookup") else { XCTFail(); throw FinanceError.denied }
+                    try await service.receivePage(scope:scope,after:"1",data:page)
+                    return Data(#"{"code":0,"data":{"records":[]}}"#.utf8)
+                }
+                do { _=try await service.sendEntity(access:access,transport:client);XCTFail() } catch FinanceError.stale {}
+            } else { try await receive(body,2) }
             do { _=try await service.inspectEntities(access);XCTFail() } catch FinanceError.duplicate {}
             await service.lock()
             let (next,grant)=try open()
