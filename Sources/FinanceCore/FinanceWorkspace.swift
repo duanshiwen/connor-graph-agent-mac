@@ -236,7 +236,7 @@ final class FinanceViewModel {
     }
 
     func preparePlanning(_ command: Mutation) async {
-        guard !busy, !locked, !hidden, preview == nil, command.savings != nil || command.schedule != nil || command.claims != nil else { return }
+        guard !busy, !locked, !hidden, preview == nil, command.savings != nil || command.schedule != nil || command.claims != nil || command.investment != nil else { return }
         busy = true
         defer { busy = false }
         do {
@@ -440,6 +440,7 @@ struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
         case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", originals = "凭证原件", reports = "月报", backup = "备份与恢复"
         case planning = "储蓄与现金预测"
+        case investments = "持仓与成交"
         case claims = "垫付与报销"
         case payments = "付款计划"
         case scenarios = "手工现金情景"
@@ -494,6 +495,9 @@ struct FinanceWorkspace: View {
                             case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j, service: model.service)
+                            case .investments:
+                                if model.hidden { Text("显示金额后可核对持仓。") }
+                                else { InvestmentWorkspace(model: model, journal: j).id(j.history.count) }
                             case .claims:
                                 if model.hidden { Text("显示金额后可核对报销。") }
                                 else { ClaimWorkspace(model: model, service: model.service, journal: j) }
@@ -693,6 +697,8 @@ struct FinanceWorkspace: View {
                 Section("待人工复核，保留不动 · \(withdrawal.review.count) 项") {
                     ForEach(withdrawal.review, id: \.self) { id in Text(id) }
                 }
+            } else if let item = p.command.investment {
+                InvestmentConfirmation(model: model, journal: journal, item: item, changes: p.command.changes)
             } else if let revision = p.command.claims {
                 ClaimConfirmation(model: model, journal: journal, claims: revision.claims, verified: Set(p.claimDocuments.keys))
             } else if let revision = p.command.schedule {

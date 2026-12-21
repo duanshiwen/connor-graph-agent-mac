@@ -58,10 +58,21 @@ extension Journal {
                 return MonthReport.Evidence(operation: head, posting: tx)
             }
         var gaps = unknown.map { "期初未知 · " + $0 }
-        let checked = Set(history.values.compactMap { $0.command.reconciliation }
+        let reconciled = Set(history.values.compactMap { $0.command.reconciliation }
             .filter { $0.through == through && $0.matches(self) }.map(\.account))
         for (account, kind) in ledger.accounts where kind == .asset || kind == .liability {
-            if !checked.contains(account) { gaps.append("月末未核对 · " + account) }
+            if !reconciled.contains(account) { gaps.append("月末未核对 · " + account) }
+        }
+        var inputs = inputs
+        let recorded = investedHoldings(through: through)
+        if !recorded.isEmpty {
+            guard inputs.holdings.isEmpty || inputs.holdings == recorded else { throw FinanceError.stale }
+            inputs.holdings = recorded
+            for (account, group) in Dictionary(grouping: recorded, by: { $0.key.account }) {
+                var total = Decimal.zero
+                for holding in group { total += Decimal(try holding.project(through: through).cost) }
+                guard try checked(total) == statement.balances[account] else { throw FinanceError.stale }
+            }
         }
         for h in inputs.holdings {
             guard ledger.accounts[h.key.account] == .asset, h.events.allSatisfy({ $0.date <= through }) else {

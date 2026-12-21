@@ -37,6 +37,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var preferences: PreferenceRevision? = nil
     var account: AccountRevision? = nil
     var savings: SavingsRevision? = nil
+    var investment: Investment? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -90,7 +91,7 @@ struct Journal: Codable, Sendable {
                                          validatedStatement: (Statement) -> Void = { _ in }) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, (mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
+              !mutation.requestID.isEmpty, (mutation.investment != nil || mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil ||
                  mutation.observation != nil || mutation.preferences != nil || mutation.account != nil || mutation.savings != nil)
         else { throw FinanceError.denied }
@@ -99,6 +100,11 @@ struct Journal: Codable, Sendable {
             return existing.id
         }
 
+        if let item = mutation.investment {
+            guard !sync, try investmentMutation(item, request: mutation.requestID) == mutation else {
+                throw FinanceError.denied
+            }
+        }
         if let savings = mutation.savings {
             guard !sync, try savingsMutation(statement: savings.statement, goals: savings.goals,
                                              request: mutation.requestID) == mutation else { throw FinanceError.stale }
@@ -255,6 +261,7 @@ struct Journal: Codable, Sendable {
            }) { throw FinanceError.denied }
         let current = Dictionary(uniqueKeysWithValues: ledger.transactions.map { ($0.id, $0) })
         for change in mutation.changes {
+            guard history[change.txID]?.command.investment?.trade == nil else { throw FinanceError.denied }
             guard protectedOpenings?.contains(change.txID) != true, accountRequests?[change.txID] == nil,
                   accountRequests == nil || change.replacement?.entries.contains(where: { $0.account == "opening" }) != true
             else { throw FinanceError.denied }
