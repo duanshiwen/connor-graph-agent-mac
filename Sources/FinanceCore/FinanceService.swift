@@ -329,6 +329,7 @@ actor FinanceService {
     }
 
     func lock() {
+        endCopyReview()
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
         cancellationDraft = nil
@@ -952,6 +953,7 @@ actor FinanceService {
     }
 
     func cancel() {
+        switchDraft = nil
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
         cancellationDraft = nil
@@ -1544,6 +1546,52 @@ actor FinanceService {
 
     func readOnlyCopies() throws -> [String] {
         try session.authorized { try restores.ids() }
+    }
+
+    // A session-only inspection selection. Never replace the live journal or retain recovery material.
+    private struct Selection: Equatable {
+        let id: String
+        let digest: Data
+    }
+    private var selectedCopy: Selection?
+    private var previousCopy: Selection?
+    private var switchDraft: (id: String, next: Selection, rollback: Bool, expires: ContinuousClock.Instant)?
+
+    func endCopyReview() {
+        selectedCopy = nil
+        previousCopy = nil
+        switchDraft = nil
+    }
+
+    func previewCopySwitch(id: String, material: String, rollback: Bool = false) throws -> RestoreDraft {
+        cancel()
+        try session.authorized(writing: true) {}
+        guard id != selectedCopy?.id else { throw FinanceError.stale }
+        let (view, digest) = try restores.selection(id, material: material, scope: session.scope, book: snapshot().bookID)
+        let next = Selection(id: id, digest: digest)
+        guard !rollback || next == previousCopy else { throw FinanceError.stale }
+        let ticket = financeID()
+        try session.authorized(writing: true) {
+            switchDraft = (ticket, next, rollback, now().advanced(by: .seconds(300)))
+        }
+        return RestoreDraft(id: ticket, preview: view.summary)
+    }
+
+    func confirmCopySwitch(_ ticket: String, material: String) throws -> (view: ReadOnlyRestore, previous: String?) {
+        let pending = switchDraft
+        switchDraft = nil
+        try session.authorized(writing: true) {}
+        guard let pending, pending.id == ticket, now() < pending.expires else { throw FinanceError.stale }
+        let (view, digest) = try restores.selection(pending.next.id, material: material, scope: session.scope,
+                                                  book: snapshot().bookID)
+        guard pending.next.digest == digest else { throw FinanceError.stale }
+        return try session.authorized(writing: true) {
+            try Task.checkCancellation()
+            guard now() < pending.expires else { throw FinanceError.stale }
+            previousCopy = pending.rollback ? nil : selectedCopy
+            selectedCopy = pending.next
+            return (view, previousCopy?.id)
+        }
     }
 
     func openReadOnlyCopy(id: String, material: String) throws -> ReadOnlyRestore {

@@ -48,6 +48,9 @@ struct BackupView: View {
     @State private var material = ""
     @State private var donorMaterial = ""
     @State private var donor = ""
+    @State private var switching: FinanceService.RestoreDraft?
+    @State private var previous: String?
+    @State private var selected: String?
     @State private var message = ""
     @State private var saving = false
     @State private var choosing = false
@@ -70,7 +73,7 @@ struct BackupView: View {
                         Button("确认并选择保存位置") { save(draft) }
                             .disabled(material.isEmpty).frame(minHeight: 48)
                         Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
-                    } else if inspection == nil && opened == nil {
+                    } else if inspection == nil && opened == nil && switching == nil {
                         Button("备份日志和本机原件") { begin(includingOriginals: true) }.frame(minHeight: 48)
                         Button("仅备份日志") { begin(includingOriginals: false) }.frame(minHeight: 48)
                         Text("联合备份仅供相同账号和账本隔离核验，不能替代完整换机恢复。若原件损坏、缺块或超出限制，联合备份将停止。")
@@ -84,14 +87,34 @@ struct BackupView: View {
                             Button("确认恢复到新只读副本") { restore(inspection.id) }.frame(minHeight: 48)
                             Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
                         }
+                    } else if let review = switching {
+                        Section("切换隔离只读副本") {
+                            summary(review.preview)
+                            Text("仅在本次解锁期间查看。不会更改活动账本，不会恢复发送权限。")
+                            SecureField("再次输入目标副本恢复码", text: $material)
+                            Button("确认切换") { confirmSwitch(review.id) }
+                                .disabled(material.isEmpty).frame(minHeight: 48)
+                            Button("取消") { switching = nil; material = ""; Task { await service.cancel() } }
+                                .frame(minHeight: 48)
+                        }
                     } else if let opened {
                         Section("只读副本 · " + String(opened.id.prefix(8))) {
                             summary(opened.summary)
-                            if !opened.summary.olderEpoch && copies.count > 1 &&
+                            if selected == nil && !opened.summary.olderEpoch && copies.count > 1 &&
                                 (!opened.summary.missingDocuments.isEmpty || !opened.summary.historicalMissing.isEmpty) {
                                 supplementControls(opened)
                             }
                             Button("关闭副本") { clear() }.frame(minHeight: 48)
+                        }
+                        if selected != nil {
+                            Section("切换只读副本") {
+                                SecureField("目标副本恢复码", text: $material)
+                                if let previous {
+                                    Button("回滚至 " + String(previous.prefix(8))) { previewSwitch(previous, rollback: true) }
+                                        .disabled(material.isEmpty).frame(minHeight: 48)
+                                }
+                                switchButtons
+                            }
                         }
                         if !opened.originalDigests.isEmpty {
                             Section("已核验原件 · SHA-256") {
@@ -124,6 +147,7 @@ struct BackupView: View {
                                 .disabled(material.isEmpty).frame(minHeight: 48)
                         }
                         if !copies.isEmpty {
+                            Section("同代只读切换") { switchButtons }
                             Section("本机只读副本") {
                                 ForEach(copies, id: \.self) { id in
                                     Button("打开副本 · " + String(id.prefix(8))) { reopen(id) }
@@ -186,13 +210,53 @@ struct BackupView: View {
         donor = ""
         donorMaterial = ""
         opened = nil
+        switching = nil
+        selected = nil
+        previous = nil
         material = ""
         file = nil
         draft = nil
         inspection = nil
         message = ""
         busy = false
-        Task { await service.cancel() }
+        Task { await service.endCopyReview(); await service.cancel() }
+    }
+
+    @ViewBuilder private var switchButtons: some View {
+        ForEach(copies.filter { $0 != selected && $0 != previous }, id: \.self) { id in
+            Button("预览切换至 " + String(id.prefix(8))) { previewSwitch(id) }
+                .disabled(material.isEmpty).frame(minHeight: 48)
+        }
+    }
+
+    private func previewSwitch(_ id: String, rollback: Bool = false) {
+        let token = generation
+        busy = true
+        Task {
+            let result = try? await service.previewCopySwitch(id: id, material: material, rollback: rollback)
+            guard token == generation else { return }
+            material = ""
+            busy = false
+            switching = result
+            message = result == nil ? "请核对恢复码、账本与代次。" : ""
+        }
+    }
+
+    private func confirmSwitch(_ ticket: String) {
+        let token = generation
+        busy = true
+        Task {
+            let result = try? await service.confirmCopySwitch(ticket, material: material)
+            guard token == generation else { return }
+            switching = nil
+            material = ""
+            busy = false
+            guard let result else { message = "副本或授权已变化，请重新预览。"; return }
+            opened = result.view
+            previous = result.previous
+            selected = result.view.id
+            message = "仅在本次会话查看所选只读副本。"
+        }
     }
 
     @ViewBuilder private func supplementControls(_ target: ReadOnlyRestore) -> some View {

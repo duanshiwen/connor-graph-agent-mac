@@ -96,6 +96,16 @@ struct RestoreStore {
         return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals), summary)
     }
 
+    func selection(_ id: String, material: String, scope: FinanceSession.Scope,
+                   book: String) throws -> (ReadOnlyRestore, Data) {
+        let snapshot = try bytes(id)
+        let (copy, summary) = try verified(id, bytes: snapshot, scope: scope, material: material, book: book)
+        guard copy.journal.bookID == book, copy.originalEpoch == scope.epoch else { throw FinanceError.denied }
+        let opened = try ReadOnlyRestore(id: id, summary: summary, statement: copy.journal.summary(),
+            originalDigests: (copy.originals ?? [:]).mapValues { Data(SHA256.hash(data: $0)) })
+        return (opened, Data(SHA256.hash(data: snapshot)))
+    }
+
     func verifyInputs(_ inputs: [String: Data]) throws {
         for (id, digest) in inputs {
             guard try Data(SHA256.hash(data: bytes(id))) == digest else { throw FinanceError.stale }

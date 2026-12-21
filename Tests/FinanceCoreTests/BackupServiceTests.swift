@@ -194,6 +194,23 @@ final class BackupServiceTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(filled.statement, try journal.summary())
         XCTAssertEqual(filled.originalDigests[document], Data(SHA256.hash(data: try XCTUnwrap(originals[document]))))
         let untouched = try await isolated.openReadOnlyCopy(id: base.id, material: draft.material)
+        let first = try await isolated.previewCopySwitch(id: base.id, material: draft.material)
+        let current = try await isolated.confirmCopySwitch(first.id, material: draft.material)
+        XCTAssertNil(current.previous)
+        let second = try await isolated.previewCopySwitch(id: repaired.id, material: draft.material)
+        let switched = try await isolated.confirmCopySwitch(second.id, material: draft.material)
+        XCTAssertEqual(switched.previous, base.id)
+        XCTAssertEqual(switched.view.originalDigests, filled.originalDigests)
+        do { _ = try await isolated.confirmCopySwitch(second.id, material: draft.material); XCTFail() } catch {}
+        let rollback = try await isolated.previewCopySwitch(id: base.id, material: draft.material, rollback: true)
+        let reverted = try await isolated.confirmCopySwitch(rollback.id, material: draft.material)
+        XCTAssertNil(reverted.previous)
+        XCTAssertTrue(reverted.view.originalDigests.isEmpty)
+        let cancelled = try await isolated.previewCopySwitch(id: donor.id, material: draft.material)
+        await isolated.cancel()
+        do { _ = try await isolated.confirmCopySwitch(cancelled.id, material: draft.material); XCTFail() } catch {}
+        let liveAfterSwitch = try await isolated.snapshot()
+        XCTAssertTrue(liveAfterSwitch.originalLinks.isEmpty)
         XCTAssertTrue(untouched.originalDigests.isEmpty)
         let destination = try open("destination", epoch: "2")
         let restore = try await destination.prepareReadOnlyRestore(archive, material: draft.material)
@@ -204,6 +221,8 @@ final class BackupServiceTests: XCTestCase, @unchecked Sendable {
         try await destination.confirmReadOnlyRestore(id: restore.id)
         await destination.lock()
         let reopened = try open("destination", epoch: "2")
+        do { _ = try await reopened.previewCopySwitch(id: restore.id, material: draft.material); XCTFail() }
+        catch FinanceError.denied {}
         let copy = try await reopened.openReadOnlyCopy(id: restore.id, material: draft.material)
         XCTAssertEqual(copy.statement, try journal.summary())
         XCTAssertEqual(copy.originalDigests, originals.mapValues { Data(SHA256.hash(data: $0)) })
