@@ -215,10 +215,18 @@ struct Journal: Codable, Sendable {
             return operationID
         }
         if let revision = mutation.schedule, let paid = revision.paid {
-            guard !sync, operationID == paid.operation, let row = mutation.changes.first?.replacement,
-                  try paymentMutation(plan: revision.schedule.plan.id, original: paid.original, day: row.business_date,
+            guard !sync, operationID == paid.operation else { throw FinanceError.stale }
+            let expected: Mutation
+            if paid.reversed != nil {
+                expected = try reversePayment(plan: revision.schedule.plan.id, original: paid.original,
+                                              request: mutation.requestID, operation: operationID)
+            } else {
+                guard let row = mutation.changes.first?.replacement else { throw FinanceError.stale }
+                expected = try paymentMutation(plan: revision.schedule.plan.id, original: paid.original, day: row.business_date,
                       separate: paid.separate, interest: paid.interest, fee: paid.fee, request: mutation.requestID, operation: operationID,
-                      transaction: row.id) == mutation else { throw FinanceError.stale }
+                      transaction: row.id)
+            }
+            guard expected == mutation else { throw FinanceError.stale }
             var bare = mutation
             bare.schedule = nil
             var staged = self
@@ -227,7 +235,7 @@ struct Journal: Codable, Sendable {
             if staged.scheduleRequests == nil { staged.scheduleRequests = [:] }
             staged.scheduleRequests?[revision.schedule.plan.id] = mutation.requestID
             staged.history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
-                                                           reversals: [], sequence: staged.history.count)
+                                                           reversals: staged.history[mutation.requestID]?.reversals ?? [], sequence: staged.history.count)
             self = staged
             return operationID
         }

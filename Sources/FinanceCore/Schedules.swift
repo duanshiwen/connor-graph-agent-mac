@@ -146,6 +146,7 @@ struct ScheduledPayment: Codable, Equatable, Sendable {
     let separate: Bool
     var interest: Entry? = nil
     var fee: Entry? = nil
+    var reversed: String? = nil
 }
 
 struct ScheduleRevision: Codable, Equatable, Sendable {
@@ -180,6 +181,47 @@ extension Journal {
         }
         try schedule.validate(in: self)
         return ScheduleReview(schedule: schedule, stale: stale)
+    }
+
+    func reversiblePayment(plan id: String, original: String) -> Posting? {
+        guard let first = scheduleRequests?[id], let schedule = history[first]?.command.schedule,
+              let tx = schedule.schedule.occurrences.first(where: { $0.id.original == original })?.matched,
+              let head = heads[tx], !ledger.transactions.contains(where: { $0.original_tx_id == tx }),
+              claimRevisionID.flatMap({ history[$0]?.command.claims?.postingHeads[tx] }) == nil else { return nil }
+        var request: String? = first
+        var visited = Set<String>()
+        while let key = request, visited.insert(key).inserted {
+            guard let op = history[key], let revision = op.command.schedule, revision.schedule.plan.id == id,
+                  revision.postingHeads[tx] == head,
+                  revision.schedule.occurrences.first(where: { $0.id.original == original })?.matched == tx
+            else { return nil }
+            if op.id == head {
+                guard revision.paid?.original == original, revision.paid?.operation == head,
+                      let row = op.command.changes.first?.replacement, row.id == tx else { return nil }
+                return row
+            }
+            request = revision.previous
+        }
+        return nil
+    }
+
+    func reversePayment(plan id: String, original: String, request: String = financeID(),
+                        operation: String = financeID()) throws -> Mutation {
+        guard let review = try scheduleReview(id), review.stale.isEmpty,
+              let row = reversiblePayment(plan: id, original: original),
+              UUID(uuidString: operation)?.uuidString.lowercased() == operation,
+              history[request] == nil, !history.values.contains(where: { $0.id == operation }) else { throw FinanceError.stale }
+        var schedule = review.schedule
+        try schedule.apply(.unmatch, original: original, in: self)
+        var command = Mutation(requestID: request, bookID: bookID, currency: ledger.currency,
+                               changes: [Revision(txID: row.id, parent: heads[row.id], replacement: nil)])
+        var staged = self
+        _ = try staged.apply(command, sync: false, operationID: operation)
+        var revision = try staged.scheduleRevision(schedule)
+        revision.paid = ScheduledPayment(original: original, operation: operation, revision: history.count,
+                                         separate: false, reversed: row.id)
+        command.schedule = revision
+        return command
     }
 
     func paymentMutation(plan id: String, original: String, day: String, separate: Bool,

@@ -12,7 +12,16 @@ struct PaymentPlanConfirmation: View {
         Section("核对付款计划") {
             Text(journal.accountLabel(plan.funding) + " → " + journal.accountLabel(plan.target))
             LabeledContent("每期", value: model.money(plan.minor))
-            if let paid = payment {
+            if let paid = payment, let id = paid.reversed {
+                Text("冲销本期实付并恢复待付，仅更正账本，不会退回资金。")
+                Text("原定 " + paid.original + " · 原流水 " + id)
+                if let row = journal.ledger.transactions.first(where: { $0.id == id }) {
+                    Text(row.business_date)
+                    ForEach(row.entries, id: \.account) { line in
+                        LabeledContent(journal.accountLabel(line.account), value: model.money(line.amount))
+                    }
+                }
+            } else if let paid = payment {
                 Text("新增实际流水并匹配本期，不会发起转账。")
                 Text("原定 " + paid.original + " · 实付 " + paymentDate)
                 if paid.interest != nil || paid.fee != nil {
@@ -186,6 +195,14 @@ private struct PaymentOccurrenceEditor: View {
                 Button("预览匹配") { change(.match(selected)) }.disabled(selected.isEmpty).frame(minHeight: 48)
             } else if let id = due.matched {
                 Text("已匹配 " + id)
+                if journal.reversiblePayment(plan: review.schedule.plan.id, original: due.id.original) != nil {
+                    Button("预览冲销本期录入的实付") {
+                        do {
+                            let command = try journal.reversePayment(plan: review.schedule.plan.id, original: due.id.original)
+                            Task { await model.preparePlanning(command) }
+                        } catch { model.message = "付款或关联记录已变更，请重新核对。" }
+                    }.frame(minHeight: 48)
+                }
                 Button("预览解除匹配") { change(.unmatch) }.frame(minHeight: 48)
             }
         }.buttonStyle(.borderless)

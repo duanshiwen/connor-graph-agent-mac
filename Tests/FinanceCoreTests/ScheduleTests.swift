@@ -93,6 +93,17 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(totals.cashFlow,-2000)
         XCTAssertEqual(totals.categories["interest"],150)
         XCTAssertEqual(totals.categories["fee"],50)
+        var branch = copy
+        let undo = try branch.reversePayment(plan: "debt", original: date)
+        let operation = try XCTUnwrap(undo.schedule?.paid?.operation)
+        XCTAssertThrowsError(try branch.apply(undo, sync: true, operationID: operation))
+        _ = try branch.apply(undo, sync: false, operationID: operation)
+        XCTAssertThrowsError(try branch.reversePayment(plan: "debt", original: date))
+        let restored = try branch.verifiedReplay()
+        XCTAssertTrue(restored.ledger.transactions.isEmpty)
+        XCTAssertEqual(restored.history[undo.requestID]?.reversals.first?.entries.count, 4)
+        XCTAssertEqual(try restored.scheduleReview("debt")?.schedule.occurrences.first?.unpaid, true)
+        XCTAssertEqual(copy.ledger.transactions.count,1)
     }
 
     func testSharedTimeline() throws {
