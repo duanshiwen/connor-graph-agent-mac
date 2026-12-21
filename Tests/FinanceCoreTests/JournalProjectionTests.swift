@@ -39,6 +39,26 @@ final class JournalProjectionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(saved.history[mutation.requestID]?.command, mutation)
     }
 
+    func testWarmSummaryRequiresCurrentFileAndAuthorization() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: empty, file: file, session: session, testKey: key)
+        let initial = try await service.report()
+        let draft = try await service.prepare(command())
+        let uncommitted = try await service.report()
+        XCTAssertEqual(initial, uncommitted)
+        _ = try await service.confirmFromNativeView(draft)
+        let warm = try await service.report()
+        XCTAssertEqual(warm, draft.after)
+        XCTAssertEqual(warm.expense, 10)
+        try Data(contentsOf: file).write(to: file, options: .atomic)
+        do { _ = try await service.report(); XCTFail() } catch FinanceError.stale {}
+        session.revoke()
+        do { _ = try await service.report(); XCTFail() } catch {}
+    }
+
     func testForgedPreviewAndFailedWriteLeaveReceiptRetryable() async throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(financeID(), isDirectory: true)

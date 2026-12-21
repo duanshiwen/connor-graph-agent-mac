@@ -175,7 +175,7 @@ actor FinanceService {
     private var lockFD: Int32
     private var key: SymmetricKey?
     private var state: Journal?
-    // Set only when publishing the corresponding state under this actor's file lock.
+    // Only for the active committed state. A draft never populates this cache.
     private var confirmedStatement: (revision: Int, value: Statement)?
     private var sourceKey: SymmetricKey?
     private var walletFile: (WalletSelection, Data)?
@@ -1045,7 +1045,20 @@ actor FinanceService {
         }
     }
 
-    func report() throws -> Statement { try snapshot().summary() }
+    func report() throws -> Statement {
+        // snapshot always verifies the current session and the encrypted file identity.
+        let current = try snapshot()
+        let revision = current.history.count
+        if let cached = confirmedStatement, cached.revision == revision {
+            return try session.authorized { cached.value }
+        }
+        let value = try current.summary()
+        return try session.authorized {
+            try checkCurrentFile()
+            confirmedStatement = (revision, value)
+            return value
+        }
+    }
 
     func previewCSV(_ options: JournalCSV, book: String, revision: Int) throws -> JournalCSV.Ticket {
         pendingCSV?.invalidate()
