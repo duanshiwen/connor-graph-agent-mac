@@ -22,7 +22,7 @@ extension FinanceService {
         try prepareOriginalRestore(pickedBackupData(url), material: material)
     }
 
-    private func pickedBackupData(_ url: URL) throws -> Data {
+    func pickedBackupData(_ url: URL) throws -> Data {
         try session.authorized(writing: true) {}
         guard url.isFileURL, url.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
         defer { url.stopAccessingSecurityScopedResource() }

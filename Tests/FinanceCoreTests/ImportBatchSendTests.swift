@@ -131,6 +131,27 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { _ = try await next.sendEntity(access: updated, transport: client); XCTFail() } catch {}
     }
 
+    func testMixedBookAndGroupedChoice() async throws {
+        let local = try service(), access = grant(local)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self, from: Data(contentsOf: url))
+        var packets = try sample.operations.prefix(3).map { try JSONEncoder().encode($0) }
+        packets.append(Data(String(decoding: packets[0], as: UTF8.self).replacingOccurrences(of: seed.bookID, with: financeID()).utf8))
+        packets.append(try JSONEncoder().encode(["book_id":seed.bookID,"kind":"posting.create"]))
+        let deliveries = try packets.enumerated().map { index, body -> FinanceInbox.Delivery in
+            let frame = try FinanceRecord.seal(body, owner: "42", epoch: "1", version: "1", key: keys["1"]!)
+            return .init(cursor: String(index+1), deviceId: device, recordId: frame.recordId, envelope: frame.envelope)
+        }
+        let page = FinanceInbox.Page(records: deliveries, nextCursor: "5", highWater: "5", hasMore: false)
+        try await local.receivePage(scope: local.session.scope, after: "0", data: JSONEncoder().encode(page))
+        let draft = try await local.prepareEntityChoice(sample.operations[2].op_id, access: access)
+        XCTAssertEqual(draft.before.conflicts.count, 2)
+        XCTAssertTrue(draft.after.conflicts.isEmpty)
+        _ = try await local.confirmEntity(draft.ticket, access: access)
+        let result = try await local.inspectEntities(access)
+        XCTAssertTrue(result.values.values.contains { $0.value == "餐饮120" })
+    }
+
     func testEncryptedEntityResolutionRechecksChangedHeads() async throws {
         let local = try service(), access = grant(local)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

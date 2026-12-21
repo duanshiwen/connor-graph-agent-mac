@@ -13,6 +13,7 @@ struct EntityStream: Sendable {
     struct Cell: Equatable, Sendable { let kind, value, operation: String }
     var values = [String:Cell]()
     var heads = [String:[String]]()
+    var options = [String:[String:Cell]]()
     var conflicts = Set<String>()
     var waiting = Set<String>()
     var aliases = [String:String]()
@@ -128,10 +129,22 @@ struct EntityStream: Sendable {
                 }
                 return seen
             }
+            for parents in versions.values where parents.count > 1 {
+                let selected = Set(parents)
+                var todo = parents.flatMap { versions[$0] ?? [] }, seen = Set<String>()
+                while let next = todo.popLast() {
+                    guard !selected.contains(next) else { throw FinanceError.invalid }
+                    if seen.insert(next).inserted { todo += versions[next] ?? [] }
+                }
+            }
             var leaves = tips(Set(versions.keys))
             view.heads[entity] = leaves
             if leaves.count == 1 { continue }
             view.conflicts.insert(entity)
+            for op in leaves {
+                guard let row = ops[op]?.body.changes.first(where: { $0[0] == entity }) else { throw FinanceError.invalid }
+                view.options[entity, default: [:]][op] = Cell(kind: row[1], value: row[3], operation: op)
+            }
             while leaves.count > 1 {
                 var common = past(leaves[0])
                 for leaf in leaves.dropFirst() { common.formIntersection(past(leaf)) }

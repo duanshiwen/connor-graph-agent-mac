@@ -506,7 +506,19 @@ actor FinanceService {
             guard let key = access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
             return try record.open(owner: inbox.owner, epoch: inbox.epoch, key: key)
         }
-        for item in inbox.items.values { raw.append(try open(item.record)) }
+        for item in inbox.items.values {
+            var data = try open(item.record)
+            defer { data.resetBytes(in: data.indices) }
+            _ = try PostingDigests.entityCanonical(data)
+            guard let frame = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+                  let target = frame["book_id"] as? String, PostingDigests.validID(target) else { throw FinanceError.corrupt }
+            guard target == book else { continue }
+            guard let kind = frame["kind"] as? String else { throw FinanceError.corrupt }
+            if ["posting.create","posting.replace","posting.delete","import.part","import.commit","import.cancel"].contains(kind) {
+                continue
+            }
+            raw.append(data)
+        }
         for item in inbox.pendingEntities?[book] ?? [] { raw.append(try open(item)) }
         let before = try EntityStream.replay(raw, book: book)
         guard let candidate else { return before }
@@ -530,6 +542,21 @@ actor FinanceService {
         let view = try inboxTransaction(write: false) { try projectEntities($0, book: book, access: access) }
         try access.check(session, book: book)
         return view
+    }
+
+    func prepareEntityChoice(_ operation: String, access: ImportSendAccess) throws -> EntityPreview {
+        let view = try inspectEntities(access)
+        let book = try snapshot().bookID
+        let grouped = view.heads.filter { view.conflicts.contains($0.key) && $0.value.contains(operation) }
+        guard !grouped.isEmpty else { throw FinanceError.stale }
+        let changes = try grouped.keys.sorted().map { id -> [String] in
+            guard let item = view.options[id]?[operation], let parents = grouped[id] else { throw FinanceError.stale }
+            return [id, item.kind, parents.joined(separator: ","), item.value]
+        }
+        let edit = EntityStream.Edit(schema_version: "1", rules_version: "1", book_id: book,
+            op_id: financeID(), command_id: financeID(), kind: "entity.resolve", affected_ids: grouped.keys.sorted(),
+            parents: Set(grouped.values.flatMap { $0 }).sorted(), dependencies: [], body: .init(changes: changes))
+        return try prepareEntity(JSONEncoder().encode(edit), access: access)
     }
 
     func prepareEntity(_ body: Data, access: ImportSendAccess) throws -> EntityPreview {

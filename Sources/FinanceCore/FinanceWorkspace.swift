@@ -42,6 +42,8 @@ final class FinanceViewModel {
         guard !locked else { return }
         #if FINANCE_ISOLATED_TESTS
         sourceInputs = nil
+        entityAccess = nil
+        recoveryBranches = nil
         #endif
         service.session.revoke()
         locked = true
@@ -296,6 +298,8 @@ final class FinanceViewModel {
     }
 
     #if FINANCE_ISOLATED_TESTS
+    var recoveryBranches: WritableBranches?
+    var entityAccess: ImportSendAccess?
     var sourceInputs: (@Sendable () throws -> ImportSourceReview.Inputs)?
     func selectSyntheticWallet(_ bytes: Data) async throws {
         guard walletEnabled, !busy, !locked, !hidden, walletProgress == nil else { throw FinanceError.denied }
@@ -453,6 +457,8 @@ struct FinanceWorkspace: View {
         case trends = "收支趋势"
         case preferences = "账本规则与偏好"
         #if FINANCE_ISOLATED_TESTS
+        case writable = "可写恢复演练"
+        case entities = "多实体争议复核"
         case review = "同源争议复核"
         #endif
         case sync = "同步中心"
@@ -484,7 +490,7 @@ struct FinanceWorkspace: View {
                 NavigationSplitView {
                     List(Page.allCases, selection: $page) { p in
                         #if FINANCE_ISOLATED_TESTS
-                        if p != .review || model.sourceInputs != nil {
+                        if (p != .review || model.sourceInputs != nil) && (p != .entities || model.entityAccess != nil) && (p != .writable || model.recoveryBranches != nil) {
                             NavigationLink(value: p) { Text(p.rawValue).frame(minHeight: 48) }
                         }
                         #else
@@ -529,6 +535,14 @@ struct FinanceWorkspace: View {
                             case .trends: TrendWorkspace(model: model, journal: j)
                             case .preferences: PreferenceWorkspace(model: model, journal: j)
                             #if FINANCE_ISOLATED_TESTS
+                            case .writable:
+                                if !model.hidden, let branches = model.recoveryBranches {
+                                    WritableBranchPage(service: model.service, branches: branches)
+                                } else { Text("显示金额并解锁后可核对可写分支。") }
+                            case .entities:
+                                if !model.hidden, let access = model.entityAccess {
+                                    EntityReviewPage(service: model.service, access: access)
+                                } else { Text("显示金额并授权后可核对多实体争议。") }
                             case .review:
                                 if model.hidden { Text("显示金额后可核对同源记录。") }
                                 else { SourceReviewPage(model: model, service: model.service) }

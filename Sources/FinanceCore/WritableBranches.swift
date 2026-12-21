@@ -97,7 +97,10 @@ actor WritableBranches {
 
     func current() async throws -> FinanceService {
         try check()
-        if let active { return active }
+        if let active {
+            if (try? active.session.authorized {}) != nil { return active }
+            self.active = nil
+        }
         guard let entry = head?.current else { throw FinanceError.stale }
         busy = true
         defer { busy = false }
@@ -175,7 +178,15 @@ actor WritableBranches {
         defer { busy = false }
         let next = try service(draft.next)
         guard try await next.verifyBranch(draft.next.documents) == draft.preview.summary else { throw FinanceError.corrupt }
-        let updated = Head(current: draft.next, previous: head?.current)
+        var prior = head?.current
+        if let previous = prior {
+            let check = try service(previous)
+            defer { check.session.revoke() }
+            let summary = try await check.verifyBranch(previous.documents)
+            prior = Entry(id: previous.id, source: previous.source, proof: previous.proof,
+                          documents: summary.originalIDs ?? previous.documents)
+        }
+        let updated = Head(current: draft.next, previous: prior)
         let box = try AES.GCM.seal(JSONEncoder().encode(updated), using: key, authenticating: binding)
         guard let raw = box.combined else { throw FinanceError.corrupt }
         let pointer = root.appendingPathComponent("head")
