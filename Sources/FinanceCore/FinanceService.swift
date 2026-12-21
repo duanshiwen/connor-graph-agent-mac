@@ -566,8 +566,8 @@ actor FinanceService {
             let partial=inbox.received<inbox.highWater
             let cuts=inbox.monthCuts?[book]?[period] ?? []
             let selected:Set<String>?=partial ? Set(cuts.last ?? []) : nil
-            let state=try projectEntities(inbox,book:book,access:access,frozenOnly:selected)
-            return (try state.months(period,cuts:cuts,book:book),partial)
+            let state=try projectEntities(inbox,book:book,access:access,frozenOnly:selected,allowIncomplete:true)
+            return (try state.months(period,cuts:cuts,book:book),partial || state.incompleteImports)
         }
         try access.check(session,book:book)
         return result
@@ -617,7 +617,7 @@ actor FinanceService {
     }
 
     private func projectEntities(_ inbox: FinanceInbox, book: String, access: ImportSendAccess,
-                                 candidate: FinanceRecord? = nil,frozenOnly:Set<String>?=nil) throws -> EntityStream {
+                                 candidate: FinanceRecord? = nil,frozenOnly:Set<String>?=nil,allowIncomplete:Bool=false) throws -> EntityStream {
         guard lockFD == -1, inbox.deviceSlot == nil,
               inbox.received == inbox.highWater || (candidate==nil && frozenOnly != nil) else { throw FinanceError.denied }
         try access.check(session, book: book)
@@ -681,6 +681,10 @@ actor FinanceService {
                 default: complete = false
                 }
             }
+            if !complete {
+                guard allowIncomplete,candidate==nil else { throw FinanceError.stale }
+                before.incompleteImports=true
+            }
             if complete {
                 before.verifiedImports = try ImportSourceReview.compare(deliveries, seed: chart, session: session, keys: access.keys)
             }
@@ -714,7 +718,7 @@ actor FinanceService {
 
     func inspectEntities(_ access: ImportSendAccess) throws -> EntityStream {
         let book = try snapshot().bookID
-        let view = try inboxTransaction(write: false) { try projectEntities($0, book: book, access: access) }
+        let view = try inboxTransaction(write: false) { try projectEntities($0, book: book, access: access,allowIncomplete:true) }
         try access.check(session, book: book)
         return view
     }
@@ -1066,7 +1070,7 @@ actor FinanceService {
     private func mixedEvidence(_ access: ImportSendAccess) throws -> FrozenEntityEvidence? {
         let journal = try snapshot(), book = journal.bookID
         let inbox = try inboxSnapshot()
-        let view = try projectEntities(inbox, book: book, access: access)
+        let view = try projectEntities(inbox, book: book, access: access,allowIncomplete:true)
         let marks = try inbox.evidence(book, device: session.scope.device)
         var records = [String:FinanceRecord]()
         for item in inbox.items.values { records[item.record.recordId] = item.record }

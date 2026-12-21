@@ -179,6 +179,7 @@ struct EntityArchive {
 }
 
 struct EntityStream: Equatable, Sendable {
+    var incompleteImports=false
     struct Edit: Codable, Equatable, Sendable {
         struct Body: Codable, Equatable, Sendable { let changes: [[String]] }
         let schema_version, rules_version, book_id: String

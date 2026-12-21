@@ -1703,6 +1703,64 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(untouched.history.isEmpty)
     }
 
+    func testBusinessFeedWithManifestFirst() async throws {
+        guard let folder=ProcessInfo.processInfo.environment["CONNOR_BUSINESS_PAGES"] else { return }
+        let key=SymmetricKey(data:Data(repeating:30,count:32))
+        func file(_ name:String) throws -> Data {
+            try Data(contentsOf:URL(fileURLWithPath:folder).appendingPathComponent(name+".json"))
+        }
+        let names=try JSONDecoder().decode([String].self,from:file("writers"))
+        XCTAssertEqual(Set(names).count,6)
+        var rows=[FinanceInbox.Delivery]()
+        for name in names {
+            let peer=financeID()
+            for item in try JSONDecoder().decode([FinanceRecord].self,from:file(name)) {
+                rows.append(.init(cursor:String(rows.count+1),deviceId:peer,recordId:item.recordId,envelope:item.envelope))
+            }
+        }
+        XCTAssertEqual(rows.count,156)
+        func access(_ local:FinanceService)->ImportSendAccess {
+            ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                             enabled:true,version:1,keys:["1":key])
+        }
+        func receive(_ local:FinanceService,_ from:Int,_ to:Int,_ high:Int) async throws {
+            let page=FinanceInbox.Page(records:Array(rows[from..<to]),nextCursor:String(to),highWater:String(high),hasMore:to<high)
+            try await local.receivePage(scope:local.session.scope,after:String(from),data:JSONEncoder().encode(page))
+        }
+        let start=try service()
+        try await receive(start,0,26,154)
+        do { _=try await start.inspectEntities(access(start));XCTFail() } catch FinanceError.denied {}
+        try await receive(start,26,100,154)
+        try await receive(start,100,154,154)
+        let partial=try await start.inspectEntities(access(start))
+        XCTAssertNil(partial.verifiedImports)
+        XCTAssertTrue(partial.incompleteImports)
+        do { _=try await start.prepareMonth("2024-03",access:access(start));XCTFail() } catch FinanceError.stale {}
+        await start.lock()
+        let next=try service()
+        try await receive(next,154,155,155)
+        let incomplete=try await next.inspectEntities(access(next))
+        XCTAssertNil(incomplete.verifiedImports)
+        XCTAssertTrue(incomplete.incompleteImports)
+        do { _=try await next.prepareMonth("2024-03",access:access(next));XCTFail() } catch FinanceError.stale {}
+        try await receive(next,155,156,156)
+        try await receive(next,155,156,156)
+        await next.lock()
+        let end=try service()
+        let view=try await end.inspectEntities(access(end))
+        XCTAssertTrue(view.waiting.isEmpty && view.conflicts.isEmpty)
+        XCTAssertEqual(try view.month("2024-03").operations.count,152)
+        XCTAssertFalse(view.incompleteImports)
+        _=try await end.prepareMonth("2024-03",access:access(end))
+        XCTAssertEqual(try view.verifiedImports?.reviewedTotal(view),100)
+        let ledger=try EntityLedger(view)
+        XCTAssertEqual(ledger.totals.knownAssets,308)
+        XCTAssertEqual(ledger.totals.debt,490)
+        XCTAssertEqual(ledger.totals.balances["bank"],748)
+        XCTAssertEqual(ledger.claims.values.first?.outstanding,30000)
+        print("Accepted 156 business records with delayed import parts")
+    }
+
     func testEntityRotationRequiresUnspentOfferAfterRestart() async throws {
         let local = try service(), access = grant(local), server = Server()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
