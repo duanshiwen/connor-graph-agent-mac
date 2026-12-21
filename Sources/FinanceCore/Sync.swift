@@ -75,6 +75,7 @@ struct FinanceInbox: Codable, Sendable {
     // Absence (including a legacy queue) is never permission to reissue a record.
     var neverOffered: Set<String>?
     var pendingEntities: [String:[FinanceRecord]]?
+    var monthCuts: [String:[String:[[String]]]]?
     var entityReceipts: [String:[String:FrozenEntityEvidence.Receipt]]?
 
     func evidence(_ book: String, device: String) throws -> FrozenEntityEvidence? {

@@ -91,6 +91,10 @@ extension FrozenEntityEvidence.Audit {
             edits += localChanges
         }
         let view = try EntityStream.replay(edits, book: journal.bookID)
+        for (period, cuts) in monthCuts ?? [:] {
+            guard !cuts.isEmpty else { throw FinanceError.corrupt }
+            _ = try view.months(period, cuts: cuts, book: journal.bookID)
+        }
         if localChanges != nil { _ = try EntityLedger(view) }
         var sources = [String:[ImportSourceReview.Member]]()
         var seen = Set<String>(), operations = Set<String>(), commands = Set<String>()

@@ -392,6 +392,7 @@ actor FinanceService {
     func lock() {
         #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
+        monthDraft = nil
         sourceTicket = nil
         deviceDraft = nil
         #endif
@@ -540,6 +541,66 @@ actor FinanceService {
     }
     private var entityDraft: (preview: EntityPreview, record: FinanceRecord, access: ImportSendAccess,
                               expires: ContinuousClock.Instant)?
+
+    struct MonthPreview: Sendable {
+        let ticket: String
+        let month: EntityStream.Month
+        let version: Int
+    }
+    private var monthDraft: (preview: MonthPreview, access: ImportSendAccess, expires: ContinuousClock.Instant)?
+
+    func monthHistory(_ period: String, access: ImportSendAccess) throws -> [EntityStream.Month] {
+        let book = try snapshot().bookID
+        let result = try inboxTransaction(write: false) { inbox in
+            try projectEntities(inbox, book: book, access: access)
+                .months(period, cuts: inbox.monthCuts?[book]?[period] ?? [], book: book)
+        }
+        try access.check(session, book: book)
+        return result
+    }
+
+    func prepareMonth(_ period: String, access: ImportSendAccess) throws -> MonthPreview {
+        monthDraft = nil
+        let book = try snapshot().bookID
+        let draft = try inboxTransaction(write: false) { inbox in
+            let view = try projectEntities(inbox, book: book, access: access)
+            let current = try view.month(period)
+            let cuts = inbox.monthCuts?[book]?[period] ?? []
+            _ = try view.months(period, cuts: cuts, book: book)
+            guard cuts.last != current.operations else { throw FinanceError.duplicate }
+            return MonthPreview(ticket: financeID(), month: current, version: cuts.count + 1)
+        }
+        try access.check(session, book: book)
+        monthDraft = (draft, access, now().advanced(by: .seconds(300)))
+        return draft
+    }
+
+    func cancelMonth(_ ticket: String) {
+        if monthDraft?.preview.ticket == ticket { monthDraft = nil }
+    }
+
+    func confirmMonth(_ ticket: String, access: ImportSendAccess) throws {
+        defer { monthDraft = nil }
+        guard let draft = monthDraft, draft.preview.ticket == ticket, draft.access === access,
+              draft.expires > now() else { throw FinanceError.stale }
+        let book = try snapshot().bookID, month = draft.preview.month
+        try Self.publication.withLock {
+            try inboxTransaction(write: true) { inbox in
+                let view = try projectEntities(inbox, book: book, access: access)
+                var cuts = inbox.monthCuts?[book]?[month.period] ?? []
+                guard try view.month(month.period) == month, cuts.count + 1 == draft.preview.version
+                else { throw FinanceError.stale }
+                cuts.append(month.operations)
+                _ = try view.months(month.period, cuts: cuts, book: book)
+                try Task.checkCancellation()
+                try checkCurrentFile()
+                try access.check(session, book: book)
+                guard draft.expires > now() else { throw FinanceError.stale }
+                if inbox.monthCuts == nil { inbox.monthCuts = [:] }
+                inbox.monthCuts?[book, default: [:]][month.period] = cuts
+            }
+        }
+    }
 
     private func projectEntities(_ inbox: FinanceInbox, book: String, access: ImportSendAccess,
                                  candidate: FinanceRecord? = nil) throws -> EntityStream {
@@ -835,7 +896,7 @@ actor FinanceService {
         }
         if inputs.isEmpty { return marks }
         let reviewed = try view.waiting.isEmpty ? view.verifiedImports?.reviewedTotal(view) : nil
-        let audit = FrozenEntityEvidence.Audit(inputs: inputs, reviewed: reviewed)
+        let audit = FrozenEntityEvidence.Audit(inputs: inputs, reviewed: reviewed, monthCuts: inbox.monthCuts?[book])
         try audit.verify(journal)
         try access.check(session, book: book)
         return try FrozenEntityEvidence(book: book, packets: marks?.packets ?? [], receipts: marks?.receipts, audit: audit)

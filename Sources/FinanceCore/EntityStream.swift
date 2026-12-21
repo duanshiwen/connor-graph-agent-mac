@@ -11,6 +11,43 @@ struct EntityStream: Equatable, Sendable {
         let body: Body
     }
     struct Cell: Equatable, Sendable { let kind, value, operation: String }
+    struct Month: Equatable, Sendable {
+        let period: String
+        let operations: [String]
+        let totals: Statement
+        let rows: [String:Cell]
+        func changes(from previous: Month?) -> [String] {
+            let old = previous?.rows ?? [:]
+            return Set(old.keys).union(rows.keys).filter { old[$0] != rows[$0] }.sorted()
+        }
+    }
+
+    func month(_ period: String) throws -> Month {
+        guard period.utf8.count == 7, validDate(period+"-01"),
+              let y = Int(period.prefix(4)), let m = Int(period.suffix(2)) else { throw FinanceError.invalid }
+        let end = String(format: "%04d-%02d-01", y + (m == 12 ? 1 : 0), m % 12 + 1)
+        let ledger = try EntityLedger(self).ledger
+        let keys = Set(ledger.transactions.filter { $0.business_date >= period+"-01" && $0.business_date < end }.map(\.id))
+        return Month(period: period, operations: history.keys.sorted(),
+            totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
+            rows: values.filter { keys.contains($0.key) })
+    }
+
+    func months(_ period: String, cuts: [[String]], book: String) throws -> [Month] {
+        var prior = Set<String>()
+        return try cuts.map { ids in
+            try Task.checkCancellation()
+            guard ids == Set(ids).sorted(), prior.isStrictSubset(of: Set(ids)) else { throw FinanceError.corrupt }
+            prior = Set(ids)
+            let data = try ids.map { id -> Data in
+                guard let edit = history[id] else { throw FinanceError.corrupt }
+                return try JSONEncoder().encode(edit)
+            }
+            return try Self.replay(data, book: book).month(period)
+        }
+    }
+
+    private var history = [String:Edit]()
     var values = [String:Cell]()
     var heads = [String:[String]]()
     var options = [String:[String:Cell]]()
@@ -258,6 +295,7 @@ struct EntityStream: Equatable, Sendable {
                 }
             }
         }
+        view.history = all
         return view
     }
 }

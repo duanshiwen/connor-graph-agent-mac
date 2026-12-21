@@ -347,7 +347,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let id = try await add(.expense,"food","100")
         _ = try await add(.income,"salary","500")
         _ = try await add(.transfer,"cash","50")
-        _ = try await add(.refund,"food","40",id)
+        let refundID = try await add(.refund,"food","40",id)
         do { _ = try await add(.refund,"food","61",id); XCTFail() } catch {}
         do { _ = try await add(.income,"food","5"); XCTFail() } catch {}
         let view = try await local.inspectEntities(access)
@@ -355,6 +355,22 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ledger.totals.expense, 60)
         XCTAssertEqual(ledger.totals.netAssets, 440)
         XCTAssertEqual(ledger.totals.balances["cash"], 50)
+        let period = "2024-02"
+        let first = try await local.prepareMonth(period, access: access)
+        try await local.confirmMonth(first.ticket, access: access)
+        do { _ = try await local.prepareMonth(period, access: access); XCTFail() } catch {}
+        let stale = try await local.prepareMonth("2024-03", access: access)
+        for entry in [EntityEntry(kind: .void, original: refundID), EntityEntry(kind: .amend, minor: "120", original: id)] {
+            let update = try await local.prepareSharedEntry(entry, access: access)
+            _ = try await local.confirmEntity(update.ticket, access: access)
+        }
+        do { try await local.confirmMonth(stale.ticket, access: access); XCTFail() } catch {}
+        let next = try await local.prepareMonth(period, access: access)
+        try await local.confirmMonth(next.ticket, access: access)
+        let history = try await local.monthHistory(period, access: access)
+        XCTAssertEqual(history.map { $0.totals.expense }, [60,120])
+        XCTAssertEqual(history.map { $0.totals.netAssets }, [440,380])
+        XCTAssertEqual(history[1].changes(from: history[0]), [id,refundID].sorted())
         let untouched = try await local.snapshot()
         XCTAssertTrue(untouched.history.isEmpty)
     }
