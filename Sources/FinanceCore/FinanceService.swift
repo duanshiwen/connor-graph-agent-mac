@@ -237,7 +237,7 @@ actor FinanceService {
     private var pending: (preview: Preview, projection: Journal.Projection)?
     private var pendingCSV: JournalCSV.Ticket?
     private var bookingGrant: BookingGrant?
-    private var bookingCard: (ref: String, preview: Preview, channel: String?)?
+    private var bookingCard: (ref: String, preview: Preview, channel: String?, reviewed: Bool)?
     nonisolated let session: FinanceSession
     private let now: @Sendable () -> ContinuousClock.Instant
 
@@ -3390,7 +3390,7 @@ extension FinanceService {
             let intent = try BookingIntent(raw, aliases: grant.aliases, currency: journal.ledger.currency)
             let preview = try prepare(intent.manual.command(in: journal))
             let ref = financeID()
-            bookingCard = (ref, preview, intent.channel)
+            bookingCard = (ref, preview, intent.channel, false)
             return try session.authorized(writing: true) {
                 guard !Task.isCancelled else { revokeBookingDraft(); return BookingStatus() }
                 return BookingStatus(ref: ref)
@@ -3404,11 +3404,14 @@ extension FinanceService {
                   state?.history.count == grant.revision, let card = bookingCard, card.ref == ref,
                   pending?.preview.id == card.preview.id, now() < card.preview.expires,
                   let posting = card.preview.command.changes.first?.replacement else { throw FinanceError.denied }
+            bookingCard?.reviewed = true
             return NativeBooking(posting: posting, currency: card.preview.command.currency, channel: card.channel)
         }
     }
 
     func confirmBookingFromNativeView(_ ref: String, scope: FinanceSession.Scope, grant: BookingGrant) throws {
+        try session.authorized(writing: true) {}
+        guard bookingCard?.reviewed == true else { throw FinanceError.denied }
         _ = try bookingForNativeView(ref, scope: scope, grant: grant)
         guard let card = bookingCard else { throw FinanceError.stale }
         _ = try confirmFromNativeView(card.preview)

@@ -144,6 +144,36 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
         do { try await second.confirmBookingFromNativeView(locked, scope: scope, grant: secondGrant); XCTFail() } catch FinanceError.locked {}
     }
 
+    func testReviewRequiredAndAliasBounds() async throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let service = try open()
+        let old = try await grant(service)
+        let previous = try await request(service, old)
+        let access = try await grant(service)
+        let ref = try await request(service, access)
+        await service.cancelBookingFromNativeView(previous, grant: old)
+        do { try await service.confirmBookingFromNativeView(ref, scope: scope, grant: access); XCTFail() }
+        catch FinanceError.denied {}
+        _ = try await service.bookingForNativeView(ref, scope: scope, grant: access)
+        try await service.confirmBookingFromNativeView(ref, scope: scope, grant: access)
+
+        let names = (0...100).map { String(repeating:"a",count:125) + String(format:"%03d",$0) }
+        let aliases = BookingIntent.Aliases(book:"b1",revision:"r17",funding:["bank1":"bank"],
+            categories:Dictionary(uniqueKeysWithValues:names.enumerated().map { ($0.element,"food"+String($0.offset)) }))
+        func bytes(_ count:Int) throws -> Data {
+            let fields:[String:Any] = ["business_date":"2026-12-13","account_id":"bank1","amount_minor":String(count),
+                "currency":"CNY","kind":"expense","splits":names.prefix(count).map { ["category_id":$0,"amount_minor":"1"] }]
+            return try JSONSerialization.data(withJSONObject:["tool":"finance.prepare","arguments":
+                ["book_id":"b1","action":"create","expected_revision":"r17","fields":fields]])
+        }
+        var raw = try bytes(100)
+        raw.append(Data(repeating:32,count:32768-raw.count))
+        XCTAssertEqual(try BookingIntent(raw, aliases:aliases, currency:.CNY).manual.lines.count,100)
+        raw.append(32)
+        XCTAssertThrowsError(try BookingIntent(raw, aliases:aliases, currency:.CNY))
+        XCTAssertThrowsError(try BookingIntent(bytes(101), aliases:aliases, currency:.CNY))
+    }
+
     func testIncomeWithoutChannel() async throws {
         let service = try open()
         let access = try await grant(service)
