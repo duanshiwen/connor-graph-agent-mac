@@ -4,6 +4,30 @@ import CryptoKit
 @testable import FinanceCore
 
 final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
+    func testMissingOriginalInvalidatesApproval() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(financeID())
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let source = try ClaimSample.load()
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: try source.journal(3), file: root.appendingPathComponent("ledger"),
+                                     session: session, testKey: SymmetricKey(size: .bits256))
+        let doc = try await service.prepareOriginal(Data("synthetic voucher".utf8))
+        try await service.confirmOriginal(doc.id)
+        var claims = source.plan(3)
+        claims[0].documents = [doc.id]
+        let draft = try await service.prepareClaims(claims)
+        XCTAssertNotNil(draft.claimDocuments[doc.id])
+        let vault = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("originals-") })
+        try fm.moveItem(at: vault, to: root.appendingPathComponent("offline"))
+        do { _ = try await service.confirmFromNativeView(draft); XCTFail() } catch FinanceError.stale {}
+        let after = try await service.snapshot()
+        XCTAssertNil(after.claimHead)
+    }
+
     func testApprovedClaimsReopenAndRecheck() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: file) }

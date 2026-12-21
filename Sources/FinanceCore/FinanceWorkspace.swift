@@ -694,7 +694,7 @@ struct FinanceWorkspace: View {
                     ForEach(withdrawal.review, id: \.self) { id in Text(id) }
                 }
             } else if let revision = p.command.claims {
-                ClaimConfirmation(model: model, journal: journal, claims: revision.claims)
+                ClaimConfirmation(model: model, journal: journal, claims: revision.claims, verified: Set(p.claimDocuments.keys))
             } else if let revision = p.command.schedule {
                 PaymentPlanConfirmation(model: model, journal: journal, schedule: revision.schedule)
             } else if let savings = p.command.savings {

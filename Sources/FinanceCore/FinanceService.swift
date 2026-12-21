@@ -132,6 +132,7 @@ actor FinanceService {
         let id: String
         let digest: Data
         let command: Mutation
+        var claimDocuments: [String: Data] = [:]
         let before, after: Statement
         let expires: ContinuousClock.Instant
     }
@@ -1628,6 +1629,20 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], budget: journal.budgetRevision(budget)))
     }
 
+    private func claimEvidence(_ revision: ClaimRevision?) throws -> [String: Data] {
+        guard let revision else { return [:] }
+        let ids = Set(revision.claims.flatMap(\.documents))
+        guard !ids.isEmpty else { return [:] }
+        var evidence = [String: Data]()
+        for id in ids.intersection(try originalIDs()) {
+            try Task.checkCancellation()
+            var data = try readOriginal(id)
+            defer { data.resetBytes(in: data.indices) }
+            evidence[id] = Data(SHA256.hash(data: data))
+        }
+        return evidence
+    }
+
     func verifiedClaimDocuments() throws -> Set<String> {
         var verified = Set<String>()
         for id in try originalIDs() {
@@ -1697,12 +1712,13 @@ actor FinanceService {
         #endif
         _ = try projected.apply(mutation, sync: false, operationID: operation) { after = $0 }
         let digest = try fingerprint(mutation, revision: id)
+        let evidence = try claimEvidence(mutation.claims)
         // An already committed request has a durable receipt and needs no candidate.
         let projection = try projected.history.count == revision ? nil :
             Journal.Projection(projected, request: mutation.requestID, revision: revision,
                                key: key, digest: projectionAAD(digest, revision: revision))
         return try session.authorized(writing: true) {
-            let preview = Preview(id: id, digest: digest, command: mutation, before: before,
+            let preview = Preview(id: id, digest: digest, command: mutation, claimDocuments: evidence, before: before,
                                   after: after, expires: now().advanced(by: .seconds(300)))
             if let projection { pending = (preview, projection) }
             return preview
@@ -1748,6 +1764,7 @@ actor FinanceService {
         try checkCurrentFile()
         guard let (draft, projection) = pending, draft == preview, draft.expires > now(),
               current.history.count == projection.revision else { throw FinanceError.stale }
+        guard try claimEvidence(draft.command.claims) == draft.claimDocuments else { throw FinanceError.stale }
         if let withdrawal = draft.command.withdrawal {
             guard canImportWallet(), withdrawal.revision == current.history.count else { throw FinanceError.stale }
         }

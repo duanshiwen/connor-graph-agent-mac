@@ -4,6 +4,7 @@ struct ClaimConfirmation: View {
     let model: FinanceViewModel
     let journal: Journal
     let claims: [ExpenseClaim]
+    let verified: Set<String>
 
     var body: some View {
         Section("核对全部报销分摊") {
@@ -19,7 +20,10 @@ struct ClaimConfirmation: View {
                             Text((row?.business_date ?? "") + " · " + link.transaction)
                             Text((claim.lines.contains(link) ? "垫付 " : "冲减应收 ") + model.money(Int64(link.minor)))
                         }
-                        Text(claim.documents.isEmpty ? "未关联凭证" : "凭证编号 " + claim.documents.joined(separator: "、"))
+                        if claim.documents.isEmpty { Text("未关联凭证") }
+                        ForEach(claim.documents, id: \.self) { id in
+                            Text((verified.contains(id) ? "已核验 " : "缺少原件 ") + id)
+                        }
                     }
                 }
             }
