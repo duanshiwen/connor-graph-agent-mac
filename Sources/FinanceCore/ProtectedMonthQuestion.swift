@@ -18,7 +18,7 @@ actor ProtectedMonthQuestion {
         }
     }
     enum Metric:String,CaseIterable,Sendable {
-        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留",receivable="期末待收",unpaid="本期订阅未付金额（含延期）"
+        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留",receivable="期末待收",unpaid="本期订阅未付金额（含延期）",refunds="当月退款"
     }
     private struct Request {
         let identity:UUID?
@@ -58,6 +58,20 @@ actor ProtectedMonthQuestion {
         generation+=1
         current=nil
     }
+    static func refundAmount(_ report:EntityStream.Month,page:Int) throws -> String {
+        guard (0...100000).contains(page) else { throw FinanceError.invalid }
+        if page==0 {
+            let total=report.refunds.reduce(Decimal.zero) { $0+Decimal($1.amount) }
+            return "\n\(total)（已抵减费用）"
+        }
+        let start=(page-1)*20
+        let rows=report.refunds.dropFirst(start).prefix(20).map { row in
+            "\(row.date) · \(row.category) · 退款 \(row.amount)\n流水 \(row.id) · 版本 \(row.operation)\n原单 \(row.original) · 版本 \(row.originalOperation)"
+        }
+        guard !rows.isEmpty || page==1 else { throw FinanceError.invalid }
+        return " · 第 \(page) 页\n"+(rows.isEmpty ? "当月无退款" : rows.joined(separator:"\n"))
+    }
+
     static func unpaidAmount(_ report:EntityStream.Month,page:Int) throws -> String {
         guard (0...100000).contains(page) else { throw FinanceError.invalid }
         let plans=report.dues.values.filter { $0.fields[1]==report.period }.sorted { $0.fields[0]<$1.fields[0] }
@@ -112,7 +126,9 @@ actor ProtectedMonthQuestion {
         let report=request.report, metric=request.metric
         let prefix="\(report.period) · 第 \(request.version) 版 · \(metric.rawValue) · \(report.currency.rawValue) 最小单位"
         let result:String
-        if metric == .unpaid {
+        if metric == .refunds {
+            result=prefix+(try Self.refundAmount(report,page:request.page))
+        } else if metric == .unpaid {
             result=prefix+(try Self.unpaidAmount(report,page:request.page))
         } else if metric == .receivable {
             guard let total=report.receivable else { throw FinanceError.stale }

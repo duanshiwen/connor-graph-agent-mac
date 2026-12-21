@@ -194,6 +194,11 @@ struct EntityStream: Equatable, Sendable {
         let operations: [String]
         let totals: Statement
         let rows: [String:Cell]
+        struct RefundEvidence:Equatable,Sendable {
+            let date, id, operation, original, originalOperation, category:String
+            let amount:Int64
+        }
+        let refunds:[RefundEvidence]
         enum Metric: String, CaseIterable, Sendable {
             case income = "当月收入", expense = "当月费用", surplus = "当月结余", net = "期末净资产", debt = "期末欠款"
         }
@@ -280,6 +285,7 @@ struct EntityStream: Equatable, Sendable {
         let projection = try EntityLedger(self,claimUntil:end)
         let ledger = projection.ledger
         let keys = Set(ledger.transactions.filter { $0.business_date >= period+"-01" && $0.business_date < end }.map(\.id))
+        var refunds=[Month.RefundEvidence]()
         var evidence = [Month.Metric:[Month.Contribution]]()
         for tx in ledger.transactions where tx.business_date < end {
             guard let op = values[tx.id]?.operation else { throw FinanceError.corrupt }
@@ -294,6 +300,12 @@ struct EntityStream: Equatable, Sendable {
                 case .income where keys.contains(tx.id): income -= Decimal(line.amount)
                 default: break
                 }
+            }
+            if keys.contains(tx.id),let original=tx.original_tx_id {
+                guard let basis=values[original],let line=tx.entries.first(where:{ ledger.accounts[$0.account] == .expense }),
+                      expense<0 else { throw FinanceError.corrupt }
+                refunds.append(.init(date:tx.business_date,id:tx.id,operation:op,original:original,
+                    originalOperation:basis.operation,category:line.account,amount:try checked(-expense)))
             }
             let parts: [Month.Metric:Decimal] = [.income: income, .expense: expense, .surplus: income-expense, .net: net, .debt: debt]
             for (metric, value) in parts where value != 0 {
@@ -337,7 +349,8 @@ struct EntityStream: Equatable, Sendable {
         let totals=try ledger.statement(from:period+"-01",until:end,liquid:[])
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: totals,
-            rows: values.filter { keys.contains($0.key) }, contributions: evidence,
+            rows: values.filter { keys.contains($0.key) },
+            refunds:refunds.sorted { ($0.date,$0.id)<($1.date,$1.id) }, contributions: evidence,
             unknownDebt: totals.missingOpenings.contains(where:{ledger.accounts[$0] == .liability}),
             receivable:projection.suspended.isEmpty ? projection.claims.values.reduce(Decimal.zero) { $0+Decimal($1.outstanding) } : nil,
             claimRows:Array(details.dropFirst(firstClaim)),

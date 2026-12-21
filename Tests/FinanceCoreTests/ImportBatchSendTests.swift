@@ -1712,6 +1712,14 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await local.confirmMonth(next.ticket, access: access)
         let history = try await local.monthHistory(period, access: access)
         XCTAssertEqual(history.map { $0.totals.expense }, [60,120])
+        let ask=ProtectedMonthQuestion()
+        let ticket=try await ask.prepare(.live(local,access),report:history[0],version:1,metric:.refunds,page:1)
+        let answer=try await ask.answer(ticket)
+        XCTAssertTrue(answer.contains("food · 退款 40"))
+        XCTAssertTrue(try answer.contains("原单 "+id+" · 版本 "+(try XCTUnwrap(view.values[id]?.operation))))
+        do { _=try await ask.answer(ticket); XCTFail() } catch {}
+        XCTAssertTrue(try ProtectedMonthQuestion.refundAmount(history[1],page:0).contains("\n0（"))
+        XCTAssertThrowsError(try ProtectedMonthQuestion.refundAmount(history[0],page:2))
         XCTAssertEqual(history.map { $0.totals.netAssets }, [440,380])
         XCTAssertEqual(history[1].changes(from: history[0]), [id,refundID].sorted())
         let untouched = try await local.snapshot()
@@ -1745,6 +1753,18 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try EntityDue.revise(view(),fields+["paid",id]))
         try append(EntityDue.revise(view(),fields+["open"]))
         XCTAssertEqual(try due().fields.last,"open")
+        func refund(_ code:String,_ amount:String) throws {
+            try append(EntityEntry(kind:.refund,date:"2024-04-01",funding:"bank",other:code,minor:amount,original:id).edit(view(),journal:seed))
+        }
+        try refund("food","12")
+        try refund("fees","9")
+        let old=try view().month("2024-04")
+        try refund("food","19")
+        let latest=try view().month("2024-04")
+        XCTAssertTrue(try ProtectedMonthQuestion.refundAmount(latest,page:0).contains("\n40（"))
+        XCTAssertTrue(try ProtectedMonthQuestion.refundAmount(old,page:0).contains("\n21（"))
+        XCTAssertTrue(try ProtectedMonthQuestion.refundAmount(old,page:1).contains("fees · 退款 9"))
+        XCTAssertTrue(try view().month("2024-03").refunds.isEmpty)
     }
 
     private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ selected:String) async throws {
