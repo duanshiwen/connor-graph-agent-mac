@@ -1759,6 +1759,10 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let stage=try await lab.prepareGraphs([graph],material:key,template:seed)
             try await lab.confirm(stage.token)
         }
+        do {
+            _=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2"))
+            XCTFail("Pending local conflict accepted a new expense")
+        } catch {}
         let decision=try await lab.prepareLocalDecision([id:selected])
         try await lab.confirmLocal(decision.token)
         let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2"))
@@ -1927,14 +1931,20 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     try await receive(host,100,156,156)
                     let old=try await host.prepareMonth("2024-03",access:auth)
                     try await host.confirmMonth(old.ticket,access:auth)
+                    let clean=try await host.inspectEntities(auth)
+                    let ordinary=try EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2").edit(clean,journal:seed)
                     try await receive(host,156,162,162)
+                    do { _=try await host.prepareEntity(JSONEncoder().encode(ordinary),access:auth); XCTFail() } catch FinanceError.stale {}
                     let stale=try await host.prepareEntityChoice(selected,access:auth)
                     try await receive(host,162,168,168)
                     let partial=try await host.inspectEntities(auth)
                     XCTAssertEqual(partial.waiting.count,6)
                     if !missing { try await receive(host,168,174,174) }
                     do { _=try await host.confirmEntity(stale.ticket,access:auth); XCTFail() } catch FinanceError.stale {}
-                    if missing { try await receive(host,168,174,174) }
+                    if missing {
+                        do { _=try await host.prepareEntityChoice(selected,access:auth); XCTFail() } catch {}
+                        try await receive(host,168,174,174)
+                    }
                     if !missing {
                         try await verifyMixedRollback(host,auth,selected)
                     }

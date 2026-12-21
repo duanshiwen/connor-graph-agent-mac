@@ -709,6 +709,7 @@ actor FinanceService {
         guard let candidate else { return before }
         let body = try open(candidate)
         let edit = try EntityStream.parse(body, book: book)
+        guard before.waiting.isEmpty, before.conflicts.isEmpty || edit.kind=="entity.resolve" else { throw FinanceError.stale }
         try reserve(edit.op_id,edit.command_id,"entity")
         for row in edit.body.changes {
             guard EntityStream.parents(row) == before.heads[row[0], default: []] else { throw FinanceError.stale }
