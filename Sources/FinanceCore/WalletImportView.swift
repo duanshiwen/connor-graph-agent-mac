@@ -365,6 +365,18 @@ struct OriginalLibrary: View {
                                     recognized = value
                                 }
                             }.frame(minHeight: 48)
+                            if !recognized.isEmpty && id != recognizedDocument {
+                                Button("与预览原件核对 · " + String(id.prefix(12))) {
+                                    let first = recognizedDocument
+                                    let generation = token
+                                    run {
+                                        let value = try await service.compareOriginals(first, id)
+                                        guard generation == token, !model.locked, !model.hidden else { return }
+                                        status = String(first.prefix(12)) + " 与 " + String(id.prefix(12))
+                                            + " · " + value + " 两件原件均保留，关联流水需另行确认。"
+                                    }
+                                }.frame(minHeight: 48)
+                            }
                             Button("备份 " + String(id.prefix(12))) {
                                 run {
                                     material = ""
