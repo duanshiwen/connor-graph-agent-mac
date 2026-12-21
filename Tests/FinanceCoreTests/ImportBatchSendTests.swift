@@ -1905,6 +1905,61 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             try await verifyPrior(URL(fileURLWithPath:dir).appendingPathComponent(name+".bin"))
         }
     }
+    func testOrdinaryAndSixFrozenHistories() async throws {
+        guard let dir=ProcessInfo.processInfo.environment["CONNOR_DELIVERY_READ"] else { throw XCTSkip() }
+        let host=try service()
+        let row=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",3800),Entry("bank",-3800)])
+        let command=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+        let pending=try await host.preparePostingForSending(command,access:grant(host))
+        let op=try await host.confirmFromNativeView(pending)
+        let proof=Data("synthetic ordinary file".utf8)
+        let doc=try await host.prepareOriginal(proof)
+        try await host.confirmOriginal(doc.id)
+        let draft=try await host.beginLocalBackup(includingOriginals:true)
+        let ordinary=try await host.confirmLocalBackup(id:draft.id,reentered:draft.material)
+        let material=Data(repeating:33,count:32).base64EncodedString()
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        for name in ["mac","ios","android","harmony","windows","linux"] {
+            let bytes=try Data(contentsOf:URL(fileURLWithPath:dir).appendingPathComponent(name+".bin"))
+            let expected=try codec.readFrozen(bytes,material:material)
+            let path=root.appendingPathComponent(financeID())
+            let lab=try WritableBranches(session:host.session,root:path,master:master,book:seed.bookID)
+            do { _=try await lab.prepareJoint(ordinary,material:draft.material,history:bytes,historyMaterial:draft.material);XCTFail() } catch {}
+            let preview=try await lab.prepareJoint(ordinary,material:draft.material,history:bytes,historyMaterial:material)
+            XCTAssertEqual(preview.summary.pendingOperations,[op])
+            XCTAssertEqual(preview.summary.frozenCount,3)
+            XCTAssertEqual(preview.summary.frozenVerified,1)
+            XCTAssertEqual(preview.summary.frozenAwaiting,1)
+            try await lab.confirm(preview.token)
+            let edit=try await lab.prepareLocal(.init(kind:.expense,date:"2024-04-08",funding:"bank",other:"food",minor:"2"))
+            try await lab.confirmLocal(edit.token)
+            let copy=try await lab.current()
+            let export=try await copy.beginLocalBackup(includingOriginals:true)
+            let full=try await copy.confirmLocalBackup(id:export.id,reentered:export.material)
+            do { _=try await lab.prepareJoint(full,material:export.material,history:bytes,historyMaterial:material);XCTFail() } catch {}
+            let other=try await lab.prepare(ordinary,material:draft.material)
+            try await lab.confirm(other.token)
+            let back=try await lab.prepareRollback(material:draft.material)
+            try await lab.confirm(back.token)
+            try await lab.close()
+            let reopened=try WritableBranches(session:host.session,root:path,master:master,book:seed.bookID)
+            let child=try await reopened.current()
+            let state=try await child.snapshot()
+            let original=try await child.readOriginal(doc.id)
+            XCTAssertEqual(try state.summary().expense,3800)
+            XCTAssertEqual(state.pendingSeal,[op])
+            XCTAssertEqual(original,proof)
+            let again=try await reopened.exportGraphs(material:export.material,includeFrozen:true)
+            let frozen=try codec.readFrozen(again,material:export.material)
+            XCTAssertEqual(frozen.history.rows.count,204)
+            XCTAssertEqual(frozen.history.cuts,expected.history.cuts)
+            XCTAssertEqual(frozen.packets,expected.packets)
+            XCTAssertEqual(frozen.receipts,expected.receipts)
+            try await reopened.close()
+        }
+        print("Joint six-way writable restore passed")
+    }
+
     private func verifyPrior(_ url:URL) async throws {
         let file=try Data(contentsOf:url)
         let material=Data(repeating:33,count:32).base64EncodedString()

@@ -11,6 +11,10 @@ struct WritableBranchPage: View {
     @State private var message = ""
     @State private var picking = false
     @State private var pickingGraphs = false
+    @State private var jointHistory:Data?
+    @State private var historyMaterial=""
+    @State private var pickingHistory=false
+    @State private var jointMode=false
     @State private var frozenMode = false
     @State private var generated = ""
     @State private var expires = ContinuousClock.now
@@ -25,6 +29,31 @@ struct WritableBranchPage: View {
     @State private var busy = false
     @State private var child: FinanceViewModel?
     @State private var generation = 0
+
+    private var jointControls:some View {
+        Group {
+            Button("第一步，选择冻结发送历史") {
+                jointHistory=nil
+                historyMaterial=""
+                pickingHistory=true
+            }.frame(minHeight:48)
+            .fileImporter(isPresented:$pickingHistory,allowedContentTypes:[.data]) { result in
+                guard let url=try? result.get() else { clear();return }
+                perform {
+                    let data=try await service.pickedBackupData(url)
+                    guard data.count<=64<<20 else { throw FinanceError.invalid }
+                    jointHistory=data
+                }
+            }
+            if jointHistory != nil {
+                Text("上方输入普通账恢复码，下方输入冻结历史恢复码。两账分别核算，原件只从普通备份恢复。")
+                SecureField("冻结历史恢复码",text:$historyMaterial).frame(minHeight:48)
+                Button("第二步，选择普通备份并联合核验") { jointMode=true; picking=true }
+                    .disabled(key.isEmpty || historyMaterial.isEmpty).frame(minHeight:48)
+                Button("取消联合核验") { clear() }.frame(minHeight:48)
+            }
+        }
+    }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
@@ -44,6 +73,9 @@ struct WritableBranchPage: View {
 
     private func clear() {
         generation += 1
+        jointHistory=nil
+        historyMaterial=""
+        jointMode=false
         generated = ""
         frozenMode = false
         saving = false
@@ -121,6 +153,7 @@ struct WritableBranchPage: View {
                 if !selectedCopy.isEmpty { Text("请选择恢复目标最初使用的备份，不要选择供件方文件。只读副本不保存来源密钥。") }
                 Button(selectedCopy.isEmpty ? "选择联合备份并预览" : "选择原目标备份并核验补件") { picking = true }.disabled(key.isEmpty).frame(minHeight: 48)
                 if selectedCopy.isEmpty {
+                    jointControls
                     Text("单独接手共享历史时，普通账为空并生成新的本机去重密钥，仅保留包内核验通过的月报和导入复核证据，无原件和来源密钥。")
                     Button("另行载入一份含冻结发送记录的共享历史") { frozenMode=true; pickingGraphs=true }
                         .disabled(key.isEmpty).frame(minHeight:48)
@@ -185,9 +218,17 @@ struct WritableBranchPage: View {
             message = (try? result.get()) == nil ? "未保存共享历史。" : "共享历史已保存，请分开保管恢复码。"
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
-            guard let url = try? result.get() else { key = ""; return }
+            let joint=jointMode
+            jointMode=false
+            guard let url = try? result.get() else { clear(); return }
             perform {
                 let data = try await service.pickedBackupData(url)
+                if joint {
+                    guard let frozen=jointHistory,selectedCopy.isEmpty else { throw FinanceError.denied }
+                    defer { jointHistory=nil;historyMaterial="" }
+                    preview=try await branches.prepareJoint(data,material:key,history:frozen,historyMaterial:historyMaterial)
+                    return
+                }
                 let bundle = selectedCopy.isEmpty ? data : try await service.assembleStored(selectedCopy,original:data,material:key)
                 preview = try await branches.prepare(bundle, material: key)
             }

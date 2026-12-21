@@ -574,7 +574,15 @@ actor WritableBranches {
         return try await prepareBundle(archive,material:material)
     }
 
-    private func prepareBundle(_ archive:Data,material:String) async throws -> Preview {
+    func prepareJoint(_ ordinary:Data,material:String,history:Data,historyMaterial:String) async throws -> Preview {
+        try check()
+        draft=nil
+        localDraft=nil
+        guard !offlineHistory,history.count<=64<<20 else { throw FinanceError.denied }
+        return try await prepareBundle(ordinary,material:material,joining:(history,historyMaterial))
+    }
+
+    private func prepareBundle(_ archive:Data,material:String,joining:(Data,String)?=nil) async throws -> Preview {
         try check()
         localDraft = nil
         busy = true
@@ -596,8 +604,18 @@ actor WritableBranches {
         let summary = try backup.inspect(scope: session.scope)
         guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
               backup.journal.bookID == book else { throw FinanceError.denied }
+        var evidence=backup.frozen
+        if let (bytes,secret)=joining {
+            guard evidence==nil,outer.starts(with:OriginalBundle.magic) else { throw FinanceError.denied }
+            let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
+            let input=try codec.readFrozen(bytes,material:secret)
+            let audit=try input.history.audit(backup.journal)
+            _=try audit.projection(backup.journal)
+            evidence=try FrozenEntityEvidence(book:book,packets:input.packets,receipts:input.receipts,audit:audit)
+            try evidence?.verify(book,owner:session.scope.owner,epoch:session.scope.epoch)
+        }
         let id = financeID()
-        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: documents.keys.sorted(), frozen: backup.frozen)
+        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: documents.keys.sorted(), frozen: evidence)
         let dir = try folder(entry)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let box = try AES.GCM.seal(JSONEncoder().encode(backup.journal), using: localKey(entry), authenticating: session.storageBinding)
