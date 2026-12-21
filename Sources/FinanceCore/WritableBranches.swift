@@ -377,16 +377,22 @@ actor WritableBranches {
     func exportGraphs(material:String) async throws -> Data {
         try check()
         guard let entry=head?.current,let evidence=entry.frozen,let audit=evidence.audit,
-              evidence.packets.isEmpty,evidence.receipts==nil,audit.reviewed==nil else { throw FinanceError.denied }
+              evidence.packets.isEmpty,evidence.receipts==nil else { throw FinanceError.denied }
         busy=true
         defer { busy=false }
         let copy=try service(entry)
         defer { copy.session.revoke() }
         _=try await copy.verifyBranch(entry.documents)
         _=try audit.projection(await copy.snapshot())
-        let rows=audit.inputs.map { $0.body }+(audit.localChanges ?? [])
+        var rows=[Data](),imports=[String:Data]()
+        for input in audit.inputs {
+            let json=try JSONSerialization.jsonObject(with:input.body) as? [String:Any]
+            if (json?["kind"] as? String)?.hasPrefix("entity.")==true { rows.append(input.body) }
+            else { imports[input.record]=input.body }
+        }
+        rows += audit.localChanges ?? []
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
-        let data=try codec.seal(.init(rows:rows,cuts:audit.monthCuts ?? [:]),material:material)
+        let data=try codec.seal(.init(rows:rows,imports:imports,cuts:audit.monthCuts ?? [:]),material:material)
         try session.authorized(writing:true) {}
         return data
     }
@@ -399,11 +405,9 @@ actor WritableBranches {
               archives.reduce(0,{ $0+$1.count })<=64<<20 else { throw FinanceError.invalid }
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
         let history=try codec.reconcileHistory(archives,material:material)
-        let rows=history.rows
-        let inputs=rows.map { FrozenEntityEvidence.Audit.Input(record:financeID(),body:$0) }
-        let graph=FrozenEntityEvidence.Audit(inputs:inputs,reviewed:nil,monthCuts:history.cuts.isEmpty ? nil : history.cuts)
         let empty=Journal(currency:template.ledger.currency,timezone:template.ledger.timezone,
                           accounts:["bank":.asset,"food":.expense,"salary":.income],liquid:["bank"],bookID:book)
+        let graph=try history.audit(empty)
         _ = try graph.projection(empty)
         let frozen=try FrozenEntityEvidence(book:book,packets:[],audit:graph)
         // New deduplication key for the empty local journal only. Never import a source grant.

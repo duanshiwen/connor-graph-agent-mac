@@ -74,7 +74,7 @@ struct WritableBranchPage: View {
                 if !selectedCopy.isEmpty { Text("请选择恢复目标最初使用的备份，不要选择供件方文件。只读副本不保存来源密钥。") }
                 Button(selectedCopy.isEmpty ? "选择联合备份并预览" : "选择原目标备份并核验补件") { picking = true }.disabled(key.isEmpty).frame(minHeight: 48)
                 if selectedCopy.isEmpty {
-                    Text("单独接手共享历史时，普通账为空并生成新的本机去重密钥，仅保留包内核验通过的月报，无原件和来源。")
+                    Text("单独接手共享历史时，普通账为空并生成新的本机去重密钥，仅保留包内核验通过的月报和导入复核证据，无原件和来源密钥。")
                     Button("选择同一恢复码的共享历史并预览合并") { pickingGraphs=true }
                         .disabled(key.isEmpty).frame(minHeight:48)
                         .fileImporter(isPresented:$pickingGraphs,allowedContentTypes:[.data],allowsMultipleSelection:true) { result in

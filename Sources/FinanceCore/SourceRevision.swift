@@ -63,6 +63,29 @@ extension FrozenEntityEvidence.Audit {
     func verify(_ journal: Journal) throws { _ = try projection(journal) }
 
     func projection(_ journal: Journal) throws -> EntityStream {
+        let view=try recomputed(journal)
+        guard try view.verifiedImports?.reviewedTotal(view)==reviewed else { throw FinanceError.corrupt }
+        return view
+    }
+
+    // Only newly authenticated portable inputs lack a platform-specific summary.
+    func authenticatedSummary(_ journal:Journal) throws -> Int64 {
+        let view=try recomputed(journal)
+        guard let groups=view.verifiedImports,view.waiting.isEmpty else { throw FinanceError.corrupt }
+        for cell in inputs {
+            let object=try JSONSerialization.jsonObject(with:cell.body) as? [String:Any]
+            if let kind=object?["kind"] as? String,kind.hasPrefix("entity.") {
+                for row in try EntityStream.parse(cell.body,book:journal.bookID).body.changes where row[1]=="source" {
+                    let choice=try SourceRevision(row[3],id:row[0])
+                    guard let group=groups.groups.first(where: { $0.source==choice.source }),
+                          choice.members.allSatisfy({ group.disputed.contains($0) }) else { throw FinanceError.corrupt }
+                }
+            }
+        }
+        return try groups.reviewedTotal(view)
+    }
+
+    private func recomputed(_ journal: Journal) throws -> EntityStream {
         let seed = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
                            accounts: journal.ledger.accounts, liquid: journal.liquid, bookID: journal.bookID)
         var edits = [Data](), batches = [String:[(ImportBatchEvent,String)]]()
@@ -206,8 +229,6 @@ extension FrozenEntityEvidence.Audit {
                 $0.source == decision.source && $0.disputed == decision.members
             }) == true else { throw FinanceError.corrupt }
         }
-        let result = try view.verifiedImports?.reviewedTotal(view)
-        guard result == reviewed else { throw FinanceError.corrupt }
         return view
     }
 }

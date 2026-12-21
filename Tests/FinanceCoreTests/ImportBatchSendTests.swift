@@ -480,6 +480,51 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testPortableImportCandidates() async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_EVIDENCE_PATH"] else { return }
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let material=Data(repeating:25,count:32).base64EncodedString()
+        func load(_ name:String) throws -> Data {
+            try Data(contentsOf:URL(fileURLWithPath:path).appendingPathComponent(name+".bin"))
+        }
+        let base=try load("base")
+        let original=try codec.read(base,material:material)
+        let review=try original.audit(seed)
+        XCTAssertEqual(review.reviewed,101)
+        let first=try XCTUnwrap(review.projection(seed).verifiedImports?.groups.first)
+        let id=try SourceRevision.entity(first.source)
+        let choice=try XCTUnwrap(first.disputed.first(where:{ $0.amount==100 }))
+        let host=try service()
+        let lab=try WritableBranches(session:host.session,root:root.appendingPathComponent("source-evidence"),master:master,book:seed.bookID)
+        let preview=try await lab.prepareGraphs([base],material:material,template:seed)
+        try await lab.confirm(preview.token)
+        let undo=try await lab.prepareLocalSource(id,selected:"")
+        XCTAssertTrue(undo.detail.contains("101 → 0"))
+        try await lab.confirmLocal(undo.token)
+        let change=try await lab.prepareLocalSource(id,selected:choice.operation)
+        XCTAssertTrue(change.detail.contains("0 → 100"))
+        try await lab.confirmLocal(change.token)
+        let revised=try await lab.exportGraphs(material:material)
+        try await lab.close()
+        func verify(_ bytes:Data) throws {
+            let history=try codec.reconcileHistory([base,bytes,base],material:material)
+            XCTAssertEqual(history.imports,original.imports)
+            XCTAssertEqual(history.rows.count,3)
+            XCTAssertEqual(try history.audit(seed).reviewed,100)
+        }
+        try verify(revised)
+        var missing=original
+        missing.imports.removeValue(forKey:try XCTUnwrap(missing.imports.keys.first))
+        XCTAssertThrowsError(try codec.seal(missing,material:material))
+        if let output=env["CONNOR_EVIDENCE_EXPORT"] {
+            try revised.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        } else {
+            for name in ["windows","mac","ios","linux","android","harmony"] { try verify(load(name)) }
+        }
+        print("Accepted source evidence")
+    }
+
     func testCrossDeviceFrozenMonths() async throws {
         let env=ProcessInfo.processInfo.environment
         guard let path=env["CONNOR_CUTS_PATH"],let writer=env["CONNOR_CUTS_WRITER"] else { return }
