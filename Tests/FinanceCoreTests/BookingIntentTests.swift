@@ -297,6 +297,82 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(checks.filter { $0.matches(revised) }.map { $0.through },["2026-12-12"])
     }
 
+    func testWatchPermissionPreservesHistoricalQuote() throws {
+        var state=journal
+        let id=financeID()
+        let item=WatchSnapshot(id:id,instrument:"TEST",market:"SYN",currency:.CNY,watch:false,note:"旧笔记",
+                               quotes:[.init(date:"2026-12-01",price_minor:"1100",source:"手工")])
+        let initial=try Mutation(requestID:financeID(),bookID:state.bookID,currency:.CNY,changes:[],
+                                 observation:WatchRevision(snapshot:item,parent:nil))
+        _=try state.apply(initial,sync:false)
+        let first=try XCTUnwrap(state.currentWatch(id)?.id)
+        let raw=#"{"tool":"finance.portfolio.prepare","arguments":{"account_id":"p1","instrument_id":"i1","action":"watch","fields":{}}}"#
+        func draft(_ action:String,_ parent:String,_ fields:String="{}") throws -> PortfolioIntent {
+            let text=raw.replacingOccurrences(of:"watch",with:action).replacingOccurrences(of:"{}",with:fields)
+            let permission=PortfolioPermission(accountAlias:"p1",instrumentAlias:"i1",action:action,account:"cash",
+                instrument:"TEST",cash:"bank",income:"salary",scale:2,watch:.init(id:id,market:"SYN",parent:parent))
+            return try PortfolioIntent(Data(text.utf8),permission:permission,journal:state)
+        }
+        let one=try draft("watch",first)
+        _=try state.apply(one.mutation,sync:false)
+        let next=try XCTUnwrap(state.currentWatch(id)?.id)
+        let note=#"{"note":"仅供复核"}"#
+        XCTAssertThrowsError(try draft("note",first,note))
+        XCTAssertThrowsError(try draft("note",next,note.replacingOccurrences(of:"仅供复核",with:String(repeating:"测",count:513))))
+        let two=try draft("note",next,note)
+        _=try state.apply(two.mutation,sync:false)
+        let three=try draft("unwatch",XCTUnwrap(state.currentWatch(id)?.id))
+        _=try state.apply(three.mutation,sync:false)
+        let end=try XCTUnwrap(state.currentWatch(id)?.command.observation?.snapshot)
+        XCTAssertFalse(end.watch)
+        XCTAssertEqual(end.note,"仅供复核")
+        XCTAssertEqual(end.quotes,item.quotes)
+        XCTAssertTrue(state.ledger.transactions.isEmpty)
+    }
+
+    func testPortfolioGrantChecksAmountsAndPrivateReview() async throws {
+        defer { try? FileManager.default.removeItem(at:file) }
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true,investmentDraftEnabled:true)
+        let service=FinanceService(isolated:journal,file:file,session:session,now:{self.clock.now()})
+        func authorize(_ action:String,_ count:Int) async throws -> FinanceService.BookingGrant {
+            let permission=PortfolioPermission(accountAlias:"p1",instrumentAlias:"i1",action:action,account:"cash",
+                instrument:"synthetic",cash:"bank",income:"salary",scale:2)
+            return try await service.authorizeInvestmentFromNativeView(scope:scope,book:journal.bookID,revision:count,permission:permission)
+        }
+        let raw=#"{"tool":"finance.portfolio.prepare","arguments":{"account_id":"p1","instrument_id":"i1","action":"buy","fields":{"business_date":"2026-12-01","currency":"CNY","units_decimal":"2.5","price":"10","fee_minor":"10"}}}"#
+        let first=try await authorize("buy",0)
+        for invalid in ["0","-1","01","2.501","2e1","9999999999999999999","1\",\"price\":\"2"] {
+            let data=Data(raw.replacingOccurrences(of:"2.5",with:invalid).utf8)
+            let status=await service.requestBooking(data,scope:scope,grant:first)
+            XCTAssertNil(status.card_ref)
+        }
+        func accept(_ text:String,_ access:FinanceService.BookingGrant) async throws {
+            let status=await service.requestBooking(Data(text.utf8),scope:scope,grant:access)
+            XCTAssertEqual(status.action,"finance.portfolio.prepare")
+            let ref=try XCTUnwrap(status.card_ref)
+            do { try await service.confirmBookingFromNativeView(ref,scope:scope,grant:access);XCTFail() } catch FinanceError.denied {}
+            let detail=try await service.planForNativeView(ref,scope:scope,grant:access)
+            XCTAssertTrue(detail?.contains("不下单")==true)
+            try await service.confirmBookingFromNativeView(ref,scope:scope,grant:access)
+        }
+        try await accept(raw,first)
+        let sell=raw.replacingOccurrences(of:"buy",with:"sell").replacingOccurrences(of:"12-01",with:"12-02")
+            .replacingOccurrences(of:"2.5",with:"1").replacingOccurrences(of:"\"price\":\"10\"",with:"\"price\":\"12\"")
+            .replacingOccurrences(of:"fee_minor\":\"10",with:"fee_minor\":\"5")
+        try await accept(sell,authorize("sell",1))
+        let dividend=#"{"tool":"finance.portfolio.prepare","arguments":{"account_id":"p1","instrument_id":"i1","action":"dividend","fields":{"business_date":"2026-12-03","currency":"CNY","amount_minor":"100"}}}"#
+        try await accept(dividend,authorize("dividend",2))
+        let quote=#"{"tool":"finance.portfolio.prepare","arguments":{"account_id":"p1","instrument_id":"i1","action":"quote","fields":{"business_date":"2026-12-04","currency":"CNY","price":"11.00"}}}"#
+        try await accept(quote,authorize("quote",3))
+        let saved=try await service.snapshot()
+        let value=try XCTUnwrap(saved.investedHoldings(through:"2026-12-04").first).project(through:"2026-12-04")
+        XCTAssertEqual(value.units,150)
+        XCTAssertEqual(value.cost,1506)
+        XCTAssertEqual(value.realized,191)
+        XCTAssertEqual(value.dividends,100)
+        XCTAssertEqual(value.market,1650)
+    }
+
     func testPlanScopeDoesNotAuthorizePayments() async throws {
         defer { try? FileManager.default.removeItem(at:file) }
         struct Plans:Decodable { let budget,total,schedule,once:String;let invalid:[String] }
