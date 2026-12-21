@@ -143,12 +143,12 @@ actor WritableBranches {
             let key = try SourceRevision.entity(group.source)
             return group.disputed.map { "\(key)=\($0.operation) · \($0.day) · \($0.amount) 分" }
         }
-        if !sources.isEmpty && !projection.values.values.contains(where: { $0.kind == "preference" }) {
+        if projection.conflicts.isEmpty && !sources.isEmpty && !projection.values.values.contains(where: { $0.kind == "preference" }) {
             try session.authorized {}
             return "仅复核，不入账。当前 \(audit.reviewed ?? 0) 分。\n"+sources.joined(separator:"\n")
         }
         if !projection.conflicts.isEmpty {
-            var lines = ["仅在本机裁决，原始争议记录保留。"]
+            var lines = ["仅在本机裁决，原始争议记录保留。"] + sources
             for id in projection.options.keys.sorted() {
                 for op in projection.options[id]!.keys.sorted() {
                     let cell = projection.options[id]![op]!
@@ -291,7 +291,7 @@ actor WritableBranches {
         var changes = audit.localChanges ?? []
         changes.append(try JSONEncoder().encode(edit))
         audit.localChanges = changes
-        if source != nil {
+        if edit.body.changes.contains(where: { $0[1] == "source" }) {
             let inputs = try audit.inputs.filter { item in
                 let json = try JSONSerialization.jsonObject(with:item.body) as? [String:Any]
                 return (json?["kind"] as? String)?.hasPrefix("entity.") == true
@@ -312,6 +312,9 @@ actor WritableBranches {
         detail += "\n争议 \(before.conflicts.count) → \(projection.conflicts.count)。仅在独立副本保存，不会发送。"
         if let (id,selected) = source {
             detail = "仅在副本复核 \(id) · \(selected.isEmpty ? "撤回" : selected)，复核额 \(frozen.audit?.reviewed ?? 0) → \(audit.reviewed ?? 0) 分。不入账、不发送。"
+        } else if projection.conflicts.isEmpty && projection.values.values.allSatisfy({ $0.kind == "source" }) {
+            guard let amount = audit.reviewed else { throw FinanceError.invalid }
+            detail += "\n仅来源复核 \(amount) 分，不入账。"
         } else if projection.conflicts.isEmpty {
             let after = try EntityLedger(projection,isolatedSubtotal:repair || selection != nil)
             guard after.ledger.currency == journal.ledger.currency else { throw FinanceError.invalid }

@@ -520,7 +520,39 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         if let output=env["CONNOR_EVIDENCE_EXPORT"] {
             try revised.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
         } else {
-            for name in ["windows","mac","ios","linux","android","harmony"] { try verify(load(name)) }
+            let files = try ["windows","mac","ios","linux","android","harmony"].map(load)
+            for bytes in files { try verify(bytes) }
+            let union = try codec.reconcileHistory(files,material:material)
+            XCTAssertEqual(union.rows.count,13)
+            let pending = try union.audit(seed)
+            XCTAssertEqual(pending.reviewed,0)
+            let heads = try XCTUnwrap(pending.projection(seed).heads[id])
+            XCTAssertEqual(heads.count,6)
+            let copy = try WritableBranches(session:host.session,root:root.appendingPathComponent("six-evidence"),master:master,book:seed.bookID)
+            let draft = try await copy.prepareGraphs(files + Array(files.reversed()),material:material,template:seed)
+            try await copy.confirm(draft.token)
+            let list = try await copy.localSummary()
+            for op in heads { XCTAssertTrue(list.contains(id+"="+op)) }
+            let amount = env["CONNOR_SOURCEVOTE_WRITER"] == "ios" ? 101 : 100
+            let resolve: WritableBranches.LocalPreview
+            if amount == 101 {
+                let selected = try XCTUnwrap(first.disputed.first(where:{ $0.amount==101 }))
+                resolve = try await copy.prepareLocalSource(id,selected:selected.operation)
+            } else {
+                resolve = try await copy.prepareLocalDecision([id:heads[0]])
+            }
+            XCTAssertTrue(resolve.detail.contains("\(amount) 分"))
+            try await copy.confirmLocal(resolve.token)
+            let saved = try await copy.exportGraphs(material:material)
+            let final = try codec.reconcileHistory(files+[saved],material:material)
+            XCTAssertEqual(final.rows.count,14)
+            XCTAssertEqual(try final.audit(seed).reviewed,Int64(amount))
+            let decisions = try final.rows.map { try EntityStream.parse($0,book:seed.bookID) }.filter { $0.kind == "entity.resolve" }
+            XCTAssertEqual(decisions.map(\.parents),[heads])
+            try await copy.close()
+            if let output = env["CONNOR_SOURCEVOTE_EXPORT"] {
+                try saved.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+            }
         }
         print("Accepted source evidence")
     }
