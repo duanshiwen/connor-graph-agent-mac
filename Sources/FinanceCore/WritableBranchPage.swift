@@ -43,6 +43,7 @@ struct WritableBranchPage: View {
             Text("仅恢复同代合成联合备份。写入独立目录，保留当前账本，不继承同步权限。")
             if let preview {
                 let summary = preview.summary
+                Text("待封装 \(summary.pendingCount) 项仅保留历史，不发送。")
                 Text("操作 \(summary.operationCount) 项 · 有效流水 \(summary.postingCount) 笔 · 原件 \(summary.originalIDs?.count ?? 0) 件")
                 Button(preview.rollback ? "确认切回前一分支" : "确认切换到可写副本") {
                     perform {

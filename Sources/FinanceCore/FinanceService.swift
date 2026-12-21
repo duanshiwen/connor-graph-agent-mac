@@ -204,9 +204,11 @@ actor FinanceService {
     private var inferenceGrant: InferenceGrant?
     private var explanationDraft: ExplanationPreview?
     private var explanationFlight: ExplanationPreview?
+    private var recoveredLocalOnly = false
     init(isolated: Journal, file: URL, session: FinanceSession, sourceKey: SymmetricKey? = nil, testKey: SymmetricKey = SymmetricKey(size: .bits256),
-          explanation: ExplanationAdapter? = nil,
+          recoveredLocalOnly: Bool = false, explanation: ExplanationAdapter? = nil,
           now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.recoveredLocalOnly = recoveredLocalOnly
         explanationAdapter = explanation
         self.session = session
         self.sourceKey = sourceKey
@@ -560,6 +562,7 @@ actor FinanceService {
     }
 
     func prepareEntity(_ body: Data, access: ImportSendAccess) throws -> EntityPreview {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         entityDraft = nil
         let book = try snapshot().bookID
         let version = String(access.version)
@@ -597,6 +600,7 @@ actor FinanceService {
     }
 
     func sendEntity(access: ImportSendAccess, transport: SyntheticFinancePull) async throws -> PostingOutbox.Stage? {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         guard lockFD == -1, !sendingImport, !uploading else { throw FinanceError.denied }
         sendingImport = true
         defer { sendingImport = false }
@@ -796,6 +800,7 @@ actor FinanceService {
     private var enablingSend: ImportSendAccess?
 
     func preparePostingForSending(_ command: Mutation, access: ImportSendAccess) throws -> Preview {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         let local = try snapshot()
         guard lockFD == -1, local.history[command.requestID] == nil else { throw FinanceError.denied }
         try access.check(session, book: local.bookID)
@@ -806,6 +811,7 @@ actor FinanceService {
     }
 
     func sendPosting(_ id: String, access: ImportSendAccess, transport: SyntheticFinancePull) async throws -> PostingOutbox.Stage {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         guard lockFD == -1, !sendingImport, !uploading, let key else { throw FinanceError.denied }
         sendingImport = true
         defer { sendingImport = false }
@@ -873,6 +879,7 @@ actor FinanceService {
     private var sendApproval: (preview: String, access: ImportSendAccess)?
 
     func reviewWalletForSending(id: String, mapping: WalletMapping, access: ImportSendAccess) throws -> WalletReview {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         let local = try snapshot()
         guard lockFD == -1, local.pendingSeal.isEmpty else { throw FinanceError.denied }
         try access.check(session, book: local.bookID)
@@ -946,6 +953,7 @@ actor FinanceService {
 
     func sendImport(_ operation: String, access: ImportSendAccess, transport: SyntheticFinancePull,
                     budget: Int = 21) async throws -> ImportBatchOutbox {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         guard !sendingImport, !uploading, (1...21).contains(budget) else { throw FinanceError.denied }
         sendingImport = true
         defer { sendingImport = false }
@@ -1105,6 +1113,7 @@ actor FinanceService {
     func uploadSynthetic(_ record: FinanceRecord, key: SymmetricKey, currentVersion: Int64,
                          scope: FinanceSession.Scope, transport: SyntheticFinancePull,
                          uncertain: Bool = false, validate: @Sendable () throws -> Void = {}) async throws -> SyntheticFinanceUpload.Result {
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
         guard scope == session.scope, scope == transport.scope, !uploading,
               let version = Int64(record.envelope.keyVersion), currentVersion >= version else { throw FinanceError.denied }
         uploading = true
@@ -1522,7 +1531,7 @@ actor FinanceService {
         let summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
                                         epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
         guard summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty, !summary.missingMappings,
-              !summary.missingSourceKey, summary.pendingCount == 0 else { throw FinanceError.denied }
+              !summary.missingSourceKey else { throw FinanceError.denied }
         return summary
     }
     #endif

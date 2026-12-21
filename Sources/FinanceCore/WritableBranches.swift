@@ -90,9 +90,9 @@ actor WritableBranches {
         let raw = try Data(contentsOf: file)
         let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: raw), using: localKey(entry), authenticating: session.storageBinding)
         let journal = try JSONDecoder().decode(Journal.self, from: bytes).verifiedReplay()
-        guard journal.bookID == book, journal.pendingSeal.isEmpty, entry.source.count == 32 else { throw FinanceError.denied }
+        guard journal.bookID == book, entry.source.count == 32 else { throw FinanceError.denied }
         return FinanceService(isolated: journal, file: file, session: try session.bookSession(),
-                              sourceKey: SymmetricKey(data: entry.source), testKey: localKey(entry))
+                              sourceKey: SymmetricKey(data: entry.source), testKey: localKey(entry), recoveredLocalOnly: true)
     }
 
     func current() async throws -> FinanceService {
@@ -126,7 +126,7 @@ actor WritableBranches {
         let backup = try JSONDecoder().decode(AppleBackup.self, from: BackupContainer.open(bundle.archive, material: material))
         let summary = try backup.inspect(scope: session.scope)
         guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
-              summary.pendingCount == 0, backup.journal.bookID == book else { throw FinanceError.denied }
+              backup.journal.bookID == book else { throw FinanceError.denied }
         let id = financeID()
         let entry = Entry(id: id, source: source, proof: proof(id, material), documents: bundle.documents.keys.sorted())
         let dir = try folder(entry)

@@ -53,6 +53,31 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         return try await local.confirmFromNativeView(preview)
     }
 
+    func testPendingHistoryDoesNotAuthorizeDeliveryAfterRecovery() async throws {
+        let host = try service()
+        let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 500), Entry("bank", -500)])
+        let command = Mutation(requestID: financeID(), bookID: seed.bookID, currency: .CNY,
+                               changes: [Revision(txID: row.id, parent: nil, replacement: row)])
+        let preview = try await host.preparePostingForSending(command, access: grant(host))
+        let id = try await host.confirmFromNativeView(preview)
+        let backup = try await host.beginLocalBackup(includingOriginals: true)
+        let raw = try await host.confirmLocalBackup(id: backup.id, reentered: backup.material)
+        let lab = try WritableBranches(session: host.session, root: root.appendingPathComponent("branches"),
+                                       master: master, book: seed.bookID)
+        let review = try await lab.prepare(raw, material: backup.material)
+        XCTAssertEqual(review.summary.pendingOperations, [id])
+        try await lab.confirm(review.token)
+        let active = try await lab.current(), server = Server()
+        let client = SyntheticFinancePull(scope: active.session.scope, signer: signer) { try await server.transport($0) }
+        do { _ = try await active.sendPosting(id, access: grant(active), transport: client); XCTFail() }
+        catch FinanceError.denied {}
+        let offered = await server.offered
+        XCTAssertTrue(offered.isEmpty)
+        let fresh = try await active.beginLocalBackup(includingOriginals: true)
+        XCTAssertEqual(fresh.preview.pendingOperations, [id])
+        try await lab.close()
+    }
+
     func testWritableBranchRecovery() async throws {
         let host = try service()
         let dir = root.appendingPathComponent("isolated")
