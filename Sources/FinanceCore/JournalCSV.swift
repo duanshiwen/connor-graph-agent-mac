@@ -2,11 +2,11 @@ import Foundation
 
 struct JournalCSV: Decodable, Equatable, Sendable {
     enum Column: String, Decodable, CaseIterable, Sendable {
-        case date = "business_date", id = "transaction_id", account, debit = "debit_minor", credit = "credit_minor", currency
+        case date = "business_date", id = "transaction_id", account, debit = "debit_minor", credit = "credit_minor", currency, category, amount = "amount_minor"
     }
     enum Mode: String, Decodable, Sendable { case masked, full }
     var from = "", until = ""
-    var columns = Column.allCases
+    var columns:[Column] = [.date,.id,.account,.debit,.credit,.currency]
     var mode = Mode.masked
 
     final class Ticket: @unchecked Sendable {
@@ -70,6 +70,8 @@ struct JournalCSV: Decodable, Equatable, Sendable {
                     case .date: mode == .masked ? String(tx.business_date.prefix(7)) : tx.business_date
                     case .id: id
                     case .account: account
+                    case .amount: String(entry.amount)
+                    case .category: mode == .masked ? "***" : (ledger.accounts[entry.account] == .expense || ledger.accounts[entry.account] == .income ? account : "")
                     case .debit: entry.amount > 0 ? String(entry.amount) : ""
                     case .credit: entry.amount < 0 ? String(entry.amount.magnitude) : ""
                     case .currency: ledger.currency.rawValue

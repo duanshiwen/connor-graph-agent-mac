@@ -19,6 +19,7 @@ final class FinanceSession: @unchecked Sendable {
     let bookingDraftEnabled: Bool
     let planDraftEnabled: Bool
     let investmentDraftEnabled: Bool
+    let reviewDraftEnabled: Bool
     private let mutex = NSLock()
     private var active = true
     private let host: FinanceSession?
@@ -34,7 +35,7 @@ final class FinanceSession: @unchecked Sendable {
     #endif
 
     init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool, csvExportEnabled: Bool = false,
-         bookingDraftEnabled: Bool = false, planDraftEnabled: Bool = false, investmentDraftEnabled: Bool = false) throws {
+         bookingDraftEnabled: Bool = false, planDraftEnabled: Bool = false, investmentDraftEnabled: Bool = false, reviewDraftEnabled: Bool = false) throws {
         guard foreground, unlocked, let epoch = Int64(scope.epoch), epoch > 0, String(epoch) == scope.epoch,
                [scope.owner, scope.device, scope.session, scope.epoch].allSatisfy({ !$0.isEmpty })
         else { throw FinanceError.denied }
@@ -45,6 +46,7 @@ final class FinanceSession: @unchecked Sendable {
         self.bookingDraftEnabled = bookingDraftEnabled
         self.planDraftEnabled = planDraftEnabled
         self.investmentDraftEnabled = investmentDraftEnabled
+        self.reviewDraftEnabled = reviewDraftEnabled
     }
 
     // One binding selects the file, file lock, Keychain item and AES-GCM AAD.
@@ -69,6 +71,7 @@ final class FinanceSession: @unchecked Sendable {
         bookingDraftEnabled=false
         planDraftEnabled=false
         investmentDraftEnabled=false
+        reviewDraftEnabled=false
     }
     func historySession(epoch:String) throws -> FinanceSession {
         try authorized(writing:true) {
@@ -87,6 +90,7 @@ final class FinanceSession: @unchecked Sendable {
         bookingDraftEnabled = host.bookingDraftEnabled
         planDraftEnabled = host.planDraftEnabled
         investmentDraftEnabled = host.investmentDraftEnabled
+        reviewDraftEnabled = host.reviewDraftEnabled
     }
 
     func bookSession() throws -> FinanceSession {
@@ -2053,6 +2057,81 @@ actor FinanceService {
         }
     }
 
+    final class ExportGrant:@unchecked Sendable {
+        fileprivate let alias:String
+        fileprivate let ticket:JournalCSV.Ticket
+        fileprivate let target:CSVSaveTarget
+        fileprivate var used=false
+        fileprivate var reference:String?
+        fileprivate var reviewed=false
+        fileprivate init(_ alias:String,_ ticket:JournalCSV.Ticket,_ target:CSVSaveTarget) {
+            self.alias=alias
+            self.ticket=ticket
+            self.target=target
+        }
+    }
+
+    struct ExportStatus:Encodable,Sendable {
+        let status:String
+        let card_ref:String?
+        let action:String?
+        fileprivate init(_ ref:String?=nil) {
+            status=ref==nil ? "DENIED":"READY"
+            card_ref=ref
+            action=ref==nil ? nil:"finance.export.prepare"
+        }
+    }
+
+    func authorizeExportFromNativeView(alias:String,options:JournalCSV,book:String,revision:Int,target:CSVSaveTarget) throws -> ExportGrant {
+        let allowed:Set<JournalCSV.Column>=[.date,.category,.account,.amount,.currency]
+        guard session.csvExportEnabled,BookingIntent.validID(alias),Set(options.columns).isSubset(of:allowed)
+        else { throw FinanceError.denied }
+        return try ExportGrant(alias,previewCSV(options,book:book,revision:revision),target)
+    }
+
+    func requestExport(_ data:Data,grant:ExportGrant) -> ExportStatus {
+        guard grant.ticket === pendingCSV,!grant.used else { return ExportStatus() }
+        grant.used=true
+        do {
+            try PostingDigests.checkStringObject(data)
+            let options=grant.ticket.options
+            let current=try snapshot()
+            guard session.csvExportEnabled,grant.ticket.expires>now(),current.bookID==grant.ticket.book,
+                  current.history.count==grant.ticket.revision,!Task.isCancelled,
+                  let root=try JSONSerialization.jsonObject(with:data) as? [String:Any],root.count==2,
+                  root["tool"] as? String=="finance.export.prepare",let args=root["arguments"] as? [String:Any],
+                  args.count==4,args["book_id"] as? String==grant.alias,args["masking"] as? String==options.mode.rawValue,
+                  args["range"] as? [String:String]==["from":options.from,"to_exclusive":options.until],
+                  args["columns"] as? [String]==options.columns.map(\.rawValue)
+            else { throw FinanceError.denied }
+            return try session.authorized {
+                let ref=financeID()
+                grant.reference=ref
+                return ExportStatus(ref)
+            }
+        } catch { cancelCSV(grant.ticket);return ExportStatus() }
+    }
+
+    func reviewExportFromNativeView(_ ref:String,grant:ExportGrant) throws -> String {
+        let current=try snapshot()
+        let ticket=grant.ticket
+        guard ticket === pendingCSV,grant.reference==ref,ticket.expires>now(),current.bookID==ticket.book,
+              current.history.count==ticket.revision,session.csvExportEnabled,!Task.isCancelled else { throw FinanceError.stale }
+        let options=ticket.options
+        let risk=options.mode == .masked ? "部分脱敏，日期仅保留月份，分类和账户替换为 ***。":"完整明文。"
+        let columns=options.columns.map(\.rawValue).joined(separator:"、")
+        return try session.authorized {
+            grant.reviewed=true
+            return "\(options.from)（含）至 \(options.until)（不含） · \(ticket.rows) 行分录 · \(columns)\n"+risk+"所选金额、币种仍是明文。仅保存到已选目标。"
+        }
+    }
+
+    func confirmExportFromNativeView(_ ref:String,grant:ExportGrant) throws {
+        guard grant.ticket === pendingCSV,grant.reference==ref,grant.reviewed else { throw FinanceError.denied }
+        grant.reference=nil
+        try confirmCSVFromNativeView(grant.ticket,target:grant.target)
+    }
+
     func previewCSV(_ options: JournalCSV, book: String, revision: Int) throws -> JournalCSV.Ticket {
         pendingCSV?.invalidate()
         pendingCSV = nil
@@ -3417,7 +3496,9 @@ extension FinanceService {
         fileprivate let revision: Int
         fileprivate let plans: PlanAuthority?
         fileprivate let investment:PortfolioPermission?
-        fileprivate init(_ aliases: BookingIntent.Aliases, book: String, revision: Int, plans: PlanAuthority? = nil,investment:PortfolioPermission? = nil) {
+        fileprivate let review:LocalReviewPermission?
+        fileprivate init(_ aliases: BookingIntent.Aliases, book: String, revision: Int, plans: PlanAuthority? = nil,investment:PortfolioPermission? = nil,review:LocalReviewPermission? = nil) {
+            self.review=review
             self.investment=investment
             self.plans = plans
             self.aliases = aliases
@@ -3429,9 +3510,9 @@ extension FinanceService {
     struct BookingStatus: Encodable, Sendable {
         let status: String
         let action, card_ref: String?
-        fileprivate init(ref: String? = nil, plan:Bool=false,investment:Bool=false) {
+        fileprivate init(ref: String? = nil, plan:Bool=false,investment:Bool=false,review:LocalReviewPermission?=nil) {
             status = ref == nil ? "DENIED" : "READY"
-            action = ref == nil ? nil : (investment ? "finance.portfolio.prepare" : plan ? "finance.plan.prepare" : "finance.prepare")
+            action = ref == nil ? nil : review?.tool ?? (investment ? "finance.portfolio.prepare" : plan ? "finance.plan.prepare" : "finance.prepare")
             card_ref = ref
         }
     }
@@ -3467,6 +3548,19 @@ extension FinanceService {
             let access = BookingGrant(aliases, book: book, revision: revision)
             bookingGrant = access
             return access
+        }
+    }
+
+    func authorizeReviewFromNativeView(scope:FinanceSession.Scope,book:String,revision:Int,
+                                       permission:LocalReviewPermission) throws -> BookingGrant {
+        try session.authorized(writing:true) {
+            guard session.reviewDraftEnabled,session.scope==scope,state?.bookID==book,state?.history.count==revision
+            else { throw FinanceError.denied }
+            revokeBookingDraft()
+            let empty=BookingIntent.Aliases(book:book,revision:String(revision),funding:[:],categories:[:])
+            let grant=BookingGrant(empty,book:book,revision:revision,review:permission)
+            bookingGrant=grant
+            return grant
         }
     }
 
@@ -3513,6 +3607,20 @@ extension FinanceService {
             else { return BookingStatus() }
             let journal = try snapshot()
             guard journal.bookID == grant.book, journal.history.count == grant.revision else { return BookingStatus() }
+            if let permission=grant.review {
+                let draft=try permission.draft(raw,in:journal)
+                let preview=try prepare(draft.command)
+                guard draft.required.isSubset(of:Set(preview.claimDocuments.keys)) else {
+                    pending=nil
+                    return BookingStatus()
+                }
+                let ref=financeID()
+                planCard=(ref,preview,draft.detail,false)
+                return try session.authorized(writing:true) {
+                    guard !Task.isCancelled else { revokeBookingDraft();return BookingStatus() }
+                    return BookingStatus(ref:ref,review:permission)
+                }
+            }
             if let permission=grant.investment {
                 let input=try PortfolioIntent(raw,permission:permission,journal:journal)
                 let preview=try prepare(input.mutation)
@@ -3575,7 +3683,7 @@ extension FinanceService {
     func planForNativeView(_ ref:String,scope:FinanceSession.Scope,grant:BookingGrant) throws -> String? {
         guard let card=planCard else { return nil }
         return try session.authorized(writing:true) {
-            guard grant===bookingGrant,grant.plans != nil || grant.investment != nil,scope==session.scope,state?.bookID==grant.book,
+            guard grant===bookingGrant,grant.plans != nil || grant.investment != nil || grant.review != nil,scope==session.scope,state?.bookID==grant.book,
                   state?.history.count==grant.revision,card.ref==ref,card.preview.id==pending?.preview.id,
                   now()<card.preview.expires else { throw FinanceError.denied }
             planCard?.reviewed=true

@@ -86,6 +86,36 @@ final class JournalCSVTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try csv("a", "x"))
     }
 
+    func testApprovedColumnOrderMaskAndNativeSaveTarget() async throws {
+        defer { try? FileManager.default.removeItem(at:file) }
+        let (book,expected)=try sample()
+        let service=try open(book,enabled:true)
+        let columns:[JournalCSV.Column]=[.date,.category,.account,.amount,.currency]
+        let options=JournalCSV(from:expected.from,until:expected.until,columns:columns,mode:.masked)
+        let target=CSVSaveTarget.memory { self.memory.write($0) }
+        func authorize() async throws -> FinanceService.ExportGrant {
+            try await service.authorizeExportFromNativeView(alias:"b1",options:options,book:book.bookID,revision:1,target:target)
+        }
+        let raw=#"{"tool":"finance.export.prepare","arguments":{"book_id":"b1","range":{"from":"2026-12-01","to_exclusive":"2027-01-01"},"columns":["business_date","category","account","amount_minor","currency"],"masking":"masked"}}"#
+        for invalid in ["full","masked\",\"path\":\"untrusted"] {
+            let response=try await service.requestExport(Data(raw.replacingOccurrences(of:"masked",with:invalid).utf8),grant:authorize())
+            XCTAssertNil(response.card_ref)
+        }
+        let grant=try await authorize()
+        let result=await service.requestExport(Data(raw.utf8),grant:grant)
+        let ref=try XCTUnwrap(result.card_ref)
+        do { try await service.confirmExportFromNativeView(ref,grant:grant);XCTFail() } catch FinanceError.denied {}
+        let detail=try await service.reviewExportFromNativeView(ref,grant:grant)
+        XCTAssertTrue(detail.contains("明文"))
+        XCTAssertTrue(memory.output().isEmpty)
+        try await service.confirmExportFromNativeView(ref,grant:grant)
+        let output=try XCTUnwrap(memory.output().first)
+        let text=String(decoding:output,as:UTF8.self)
+        XCTAssertTrue(text.contains("\"***\",\"***\",\"-"))
+        XCTAssertFalse(text.contains("bank"))
+        XCTAssertEqual(output,try options.generate(in:book).bytes)
+    }
+
     func testCancellationRevocationVersionPermissionAndFailure() async throws {
         defer { try? FileManager.default.removeItem(at: file) }
         let (book, expected) = try sample()

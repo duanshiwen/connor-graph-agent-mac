@@ -4,6 +4,87 @@ import CryptoKit
 @testable import FinanceCore
 
 final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
+    func testReviewedActionsKeepOriginalCashRows() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let scope=FinanceSession.Scope(owner:"42",device:"d",session:"s",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true,reviewDraftEnabled:true)
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",
+            accounts:["due":.asset,"bank":.asset,"food":.expense],liquid:["bank"])
+        for (id,lines) in try [("advance",[Entry("due",1000),Entry("bank",-1000)]),
+                           ("paid",[Entry("bank",600),Entry("due",-600)]),
+                           ("converted",[Entry("food",400),Entry("due",-400)])] {
+            let item=try Posting(id:id,business_date:"2026-12-01",entries:lines)
+            let change=Revision(txID:id,parent:nil,replacement:item)
+            _=try journal.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[change]),sync:false)
+        }
+        let service=FinanceService(isolated:journal,file:root.appendingPathComponent("ledger"),session:session,testKey:SymmetricKey(size:.bits256))
+        let doc=try await service.prepareOriginal(Data("proof".utf8))
+        try await service.confirmOriginal(doc.id)
+        func act(_ action:String,_ payment:String?=nil,allowed:Bool=true) async throws {
+            let before=try await service.snapshot()
+            var rows=[String:ExpenseClaim.Allocation]()
+            var args:[String:Any]=["action":action,"expense_ids":["e1"]]
+            if let payment {
+                rows["s1"] = .init(transaction:payment,minor:payment=="paid" ? "600":"400")
+                args["settlement_ids"]=["s1"]
+            }
+            if action=="create" { args["document_ids"]=["d1"] }
+            let permission=ClaimPermission(action:action,receivable:"due",id:"claim1",parent:before.claimHead,
+                expenses:["e1":.init(transaction:"advance",minor:"1000")],settlements:rows,
+                documents:action=="create" ? ["d1":doc.id]:[:])
+            let grant=try await service.authorizeReviewFromNativeView(scope:scope,book:before.bookID,revision:before.history.count,
+                                                                      permission:.claim(permission))
+            let data=try JSONSerialization.data(withJSONObject:["tool":"finance.claim.prepare","arguments":args])
+            let status=await service.requestBooking(data,scope:scope,grant:grant)
+            if !allowed { XCTAssertNil(status.card_ref);return }
+            XCTAssertEqual(status.action,"finance.claim.prepare")
+            let ref=try XCTUnwrap(status.card_ref)
+            let details=try await service.planForNativeView(ref,scope:scope,grant:grant)
+            XCTAssertTrue(details?.contains("不代为提交")==true)
+            try await service.confirmBookingFromNativeView(ref,scope:scope,grant:grant)
+        }
+        try await act("create")
+        try await act("return",allowed:false)
+        try await act("submit")
+        try await act("return")
+        try await act("settle","paid",allowed:false)
+        try await act("submit")
+        try await act("settle","converted",allowed:false)
+        try await act("self_pay","paid",allowed:false)
+        try await act("settle","paid")
+        try await act("self_pay","converted")
+        let last=try await service.snapshot()
+        let balance=try XCTUnwrap(last.currentClaims(available:[doc.id]).balances["claim1"])
+        XCTAssertEqual(balance.received,600)
+        XCTAssertEqual(balance.personal,400)
+        XCTAssertEqual(balance.outstanding,0)
+        XCTAssertTrue(balance.completeDocuments)
+        XCTAssertEqual(last.ledger.transactions.count,3)
+    }
+
+    func testPreferenceDraftPreservesOtherRules() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let old=BookPreferences.Rule(merchant:"旧商户",funding:"bank",category:"food",priority:1,enabled:false)
+        let active=BookPreferences.Rule(merchant:"合成商户",funding:"bank",category:"food",priority:2)
+        let saved=PreferenceRevision(action:.replace,parent:nil,snapshot:BookPreferences(grain:.day,rules:[old,active]))
+        _=try journal.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[],preferences:saved),sync:false)
+        let first=journal.preferenceHistory.first?.id
+        let display=LocalReviewPermission.display("w",.week,first)
+        let data=Data(#"{"tool":"finance.preference.prepare","arguments":{"change":{"action":"set","scope":"display","value_id":"w"}}}"#.utf8)
+        let next=try display.draft(data,in:journal)
+        _=try journal.apply(next.command,sync:false)
+        let remove=Data(#"{"tool":"finance.preference.prepare","arguments":{"change":{"action":"delete","id":"r1"}}}"#.utf8)
+        XCTAssertThrowsError(try LocalReviewPermission.removeRule("r1",active.id,first).draft(remove,in:journal))
+        let permission=LocalReviewPermission.removeRule("r1",active.id,journal.preferenceHistory.first?.id)
+        let last=try permission.draft(remove,in:journal)
+        _=try journal.apply(last.command,sync:false)
+        XCTAssertEqual(journal.preferences.grain,.week)
+        XCTAssertEqual(journal.preferences.rules,[old])
+        XCTAssertEqual(journal.preferenceHistory.count,3)
+    }
+
     func testMissingOriginalInvalidatesApproval() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(financeID())
