@@ -15,42 +15,51 @@ final class EntityLedgerTests: XCTestCase {
             let group = try ImportSourceReview.resolve(sample.source, members: Array(members.prefix(n)))
             return .init(groups: [group], total: 0)
         }
+        let groups = try exchange(sample.operations, book: sample.book, code: 9, family: "SOURCE")
         for i in packets.indices {
-            let subset = Array(packets.prefix(i+1))
-            let stream = try EntityStream.replay(Array(subset.reversed()) + subset, book: sample.book)
-            XCTAssertEqual(String(try review(i == 4 ? 3 : 2).reviewedTotal(stream)), sample.totals[i])
-            XCTAssertEqual(try review(i == 4 ? 2 : 3).reviewedTotal(stream), 0)
+            let sets = groups.map { Array($0.prefix(i+1)) }
+            for subset in sets + [sets.flatMap { $0 }] {
+                let stream = try EntityStream.replay(Array(subset.reversed()) + subset, book: sample.book)
+                XCTAssertEqual(String(try review(i == 4 ? 3 : 2).reviewedTotal(stream)), sample.totals[i])
+                XCTAssertEqual(try review(i == 4 ? 2 : 3).reviewedTotal(stream), 0)
+            }
         }
+        if groups.count == 6 { print("Accepted six source streams") }
         XCTAssertThrowsError(try SourceRevision(row[3].replacingOccurrences(of: "102", with: "001"), id: row[0]))
+    }
+
+    private func exchange(_ edits: [EntityStream.Edit], book: String, code: UInt8, family: String) throws -> [[Data]] {
+        let key = SymmetricKey(data: Data(repeating: code, count: 32))
+        let local = try edits.map {
+            try FinanceRecord.seal(JSONEncoder().encode($0), owner: "42", epoch: "1", version: "1", key: key)
+        }
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["CONNOR_\(family)_EXPORT"] {
+            try JSONEncoder().encode(local).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        var groups = [[Data]]()
+        for name in ["mac","ios","android","harmony","linux","windows"] {
+            let packets: [FinanceRecord]
+            if let dir = env["CONNOR_\(family)_INTEROP"] {
+                let file = URL(fileURLWithPath: dir).appendingPathComponent(name+".json")
+                packets = try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file))
+            } else { packets = local }
+            let opened = try packets.map { try $0.open(owner: "42", epoch: "1", key: key) }
+            guard opened.count == edits.count else { throw FinanceError.invalid }
+            for i in opened.indices {
+                XCTAssertEqual(try EntityStream.parse(opened[i], book: book), edits[i])
+            }
+            groups.append(opened)
+            if env["CONNOR_\(family)_INTEROP"] == nil { break }
+        }
+        return groups
     }
 
     func testRefundExchange() throws {
         struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit]; let expense: [String?] }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))
         let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
-        let key = SymmetricKey(data: Data(repeating: 8, count: 32))
-        let local = try sample.operations.map {
-            try FinanceRecord.seal(JSONEncoder().encode($0), owner: "42", epoch: "1", version: "1", key: key)
-        }
-        let env = ProcessInfo.processInfo.environment
-        if let path = env["CONNOR_REFUND_EXPORT"] {
-            try JSONEncoder().encode(local).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
-        }
-        var groups = [[Data]]()
-        for name in ["mac","ios","android","harmony","linux","windows"] {
-            let packets: [FinanceRecord]
-            if let dir = env["CONNOR_REFUND_INTEROP"] {
-                let file = URL(fileURLWithPath: dir).appendingPathComponent(name+".json")
-                packets = try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file))
-            } else { packets = local }
-            let opened = try packets.map { try $0.open(owner: "42", epoch: "1", key: key) }
-            guard opened.count == sample.operations.count else { throw FinanceError.invalid }
-            for i in opened.indices {
-                XCTAssertEqual(try EntityStream.parse(opened[i], book: sample.book), sample.operations[i])
-            }
-            groups.append(opened)
-            if env["CONNOR_REFUND_INTEROP"] == nil { break }
-        }
+        let groups = try exchange(sample.operations, book: sample.book, code: 8, family: "REFUND")
         for i in sample.operations.indices {
             let sets = groups.map { Array($0.prefix(i+1)) }
             for set in sets + [sets.flatMap { $0 }] {
