@@ -1830,6 +1830,57 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(totals.debt,490)
             XCTAssertEqual(try ready.verifiedImports?.reviewedTotal(ready),100)
             print("Accepted six native split pairs")
+            if let edits=ProcessInfo.processInfo.environment["CONNOR_BUSINESS_EDITS"] {
+                var selected=""
+                var wave=[FinanceInbox.Delivery]()
+                for (i,name) in names.enumerated() {
+                    let file=URL(fileURLWithPath:edits).appendingPathComponent(name+".json")
+                    let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                    let packet=try XCTUnwrap(batch.first)
+                    if name=="windows" {
+                        selected=try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:key),book:seed.bookID).op_id
+                    }
+                    wave.append(.init(cursor:String(157+i),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                }
+                rows=Array(rows.prefix(156))+wave
+                for index in [1,0] {
+                    for (i,pair) in pairs.enumerated() {
+                        let packet=pair[index]
+                        rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                    }
+                }
+                for missing in [true,false] {
+                    let host=try service(at:root.appendingPathComponent(financeID()))
+                    let auth=access(host)
+                    try await receive(host,0,100,156)
+                    try await receive(host,100,156,156)
+                    let old=try await host.prepareMonth("2024-03",access:auth)
+                    try await host.confirmMonth(old.ticket,access:auth)
+                    try await receive(host,156,162,162)
+                    let stale=try await host.prepareEntityChoice(selected,access:auth)
+                    try await receive(host,162,168,168)
+                    let partial=try await host.inspectEntities(auth)
+                    XCTAssertEqual(partial.waiting.count,6)
+                    if !missing { try await receive(host,168,174,174) }
+                    do { _=try await host.confirmEntity(stale.ticket,access:auth); XCTFail() } catch FinanceError.stale {}
+                    if missing { try await receive(host,168,174,174) }
+                    let choice=try await host.prepareEntityChoice(selected,access:auth)
+                    let vote=try await host.confirmEntity(choice.ticket,access:auth)
+                    let body=try vote.open(owner:"42",epoch:"1",key:key)
+                    XCTAssertEqual(try EntityStream.parse(body,book:seed.bookID).parents.count,6)
+                    let result=try await host.inspectEntities(auth)
+                    XCTAssertEqual(try result.month("2024-03").operations.count,171)
+                    let t=try EntityLedger(result).totals
+                    XCTAssertEqual(t.knownAssets,72)
+                    XCTAssertEqual(t.balances["bank"],502)
+                    XCTAssertEqual(t.debt,480)
+                    XCTAssertEqual(try result.verifiedImports?.reviewedTotal(result),100)
+                    let history=try await host.monthHistory("2024-03",access:auth)
+                    XCTAssertEqual(history.last?.totals.debt,490)
+                    await host.lock()
+                }
+                print("Accepted 174 records with independent changes after six-way review")
+            }
             return
         }
         print("Accepted 156 business records with delayed import parts")
