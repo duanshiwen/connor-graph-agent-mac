@@ -226,8 +226,8 @@ struct Journal: Codable, Sendable {
             return operationID
         }
         if let revision = mutation.claims {
-            guard !sync, mutation.changes.isEmpty, mutation.reconciliation == nil,
-                  mutation.walletImport == nil, mutation.adjustment == nil,
+            guard !sync, mutation == Mutation(requestID: mutation.requestID, bookID: bookID,
+                                              currency: ledger.currency, changes: [], claims: revision),
                   try claimRevision(revision.claims) == revision else { throw FinanceError.stale }
             claimHead = operationID
             claimRevisionID = mutation.requestID

@@ -1628,6 +1628,18 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], budget: journal.budgetRevision(budget)))
     }
 
+    func verifiedClaimDocuments() throws -> Set<String> {
+        var verified = Set<String>()
+        for id in try originalIDs() {
+            try Task.checkCancellation()
+            if var data = try? readOriginal(id) {
+                data.resetBytes(in: data.indices)
+                verified.insert(id)
+            }
+        }
+        return try session.authorized { verified }
+    }
+
     func prepareClaims(_ claims: [ExpenseClaim]) throws -> Preview {
         cancel()
         try session.authorized(writing: true) {}

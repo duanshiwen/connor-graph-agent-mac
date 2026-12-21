@@ -7,12 +7,29 @@ struct ExpenseClaim: Codable, Equatable, Sendable, Identifiable {
     let id, receivable: String
     var lines, settlements: [Allocation]
     var documents: [String]
+    enum Status: String, Codable, Sendable, CaseIterable {
+        case draft, submitted, returned
+        var label: String {
+            switch self {
+            case .draft: "草稿"
+            case .submitted: "已提交"
+            case .returned: "已退回"
+            }
+        }
+    }
+    var status: Status? = nil
+    var due: String? = nil
 }
 
 struct ClaimBalance: Sendable, Equatable {
     let advanced, received, personal, outstanding: Int64
     let missingDocuments: [String]
     let hasDocuments: Bool
+    var progress: String {
+        if outstanding == 0 { return personal == advanced ? "已转自费" : "已结清" }
+        if received > 0 { return "部分到账" }
+        return personal > 0 ? "部分转自费" : "待收款"
+    }
     var completeDocuments: Bool { hasDocuments && missingDocuments.isEmpty }
 }
 
@@ -33,7 +50,7 @@ extension Journal {
         var used = [String: Decimal]()
         let receivables = Set(claims.map(\.receivable))
         for claim in claims {
-            guard identifier(claim.id), balances[claim.id] == nil, !claim.lines.isEmpty,
+            guard claim.due.map({ validDate($0) }) ?? true, identifier(claim.id), balances[claim.id] == nil, !claim.lines.isEmpty,
                   identifier(claim.receivable), ledger.accounts[claim.receivable] == .asset,
                   claim.documents.allSatisfy(identifier), Set(claim.documents).count == claim.documents.count
             else { throw FinanceError.invalid }

@@ -22,7 +22,11 @@ final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
         let source = try ClaimSample.load()
         let sample = try source.journal(3)
         let first = try open(sample)
-        let claims = source.plan(3)
+        var claims = source.plan(3)
+        claims[0].due = "2025-02-29"
+        XCTAssertThrowsError(try sample.claimRevision(claims))
+        claims[0].due = "2024-03-31"
+        claims[0].status = .submitted
         let cancelled = try await first.prepareClaims(claims)
         await first.cancel()
         do { _ = try await first.confirmFromNativeView(cancelled); XCTFail() } catch FinanceError.stale {}
@@ -34,6 +38,10 @@ final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
         await first.lock()
         let saved = try reopen()
         XCTAssertEqual(saved.history.count, 2)
+        let replay = try saved.verifiedReplay()
+        XCTAssertEqual(replay.history[preview.command.requestID]?.command.claims?.claims[0].status, .submitted)
+        XCTAssertEqual(try replay.currentClaims().balances["trip"]?.progress, "已结清")
+        XCTAssertEqual(try replay.currentClaims().balances["other"]?.progress, "已转自费")
         XCTAssertEqual(try saved.currentClaims().balances["trip"]?.outstanding, 0)
         XCTAssertEqual(try saved.currentClaims().balances["trip"]?.missingDocuments, ["d1","d2"])
         let service = try open(saved)
@@ -47,6 +55,7 @@ final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
         let partial = try reopen().currentClaims(available: ["d1","d2"])
         XCTAssertEqual(partial.balances["trip"]?.outstanding, 30000)
         XCTAssertEqual(partial.staleTransactions, ["r2"])
+        XCTAssertEqual(partial.balances["trip"]?.progress, "部分到账")
         XCTAssertTrue(try XCTUnwrap(partial.balances["trip"]).completeDocuments)
         do { _ = try await service.prepareClaims(claims); XCTFail() } catch FinanceError.invalid {}
         try await reverse("a")

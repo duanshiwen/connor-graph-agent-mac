@@ -236,7 +236,7 @@ final class FinanceViewModel {
     }
 
     func preparePlanning(_ command: Mutation) async {
-        guard !busy, !locked, !hidden, preview == nil, command.savings != nil || command.schedule != nil else { return }
+        guard !busy, !locked, !hidden, preview == nil, command.savings != nil || command.schedule != nil || command.claims != nil else { return }
         busy = true
         defer { busy = false }
         do {
@@ -245,7 +245,7 @@ final class FinanceViewModel {
             message = ""
             preview = result
         } catch {
-            if !locked { message = "请重新核对账户、计划和当前版本。" }
+            if !locked { message = "请重新核对金额、分配和当前版本。" }
         }
     }
 
@@ -440,6 +440,7 @@ struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
         case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", originals = "凭证原件", reports = "月报", backup = "备份与恢复"
         case planning = "储蓄与现金预测"
+        case claims = "垫付与报销"
         case payments = "付款计划"
         case scenarios = "手工现金情景"
         case watch = "自选与投资笔记"
@@ -493,6 +494,9 @@ struct FinanceWorkspace: View {
                             case .originals: OriginalLibrary(service: model.service, hidden: model.hidden, model: model, journal: j, mail: selectedMail)
                             case .wallet: WalletImportView(model: model, journal: j)
                             case .reports: ReportsView(model: model, journal: j, service: model.service)
+                            case .claims:
+                                if model.hidden { Text("显示金额后可核对报销。") }
+                                else { ClaimWorkspace(model: model, service: model.service, journal: j) }
                             case .payments:
                                 if model.hidden { Text("显示金额后可查看付款计划。") }
                                 else { PaymentPlanWorkspace(model: model, journal: j, device: model.service.session.scope.device) }
@@ -689,6 +693,8 @@ struct FinanceWorkspace: View {
                 Section("待人工复核，保留不动 · \(withdrawal.review.count) 项") {
                     ForEach(withdrawal.review, id: \.self) { id in Text(id) }
                 }
+            } else if let revision = p.command.claims {
+                ClaimConfirmation(model: model, journal: journal, claims: revision.claims)
             } else if let revision = p.command.schedule {
                 PaymentPlanConfirmation(model: model, journal: journal, schedule: revision.schedule)
             } else if let savings = p.command.savings {
