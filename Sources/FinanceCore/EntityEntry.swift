@@ -5,6 +5,7 @@ struct EntityEntry: Sendable {
     enum Kind: String, CaseIterable, Sendable {
         case setup = "建立基本科目", expense = "支出", income = "收入", transfer = "转账", refund = "退款"
         case asset = "资产科目", liability = "负债科目", expenseClass = "支出分类", incomeClass = "收入分类"
+        case amend = "更正金额", void = "撤销流水"
         case mapping = "来源映射", rule = "商户规则"
         var role: String? {
             switch self {
@@ -21,6 +22,36 @@ struct EntityEntry: Sendable {
     var date = "", funding = "", other = "", minor = "", original = ""
 
     var archived = false
+
+    private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
+        let ledger = try EntityLedger(view)
+        guard ledger.ledger.currency == journal.ledger.currency, let cell = view.values[original],
+              cell.kind == "posting", view.heads[original] == [cell.operation],
+              let item = ledger.ledger.transactions.first(where: { $0.id == original }) else { throw FinanceError.stale }
+        var value = #"["void"]"#
+        var dependencies = [String]()
+        if kind == .void {
+            guard minor.isEmpty, !ledger.ledger.transactions.contains(where: { $0.original_tx_id == original })
+            else { throw FinanceError.invalid }
+        } else {
+            guard let amount = Int64(minor), String(amount) == minor, amount > 0,
+                  var fields = try JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any],
+                  fields.count >= 3, var lines = fields[2] as? [[String]], lines.count == 2 else { throw FinanceError.invalid }
+            for i in lines.indices {
+                guard lines[i].count == 2, !ledger.archived.contains(lines[i][0]) else { throw FinanceError.invalid }
+                lines[i][1] = lines[i][1].hasPrefix("-") ? "-" + minor : minor
+            }
+            fields[2] = lines
+            value = try PostingDigests.entityCanonical(JSONSerialization.data(withJSONObject: fields))
+            guard value != cell.value else { throw FinanceError.duplicate }
+            if let id = item.original_tx_id, let source = view.values[id], source.operation != cell.operation {
+                dependencies.append(source.operation)
+            }
+        }
+        return .init(schema_version: "1", rules_version: "1", book_id: journal.bookID, op_id: financeID(),
+                     command_id: financeID(), kind: "entity.write", affected_ids: [original], parents: [cell.operation],
+                     dependencies: dependencies, body: .init(changes: [[original, "posting", cell.operation, value]]))
+    }
 
     private func change(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
         let ledger = try EntityLedger(view)
@@ -60,6 +91,7 @@ struct EntityEntry: Sendable {
     func edit(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
         guard view.waiting.isEmpty, view.conflicts.isEmpty, journal.ledger.timezone == "Asia/Shanghai"
         else { throw FinanceError.stale }
+        if kind == .amend || kind == .void { return try amend(view, journal: journal) }
         if kind.maintenance { return try change(view, journal: journal) }
         var rows = [[String]](), dependencies = Set<String>()
         func add(_ type: String, _ fields: [Any]) throws {

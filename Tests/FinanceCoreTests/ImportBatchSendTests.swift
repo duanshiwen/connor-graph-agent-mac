@@ -154,6 +154,30 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await fresh.close()
     }
 
+    func testAmendAndVoidSharedEntriesWithLiveRefund() async throws {
+        let local = try service(), access = grant(local)
+        @discardableResult func save(_ entry: EntityEntry) async throws -> String {
+            let result = try await local.prepareSharedEntry(entry, access: access)
+            let changed = result.after.values.first { result.before.values[$0.key] != $0.value }
+            _ = try await local.confirmEntity(result.ticket, access: access)
+            return try XCTUnwrap(changed?.key)
+        }
+        try await save(.init(kind: .setup))
+        let id = try await save(.init(kind: .expense, date: "2024-02-29", funding: "bank", other: "food", minor: "100"))
+        let refund = try await save(.init(kind: .refund, date: "2024-02-29", funding: "bank", other: "food", minor: "40", original: id))
+        do { try await save(.init(kind: .amend, minor: "39", original: id)); XCTFail() } catch {}
+        do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
+        try await save(.init(kind: .amend, minor: "120", original: id))
+        try await save(.init(kind: .amend, minor: "50", original: refund))
+        let reviewed = try EntityLedger(await local.inspectEntities(access))
+        XCTAssertEqual(reviewed.totals.expense, 70)
+        try await save(.init(kind: .void, original: refund))
+        try await save(.init(kind: .void, original: id))
+        let final = try EntityLedger(await local.inspectEntities(access))
+        XCTAssertTrue(final.ledger.transactions.isEmpty)
+        do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
+    }
+
     func testSharedChartLinksAndStaleMaintenance() async throws {
         let local = try service(), access = grant(local)
         func save(_ input: EntityEntry) async throws {

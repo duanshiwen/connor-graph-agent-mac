@@ -88,7 +88,16 @@ struct EntityReviewPage: View {
                             Picker("类型", selection: $input.kind) {
                                 ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
                             }.onChange(of: input.kind) { _,new in input = EntityEntry(kind: new) }
-                            if input.kind.maintenance {
+                            if input.kind == .amend || input.kind == .void {
+                                Picker("流水", selection: $input.original) {
+                                    Text("请选择").tag("")
+                                    ForEach(ledger.ledger.transactions) { tx in
+                                        Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
+                                    }
+                                }
+                                if let item = view.values[input.original] { Text(item.value) }
+                                if input.kind == .amend { TextField("新金额（最小单位）", text: $input.minor) }
+                            } else if input.kind.maintenance {
                                 TextField(input.kind.role == nil ? "来源或商户标识" : "代码（已有代码将修改）", text: $input.funding)
                                 TextField(input.kind.role == nil ? "目标代码" : "显示名称", text: $input.other)
                                 if input.kind.role != nil { Toggle("归档已有科目或分类", isOn: $input.archived) }
