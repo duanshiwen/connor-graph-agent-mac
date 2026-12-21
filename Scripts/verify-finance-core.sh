@@ -37,4 +37,9 @@ for sdk in iphoneos iphonesimulator; do
     xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -emit-library -module-name FinanceCore -package-name FinanceCore \
         -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" Sources/FinanceCore/*.swift -o "$sdk.dylib"
     xcrun vtool -show-build "$sdk.dylib"
+    # Exercise the protected branch and sync views in addition to the release module.
+    xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -typecheck -DFINANCE_ISOLATED_TESTS \
+        -module-name FinanceCore -package-name FinanceCore -target "$target" \
+        -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" Sources/FinanceCore/*.swift
+    echo "Checked isolated finance views for $sdk"
 done
