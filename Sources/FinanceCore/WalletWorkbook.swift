@@ -10,7 +10,9 @@ final class WalletWorkbook: NSObject, XMLParserDelegate {
     private var cellType = "", value = "", element: String?
     private var shared = false, inString = false
 
-    static func read(_ bytes: Data) throws -> [[String]] {
+    private var receipt = false
+
+    static func read(_ bytes: Data, receipt: Bool = false) throws -> [[String]] {
         let parts = try WorkbookZIP.parts(bytes)
         let worksheet = "xl/worksheets/sheet1.xml"
         guard let sheet = parts[worksheet], let workbook = parts["xl/workbook.xml"],
@@ -20,6 +22,7 @@ final class WalletWorkbook: NSObject, XMLParserDelegate {
               !types.contains("macro"), !types.contains("vbaproject"),
               types.contains("spreadsheetml.sheet.main+xml") else { throw FinanceError.unsupported }
         let reader = WalletWorkbook()
+        reader.receipt = receipt
         for (name, data) in parts where name.hasSuffix(".rels") || name == "[Content_Types].xml" {
             try reader.parse(data)
         }
@@ -51,6 +54,13 @@ final class WalletWorkbook: NSObject, XMLParserDelegate {
         depth += 1
         nodes += 1
         guard depth <= 64, nodes <= 500_000 else { parser.abortParsing(); return }
+        if receipt {
+            if name == "sheet", (attrs["state"] ?? "visible") != "visible" { parser.abortParsing(); return }
+            if ["row","col"].contains(name), !["0","false"].contains(attrs["hidden"] ?? "0") { parser.abortParsing(); return }
+            if name == "mergeCell" || (name == "sheetFormatPr" && !["0","false"].contains(attrs["zeroHeight"] ?? "0")) {
+                parser.abortParsing(); return
+            }
+        }
         switch name {
         case "f", "formula", "formula1", "formula2", "externalReferences", "oleObjects", "hyperlink":
             parser.abortParsing()
@@ -66,6 +76,7 @@ final class WalletWorkbook: NSObject, XMLParserDelegate {
         case "row":
             guard !shared, row == nil, let text = attrs["r"], let n = Int(text), n > rows.count, n <= 100001,
                   String(n) == text else { parser.abortParsing(); return }
+            if receipt && n > 2 { parser.abortParsing(); return }
             row = n
             rows.append(contentsOf: repeatElement([], count: n - rows.count))
         case "c":
@@ -77,6 +88,7 @@ final class WalletWorkbook: NSObject, XMLParserDelegate {
             guard col <= 128, col > rows[row - 1].count else { parser.abortParsing(); return }
             column = col
             cellType = attrs["t"] ?? "n"
+            if receipt && !["s","inlineStr"].contains(cellType) { parser.abortParsing(); return }
             value = ""
             guard ["s", "inlineStr", "n", "str"].contains(cellType) else { parser.abortParsing(); return }
         case "v", "t":

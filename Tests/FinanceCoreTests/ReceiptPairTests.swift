@@ -2,6 +2,19 @@ import XCTest
 @testable import FinanceCore
 
 final class ReceiptPairTests: XCTestCase {
+    func testSingleTextRowMatchesCSVAndRejectsHiddenOrAmbiguousCells() throws {
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"receipt-pair-v1",withExtension:"json"))
+        let fixtures=try JSONDecoder().decode([String:Data].self,from:Data(contentsOf:url))
+        let csv=Data("日期,金额,方向,开票方编号,凭证编号\r\n2024-02-29,38.00,支出,A-1,XYZ\r\n".utf8)
+        let text=try ReceiptPair.table(csv)
+        let sheet=try ReceiptPair.table(XCTUnwrap(fixtures["valid"]))
+        XCTAssertTrue(ReceiptPair.compare(text,sheet).contains("编号相同"))
+        for (name,bytes) in fixtures where name != "valid" {
+            XCTAssertThrowsError(try ReceiptPair.table(bytes),name)
+        }
+        XCTAssertThrowsError(try ReceiptPair.table(csv+csv))
+    }
+
     func testDistinctEvidenceAndAmbiguity() {
         let body = "日期：2024-02-29\n金额：38.00\n方向：支出"
         let keys = "\n开票方编号: A-1\n凭证编号: "

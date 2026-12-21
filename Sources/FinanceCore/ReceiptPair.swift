@@ -4,6 +4,18 @@ enum ReceiptPair {
     private static let base = ["日期","金额","方向"]
     private static let ids = ["开票方编号","凭证编号"]
 
+    static func table(_ bytes:Data) throws -> String {
+        let rows = try bytes.starts(with:[80,75,3,4]) ? WalletWorkbook.read(bytes,receipt:true) : StatementCSV.rows(bytes)
+        guard rows.count == 2, rows[0].count == rows[1].count, Set(rows[0]).count == rows[0].count,
+              Set(rows[0]).isSuperset(of:base), Set(rows[0]).isSubset(of:base+ids),
+              rows[1].allSatisfy({ !$0.isEmpty && !$0.unicodeScalars.contains(where: {
+                  $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+              }) }) else { throw FinanceError.invalid }
+        let text = zip(rows[0],rows[1]).map { $0 + "：" + $1 }.joined(separator:"\n")
+        guard read(text) != nil else { throw FinanceError.invalid }
+        return text
+    }
+
     private static func read(_ text: String) -> [String:String]? {
         guard text.utf8.count <= 65536, !text.unicodeScalars.contains(where: {
             $0.properties.generalCategory == .format ||

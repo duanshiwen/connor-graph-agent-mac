@@ -199,7 +199,9 @@ private enum OriginalText {
         guard (1...(16 << 20)).contains(bytes.count) else { throw FinanceError.invalid }
         try authorize()
         var result = ""
-        if bytes.starts(with: "%PDF-".utf8) {
+        if bytes.starts(with:[80,75,3,4]) {
+            result = try ReceiptPair.table(bytes)
+        } else if bytes.starts(with: "%PDF-".utf8) {
             guard let document = PDFDocument(data: bytes), !document.isEncrypted,
                   document.allowsCopying, (1...8).contains(document.pageCount) else { throw FinanceError.denied }
             for i in 0..<document.pageCount {
@@ -223,6 +225,8 @@ private enum OriginalText {
             if bytes.count <= 65536, let text = String(data: bytes, encoding: .utf8),
                !text.utf8.contains(0), !ReceiptFields(text).fields.isEmpty {
                 result = text
+            } else if bytes.count <= 65536, let table = try? ReceiptPair.table(bytes) {
+                result = table
             } else { result = try recognize(image(bytes)) }
         }
         guard !result.isEmpty, result.utf8.count <= 65536 else { throw FinanceError.invalid }
