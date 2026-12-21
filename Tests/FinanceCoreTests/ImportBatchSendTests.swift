@@ -1922,8 +1922,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let initial=try XCTUnwrap(EntityLedger(agreed).scenarios.values.first).project()
             XCTAssertEqual(initial.balances,[600,-50,-50])
             fields[19]="550"
-            let edit=try EntityScenario.revise(agreed,fields)
-            let draft=try await end.prepareEntity(JSONEncoder().encode(edit),access:auth)
+            let draft=try await end.prepareSharedScenario(fields,access:auth,displayed:agreed)
             _=try await end.confirmEntity(draft.ticket,access:auth)
             let result=try EntityLedger(await end.inspectEntities(auth))
             let revised=try XCTUnwrap(result.scenarios.values.first).project()
@@ -1932,6 +1931,28 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(result.totals.knownAssets,308)
             XCTAssertEqual(result.totals.balances["bank"],748)
             XCTAssertEqual(result.totals.debt,490)
+            let backup=try await end.beginReviewedBackup(includingOriginals:false,access:auth)
+            let secret=backup.material
+            let bytes=try await end.confirmSharedHistory(id:backup.id,reentered:secret,includeFrozen:false)
+            let directory=root.appendingPathComponent(financeID())
+            let lab=try WritableBranches(session:end.session,root:directory,master:master,book:seed.bookID)
+            for _ in 0..<2 {
+                let review=try await lab.prepareGraphs([bytes],material:secret,template:seed)
+                try await lab.confirm(review.token)
+            }
+            fields[19]="650"
+            let next=try await lab.prepareLocalScenario(fields)
+            XCTAssertTrue(next.detail.contains("550"))
+            try await lab.confirmLocal(next.token)
+            try await lab.close()
+            let reopened=try WritableBranches(session:end.session,root:directory,master:master,book:seed.bookID)
+            let after=try await reopened.localSummary()
+            XCTAssertTrue(after.contains("600 / -50 / -50"))
+            let back=try await reopened.prepareRollback(material:secret)
+            try await reopened.confirm(back.token)
+            let prior=try await reopened.localSummary()
+            XCTAssertTrue(prior.contains("600 / 50 / 50"))
+            try await reopened.close()
             print("scenario decision after six heads")
             return
         }

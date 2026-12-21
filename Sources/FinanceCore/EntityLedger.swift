@@ -82,6 +82,15 @@ enum EntityWatch {
 
 struct EntityLedger: Sendable {
     private(set) var scenarios=[String:CashScenario]()
+    private var codes=[String:String]()
+    var scenarioSummary:String {
+        scenarios.keys.sorted().compactMap { id -> String? in
+            guard let s=scenarios[id],let code=codes[id],let forecast=try? s.project() else { return nil }
+            let balances=forecast.balances.map(String.init).joined(separator:" / ")
+            let shortage=forecast.firstShortfall.map { "第 \($0) 月" } ?? "无"
+            return "情景 \(code) · \(s.name) · \(s.currency.rawValue) · 已核对期初 \(s.opening)\n月末 \(balances) · 首次缺口 \(shortage)"
+        }.joined(separator:"\n")
+    }
     private(set) var watches=[String:WatchSnapshot]()
     var watchSummary:String {
         watches.keys.sorted().compactMap { id in
@@ -293,6 +302,7 @@ struct EntityLedger: Sendable {
             let input=try EntityScenario.read(view.bookID,id,cell.value)
             guard input.currency==currency else { throw FinanceError.invalid }
             scenarios[id]=input
+            codes[id]=try JSONDecoder().decode([String].self,from:Data(cell.value.utf8)).first
         }
         for (id,cell) in view.values where cell.kind=="watch" {
             watches[id]=try EntityWatch.read(view.bookID,id,cell.value)

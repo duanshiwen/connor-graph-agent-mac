@@ -816,6 +816,17 @@ actor FinanceService {
         } catch { entityDraft=nil; throw error }
     }
 
+    func prepareSharedScenario(_ fields:[String],access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
+        entityDraft=nil
+        let edit=try EntityScenario.revise(displayed,fields)
+        let draft=try prepareEntity(JSONEncoder().encode(edit),access:access)
+        do {
+            guard draft.before==displayed,try EntityLedger(draft.after).ledger.currency==snapshot().ledger.currency
+            else { throw FinanceError.stale }
+            return draft
+        } catch { entityDraft=nil; throw error }
+    }
+
     func prepareSharedPosition(_ fields:[String],access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
         entityDraft=nil
         let edit=try EntityPosition.preview(displayed,fields)

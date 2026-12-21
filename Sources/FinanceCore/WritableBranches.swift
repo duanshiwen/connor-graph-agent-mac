@@ -197,7 +197,7 @@ actor WritableBranches {
         let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
         let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary + "\n" + ledger.positionSummary + "\n" + ledger.watchSummary + "\n" + ledger.savingSummary + "\n" + ledger.proofSummary
+            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary + "\n" + ledger.positionSummary + "\n" + ledger.watchSummary + "\n" + ledger.scenarioSummary + "\n" + ledger.savingSummary + "\n" + ledger.proofSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -292,6 +292,10 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(),fields:nil,watch:fields)
     }
 
+    func prepareLocalScenario(_ fields:[String]) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,scenario:fields)
+    }
+
     func prepareLocalPosition(_ fields:[String]) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,position:fields)
     }
@@ -308,7 +312,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -329,6 +333,7 @@ actor WritableBranches {
         } else if let repayment { edit=try EntityEntry.repayment(before,repayment.0,correcting:repayment.1) }
         else if let saving { edit=try EntitySaving.preview(before,saving) }
         else if let watch { edit=try EntityWatch.revise(before,watch) }
+        else if let scenario { edit=try EntityScenario.revise(before,scenario) }
         else if let position { edit=try EntityPosition.preview(before,position) }
         else if let due { edit=try EntityDue.revise(before,due) }
         else if let (id,payments) = claim {

@@ -247,7 +247,7 @@ private struct BranchEntryPage: View {
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
@@ -277,6 +277,11 @@ private struct BranchEntryPage: View {
                 issue=""
             } else if let watch {
                 let next=try await branches.prepareLocalWatch(watch)
+                guard current==generation else { await branches.cancelLocal(next.token); return }
+                draft=next
+                issue=""
+            } else if let scenario {
+                let next=try await branches.prepareLocalScenario(scenario)
                 guard current==generation else { await branches.cancelLocal(next.token); return }
                 draft=next
                 issue=""
@@ -357,6 +362,7 @@ private struct BranchEntryPage: View {
                 SharedRepaymentEditor { data in Task { await run(repayment:data) } }
                 SharedSavingEditor { data in Task { await run(saving:data) } }
                 SharedWatchEditor { data in Task { await run(watch:data) } }
+                SharedScenarioEditor { data in Task { await run(scenario:data) } }
                 SharedPositionEditor { data in Task { await run(position:data) } }
                 SharedDueEditor { data in Task { await run(due:data) } }
                 SharedClaimEditor { id,payments in Task { await run(claim:(id,payments)) } }

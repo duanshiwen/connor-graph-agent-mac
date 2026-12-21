@@ -250,6 +250,45 @@ struct SharedWatchEditor:View {
     }
 }
 
+struct SharedScenarioEditor:View {
+    let submit:([String])->Void
+    @State private var code=""
+    @State private var name=""
+    @State private var unit="CNY"
+    @State private var opening=""
+    @State private var months=""
+    @State private var rows=""
+    @State private var verified=false
+    @State private var warning=""
+    var body:some View {
+        DisclosureGroup("手工现金情景") {
+            TextField("小写英文代码，沿用原代码可修订",text:$code)
+            TextField("情景名称",text:$name)
+            Picker("账本币种",selection:$unit) {
+                ForEach(["CNY","USD","EUR","HKD","JPY"],id:\.self) { Text($0).tag($0) }
+            }
+            TextField("手工期初（最小单位）",text:$opening)
+            TextField("月数 1–120",text:$months)
+            Text("按月填写全部条目。每行空格分隔月份、编号（新增用 -）、类型、金额、状态。类型为 income / expense / repayment / extra / transfer / allocation，状态为 open / settled。留空清除条目。")
+            TextEditor(text:$rows).frame(minHeight:96)
+            Toggle("我已核对期初及条目，仅用于现金模拟",isOn:$verified)
+            if !warning.isEmpty { Text(warning) }
+            Button("预览完整情景") {
+                guard verified else { return }
+                var data=[code,name,unit,opening,"confirmed",months]
+                for line in rows.split(whereSeparator:\.isNewline) {
+                    var row=line.split(separator:" ").map(String.init)
+                    guard row.count==5 else { warning="请核对条目格式。";return }
+                    if row[1]=="-" { row[1]=financeID() }
+                    data+=row
+                }
+                warning=""
+                submit(data)
+            }.disabled(!verified).frame(minHeight:48)
+        }.onChange(of:[code,name,unit,opening,months,rows]) { _,_ in verified=false }
+    }
+}
+
 struct SharedPositionEditor:View {
     let submit:([String])->Void
     @State private var account=""
@@ -377,7 +416,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -419,6 +458,11 @@ struct EntityReviewPage: View {
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
                 preview=draft
                 status="请核对完整自选记录。报价不计入持仓及净资产。"
+            } else if let scenario,let view {
+                let draft=try await service.prepareSharedScenario(scenario,access:access,displayed:view)
+                guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                preview=draft
+                status="请核对手工情景。划转、分配和已结条目不改变预测余额。"
             } else if let position,let view {
                 let draft=try await service.prepareSharedPosition(position,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
@@ -574,6 +618,7 @@ struct EntityReviewPage: View {
                             if !ledger.claimSummary.isEmpty { Text(ledger.claimSummary) }
                             if !ledger.dues.isEmpty { Text(ledger.dueSummary).textSelection(.enabled) }
                             if !ledger.watches.isEmpty { Text(ledger.watchSummary).textSelection(.enabled) }
+                            if !ledger.scenarios.isEmpty { Text(ledger.scenarioSummary).textSelection(.enabled) }
                             if !ledger.positions.isEmpty { Text(ledger.positionSummary).textSelection(.enabled) }
                             if !ledger.savings.isEmpty { Text(ledger.savingSummary) }
                             if !ledger.proofs.isEmpty { Text(ledger.proofSummary) }
@@ -581,6 +626,7 @@ struct EntityReviewPage: View {
                             SharedRepaymentEditor { data in Task { await perform(repayment:data) } }
                 SharedSavingEditor { data in Task { await perform(saving:data) } }
                             SharedWatchEditor { data in Task { await perform(watch:data) } }
+                            SharedScenarioEditor { data in Task { await perform(scenario:data) } }
                             SharedPositionEditor { data in Task { await perform(position:data) } }
                             SharedDueEditor { data in Task { await perform(due:data) } }
                             SharedClaimEditor { id,payments in Task { await perform(claim:(id,payments)) } }
