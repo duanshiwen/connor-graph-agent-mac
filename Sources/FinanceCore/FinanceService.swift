@@ -2302,6 +2302,8 @@ actor FinanceService {
         cancel()
         try session.authorized(writing: true) {}
         let journal = try snapshot()
+        var inputs = inputs
+        if inputs.dailyRates == nil { inputs.dailyRates = [] }
         let report = try journal.monthReport(inputs)
         return try prepare(Mutation(requestID: report.id, bookID: journal.bookID,
                                     currency: journal.ledger.currency, changes: [], report: report))

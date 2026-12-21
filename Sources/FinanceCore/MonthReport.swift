@@ -7,6 +7,8 @@ struct MonthReport: Codable, Equatable, Identifiable, Sendable {
         var holdings: [Holding] = []
         var closingRate: ExchangeQuote?
         var previous: String?
+        // Missing on historical reports calculated with aggregate closing conversion.
+        var dailyRates: [ExchangeQuote]?
     }
 
     struct Evidence: Codable, Equatable, Sendable {
@@ -24,6 +26,10 @@ struct MonthReport: Codable, Equatable, Identifiable, Sendable {
     let portfolio: Portfolio
     let translatedClosing: Int64?
     let gaps: [String]
+    struct Translation: Codable, Equatable, Sendable {
+        let income, expense, opening, closing, bookChange, valuation, difference: Int64?
+    }
+    var translation: Translation?
 
     func changes(since old: MonthReport) throws -> [String] {
         guard old.bookID == bookID, old.from == from, old.until == until else { throw FinanceError.invalid }
@@ -83,7 +89,12 @@ extension Journal {
                                       bookNet: statement.netAssets)
         for key in portfolio.missingPrices { gaps.append("缺少报价 · " + key.account + " · " + key.instrument) }
         let closing: Int64?
-        if inputs.display == ledger.currency {
+        var translation: MonthReport.Translation?
+        if let rates = inputs.dailyRates {
+            translation = try lineTranslation(inputs: inputs, rates: rates, start: start, through: through,
+                                              statement: statement, portfolio: portfolio, gaps: &gaps)
+            closing = translation?.closing
+        } else if inputs.display == ledger.currency {
             guard inputs.closingRate == nil else { throw FinanceError.invalid }
             closing = portfolio.valuedNet
         } else {
@@ -97,9 +108,9 @@ extension Journal {
                 closing = nil
             }
         }
-        return MonthReport(id: id, bookID: bookID, from: start, until: end, rulesVersion: "1",
+        return MonthReport(id: id, bookID: bookID, from: start, until: end, rulesVersion: translation == nil ? "1" : "2",
                            timezone: ledger.timezone, currency: ledger.currency, inputs: inputs,
                            accounts: ledger.accounts, liquid: liquid, evidence: evidence, statement: statement,
-                           portfolio: portfolio, translatedClosing: closing, gaps: gaps.sorted())
+                           portfolio: portfolio, translatedClosing: closing, gaps: Set(gaps).sorted(), translation: translation)
     }
 }

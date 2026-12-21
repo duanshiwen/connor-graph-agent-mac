@@ -4,6 +4,37 @@ import CryptoKit
 @testable import FinanceCore
 
 final class ReportTests: XCTestCase, @unchecked Sendable {
+    func testTranslateEachAccountAndBusinessDayLine() throws {
+        struct Sample: Decodable {
+            let base, display: Currency
+            let month: String
+            let accounts: [String:AccountKind]
+            let transactions: [Posting]
+            let rates: [[String]]
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "month-fx-v1", withExtension: "json"))
+        let f = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        var journal = Journal(currency: f.base, timezone: "Asia/Shanghai", accounts: f.accounts, liquid: ["bank","cash"])
+        let entries = f.transactions.map { Revision(txID: $0.id, parent: nil, replacement: $0) }
+        _ = try journal.apply(Mutation(requestID: financeID(), bookID: journal.bookID, currency: f.base, changes: entries), sync: false)
+        let rates = f.rates.map { ExchangeQuote(from: f.base, to: f.display, date: $0[0], rate: $0[1], source: "fixture") }
+        var input = MonthReport.Inputs(month: f.month, display: f.display, dailyRates: rates)
+        let saved = try journal.monthReport(input)
+        XCTAssertEqual(saved.translation, .init(income: 12, expense: 0, opening: 72000, closing: 75016,
+                                               bookChange: 12, valuation: 0, difference: 3004))
+        input.dailyRates = [rates[0],rates[2]]
+        let gap = try journal.monthReport(input)
+        XCTAssertNil(gap.translation?.income)
+        XCTAssertNil(gap.translation?.difference)
+        XCTAssertEqual(gap.translatedClosing, 75016)
+        input.dailyRates = [rates[0],rates[1]]
+        XCTAssertNil(try journal.monthReport(input).translatedClosing)
+        input.dailyRates = nil
+        input.closingRate = rates[2]
+        XCTAssertEqual(try journal.monthReport(input).translatedClosing, 75015)
+        XCTAssertEqual(saved.translatedClosing, 75016)
+    }
+
     func testFrozenEvidenceAndRecalculation() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: file) }
@@ -32,7 +63,8 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(original.portfolio.valuedNet, 101080)
         XCTAssertEqual(original.translatedClosing, 14151)
         XCTAssertEqual(original.evidence.count, 2)
-        XCTAssertEqual(original.gaps.count, 2)
+        XCTAssertTrue(original.gaps.contains("缺少汇率 · 2024-01-31"))
+        XCTAssertNil(original.translation?.difference)
         _ = try await service.confirmFromNativeView(preview)
         let changed = try Posting(id: "meal", business_date: "2024-03-01", entries: meal.entries)
         let correction = Mutation(requestID: financeID(), bookID: j.bookID, currency: .CNY,
