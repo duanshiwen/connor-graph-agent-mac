@@ -21,12 +21,46 @@ struct EntityArchive {
         guard view.waiting.isEmpty else { throw FinanceError.invalid }
         if view.conflicts.isEmpty { _ = try EntityLedger(view) }
     }
+    struct History {
+        var rows:[Data]
+        var cuts=[String:[[String]]]()
+    }
+    private func trailer(_ graph:History) throws -> Data {
+        if graph.cuts.isEmpty { return Data() }
+        let count=graph.cuts.values.reduce(0) { $0+$1.count }
+        guard (1...256).contains(count) else { throw FinanceError.invalid }
+        let view=try EntityStream.replay(graph.rows,book:book)
+        var result="\(count)\n",remaining=100000
+        for key in graph.cuts.keys.sorted() {
+            let cuts=graph.cuts[key]!
+            guard !cuts.isEmpty,validDate(key+"-01"),key<"9999-01" else { throw FinanceError.invalid }
+            for cut in cuts {
+                remaining-=cut.count
+                guard remaining>=0 else { throw FinanceError.invalid }
+                result+=key+"|"+cut.joined(separator:",")+"\n"
+            }
+            _=try view.months(key,cuts:cuts,book:book)
+        }
+        return Data(result.utf8)
+    }
     // Build a preview off the active journal. Never replace an existing operation.
     func reconcile(_ archives:[Data],material:String) throws -> [Data] {
+        let graph=try reconcileHistory(archives,material:material)
+        guard graph.cuts.isEmpty else { throw FinanceError.invalid }
+        return graph.rows
+    }
+    func reconcileHistory(_ archives:[Data],material:String) throws -> History {
+        var cuts=[String:[[String]]]()
         var seen=[String:Data](), result=[Data]()
         var length=0
         for archive in archives {
-            for raw in try open(archive,material:material) {
+            let graph=try read(archive,material:material)
+            for (key,versions) in graph.cuts {
+                let prior=cuts[key] ?? []
+                guard prior.starts(with:versions) || versions.starts(with:prior) else { throw FinanceError.stale }
+                if versions.count>prior.count { cuts[key]=versions }
+            }
+            for raw in graph.rows {
                 let id=try EntityStream.parse(raw,book:book).op_id
                 if let previous=seen[id] {
                     guard previous==raw else { throw FinanceError.corrupt }
@@ -38,12 +72,19 @@ struct EntityArchive {
                 result.append(raw)
             }
         }
-        guard try length+header(result.count).utf8.count<=16<<20 else { throw FinanceError.invalid }
         try check(result)
-        return result
+        let graph=History(rows:result,cuts:cuts)
+        let tail=try trailer(graph)
+        guard try length+header(result.count).utf8.count+tail.count<=16<<20 else { throw FinanceError.invalid }
+        return graph
     }
     func seal(_ rows:[Data],material:String) throws -> Data {
+        try seal(History(rows:rows),material:material)
+    }
+    func seal(_ graph:History,material:String) throws -> Data {
+        let rows=graph.rows
         var bytes=Data(try header(rows.count).utf8)
+        if !graph.cuts.isEmpty { bytes[7]=50 }
         defer { bytes.resetBytes(in:bytes.indices) }
         for raw in rows {
             guard raw.count<=16<<20,bytes.count+4*((raw.count+2)/3)+1<=16<<20 else { throw FinanceError.invalid }
@@ -51,19 +92,47 @@ struct EntityArchive {
             bytes.append(10)
         }
         try check(rows)
+        bytes.append(try trailer(graph))
         return try BackupContainer.seal(bytes,material:material)
     }
     func open(_ archive:Data,material:String) throws -> [Data] {
+        let graph=try read(archive,material:material)
+        guard graph.cuts.isEmpty else { throw FinanceError.invalid }
+        return graph.rows
+    }
+    func read(_ archive:Data,material:String) throws -> History {
         var bytes=try BackupContainer.open(archive,material:material)
         defer { bytes.resetBytes(in:bytes.indices) }
-        let lines=bytes.split(separator:10,maxSplits:16389,omittingEmptySubsequences:false)
-        guard lines.last?.isEmpty==true,try bytes.starts(with:header(lines.count-6).utf8) else { throw FinanceError.invalid }
-        let rows=try lines.dropFirst(5).dropLast().map { line -> Data in
+        let lines=bytes.split(separator:10,maxSplits:16646,omittingEmptySubsequences:false)
+        guard lines.count>=7,lines.last?.isEmpty==true,lines[4].count<=5,
+              let n=Int(String(decoding:lines[4],as:UTF8.self)) else { throw FinanceError.invalid }
+        let v2=lines[0].elementsEqual("CNFE0002".utf8)
+        var expected=Data(try header(n).utf8)
+        if v2 { expected[7]=50 }
+        guard bytes.starts(with:expected),lines.count>=n+6 else { throw FinanceError.invalid }
+        let rows=try lines.dropFirst(5).prefix(n).map { line -> Data in
             guard let raw=Data(base64Encoded:Data(line)),raw.base64EncodedData().elementsEqual(line) else { throw FinanceError.invalid }
             return raw
         }
         try check(rows)
-        return rows
+        var graph=History(rows:rows)
+        if v2 {
+            let count=lines.count-n-7
+            guard (1...256).contains(count),lines[5+n].elementsEqual(String(count).utf8) else { throw FinanceError.invalid }
+            var remaining=100000
+            for line in lines.dropFirst(6+n).dropLast() {
+                guard line.count>=44,(line.count-7)%37==0 else { throw FinanceError.invalid }
+                remaining-=(line.count-7)/37
+                guard remaining>=0 else { throw FinanceError.invalid }
+                let parts=String(decoding:line,as:UTF8.self).split(separator:"|",omittingEmptySubsequences:false)
+                guard parts.count==2 else { throw FinanceError.invalid }
+                let ids=parts[1].split(separator:",",omittingEmptySubsequences:false).map(String.init)
+                graph.cuts[String(parts[0]),default:[]].append(ids)
+            }
+            let tail=try trailer(graph)
+            guard bytes.suffix(tail.count)==tail else { throw FinanceError.invalid }
+        } else if lines.count != n+6 { throw FinanceError.invalid }
+        return graph
     }
 }
 

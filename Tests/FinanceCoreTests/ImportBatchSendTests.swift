@@ -445,6 +445,50 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testCrossDeviceFrozenMonths() async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_CUTS_PATH"],let writer=env["CONNOR_CUTS_WRITER"] else { return }
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let material=Data(repeating:24,count:32).base64EncodedString()
+        func load(_ name:String) throws -> Data {
+            try Data(contentsOf:URL(fileURLWithPath:path).appendingPathComponent(name+".bin"))
+        }
+        let base=try load("base")
+        let host=try service()
+        let lab=try WritableBranches(session:host.session,root:root.appendingPathComponent("cuts"),master:master,book:seed.bookID)
+        let preview=try await lab.prepareGraphs([base],material:material,template:seed)
+        try await lab.confirm(preview.token)
+        let period="2024-02"
+        let before=try await lab.localMonths(period)
+        XCTAssertEqual(before.map { $0.totals.expense },[60,120])
+        let n:Int64=writer=="mac" ? 14 : 15
+        let edit=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:String(n)))
+        try await lab.confirmLocal(edit.token)
+        let next=try await lab.prepareLocalMonth(period)
+        try await lab.confirmLocal(next.token)
+        let after=try await lab.localMonths(period)
+        XCTAssertEqual(after.map { $0.totals.netAssets },[440,380,380-n])
+        let result=try await lab.exportGraphs(material:material)
+        try await lab.close()
+        func verify(_ bytes:Data,_ value:Int64) throws {
+            let history=try codec.reconcileHistory([base,bytes,base],material:material)
+            let view=try EntityStream.replay(history.rows,book:seed.bookID)
+            let cuts=try view.months(period,cuts:history.cuts[period] ?? [],book:seed.bookID)
+            XCTAssertEqual(cuts.map { $0.totals.expense },[60,120,120+value])
+            XCTAssertEqual(cuts.map { $0.totals.netAssets },[440,380,380-value])
+        }
+        try verify(result,n)
+        XCTAssertThrowsError(try codec.reconcileHistory([result,load("windows")],material:material))
+        if let output=env["CONNOR_CUTS_EXPORT"] {
+            try result.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        } else {
+            for (index,name) in ["windows","android","linux","harmony","mac","ios"].enumerated() {
+                try verify(load(name),Int64(10+index))
+            }
+        }
+        print("Accepted portable monthly versions")
+    }
+
     func testPortableGraphActivationAndRollback() async throws {
         let env=ProcessInfo.processInfo.environment
         guard let path=env["CONNOR_GRAPH_PATH"],env["CONNOR_GRAPH_EXPORT"]==nil else { return }

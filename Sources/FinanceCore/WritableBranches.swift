@@ -365,6 +365,23 @@ actor WritableBranches {
             HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(id.utf8), info: Data("rollback".utf8), outputByteCount: 32)))
     }
 
+    func exportGraphs(material:String) async throws -> Data {
+        try check()
+        guard let entry=head?.current,let evidence=entry.frozen,let audit=evidence.audit,
+              evidence.packets.isEmpty,evidence.receipts==nil,audit.reviewed==nil else { throw FinanceError.denied }
+        busy=true
+        defer { busy=false }
+        let copy=try service(entry)
+        defer { copy.session.revoke() }
+        _=try await copy.verifyBranch(entry.documents)
+        _=try audit.projection(await copy.snapshot())
+        let rows=audit.inputs.map { $0.body }+(audit.localChanges ?? [])
+        let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
+        let data=try codec.seal(.init(rows:rows,cuts:audit.monthCuts ?? [:]),material:material)
+        try session.authorized(writing:true) {}
+        return data
+    }
+
     func prepareGraphs(_ archives:[Data],material:String,template:Journal) async throws -> Preview {
         try check()
         draft=nil
@@ -372,9 +389,10 @@ actor WritableBranches {
         guard template.bookID==book,(1...32).contains(archives.count),
               archives.reduce(0,{ $0+$1.count })<=64<<20 else { throw FinanceError.invalid }
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
-        let rows=try codec.reconcile(archives,material:material)
+        let history=try codec.reconcileHistory(archives,material:material)
+        let rows=history.rows
         let inputs=rows.map { FrozenEntityEvidence.Audit.Input(record:financeID(),body:$0) }
-        let graph=FrozenEntityEvidence.Audit(inputs:inputs,reviewed:nil)
+        let graph=FrozenEntityEvidence.Audit(inputs:inputs,reviewed:nil,monthCuts:history.cuts.isEmpty ? nil : history.cuts)
         let empty=Journal(currency:template.ledger.currency,timezone:template.ledger.timezone,
                           accounts:["bank":.asset,"food":.expense,"salary":.income],liquid:["bank"],bookID:book)
         _ = try graph.projection(empty)
