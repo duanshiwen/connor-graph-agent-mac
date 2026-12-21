@@ -6,6 +6,7 @@ struct BookingIntentReview: View {
     let grant: FinanceService.BookingGrant
     let ref: String
     @Environment(\.scenePhase) private var phase
+    @State private var plan: String?
     @State private var statement: FinanceService.StatementReview?
     @State private var details: FinanceService.NativeBooking?
     @State private var closed = false
@@ -15,6 +16,7 @@ struct BookingIntentReview: View {
         closed = true
         details = nil
         statement = nil
+        plan = nil
         Task { await service.cancelBookingFromNativeView(ref, grant: grant) }
     }
 
@@ -22,6 +24,21 @@ struct BookingIntentReview: View {
         Group {
             if phase != .active || closed {
                 Text(message.isEmpty ? "已关闭记账草稿" : message)
+            } else if let plan {
+                List {
+                    Text(verbatim:plan)
+                    Button("确认新增计划") {
+                        closed=true
+                        self.plan=nil
+                        Task {
+                            do {
+                                try await service.confirmBookingFromNativeView(ref,scope:service.session.scope,grant:grant)
+                                message="已保存本机计划。"
+                            } catch { message="请重新核对计划。" }
+                        }
+                    }.frame(minHeight:48)
+                    Button("取消",role:.cancel) { close() }.frame(minHeight:48)
+                }
             } else if let statement {
                 List {
                     Section("核对余额 · \(statement.currency) 最小单位") {
@@ -96,6 +113,11 @@ struct BookingIntentReview: View {
         }
         .privacySensitive()
         .task {
+            if let result=try? await service.planForNativeView(ref,scope:service.session.scope,grant:grant) {
+                guard !Task.isCancelled,!closed,phase == .active else { close();return }
+                plan=result
+                return
+            }
             if let result=try? await service.statementForNativeView(ref,scope:service.session.scope,grant:grant) {
                 guard !Task.isCancelled,!closed,phase == .active else { close();return }
                 statement=result

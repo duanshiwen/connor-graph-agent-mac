@@ -297,6 +297,63 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(checks.filter { $0.matches(revised) }.map { $0.through },["2026-12-12"])
     }
 
+    func testPlanScopeDoesNotAuthorizePayments() async throws {
+        defer { try? FileManager.default.removeItem(at:file) }
+        struct Plans:Decodable { let budget,total,schedule,once:String;let invalid:[String] }
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"plan-intent-v1",withExtension:"json"))
+        let plans=try JSONDecoder().decode(Plans.self,from:Data(contentsOf:url))
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true,planDraftEnabled:true)
+        let service=FinanceService(isolated:journal,file:file,session:session,now:{ self.clock.now() })
+        do { _=try await grant(service);XCTFail() } catch FinanceError.denied {}
+        let permissions=PlanAuthority(budgets:true,expense:"food",through:"2027-03-31",device:scope.device)
+        func authorize(_ n:Int,_ plans:PlanAuthority) async throws -> FinanceService.BookingGrant {
+            try await service.authorizePlanFromNativeView(scope:scope,book:journal.bookID,revision:n,aliases:aliases,plans:plans)
+        }
+        func requestPlan(_ text:String,_ grant:FinanceService.BookingGrant) async throws -> String {
+            let status=await service.requestBooking(Data(text.utf8),scope:scope,grant:grant)
+            XCTAssertEqual(status.action,"finance.plan.prepare")
+            let ref=try XCTUnwrap(status.card_ref)
+            do { try await service.confirmBookingFromNativeView(ref,scope:scope,grant:grant);XCTFail() }
+            catch FinanceError.denied {}
+            let details=try await service.planForNativeView(ref,scope:scope,grant:grant)
+            try await service.confirmBookingFromNativeView(ref,scope:scope,grant:grant)
+            return try XCTUnwrap(details)
+        }
+        let restricted=try await authorize(0,PlanAuthority(budgets:true))
+        let noSchedule=await service.requestBooking(Data(plans.schedule.utf8),scope:scope,grant:restricted)
+        XCTAssertNil(noSchedule.card_ref)
+        let first=try await authorize(0,permissions)
+        XCTAssertEqual(plans.invalid.count,18)
+        for raw in plans.invalid + [try sample().valid] {
+            let denied=await service.requestBooking(Data(raw.utf8),scope:scope,grant:first)
+            XCTAssertNil(denied.card_ref)
+        }
+        let budget=try await requestPlan(plans.budget,first)
+        XCTAssertTrue(budget.contains("80%"))
+        let second=try await authorize(1,permissions)
+        let duplicate=await service.requestBooking(Data(plans.budget.utf8),scope:scope,grant:second)
+        XCTAssertNil(duplicate.card_ref)
+        _=try await requestPlan(plans.total,second)
+        let third=try await authorize(2,permissions)
+        let detail=try await requestPlan(plans.schedule,third)
+        XCTAssertTrue(detail.contains("2027-02-28"))
+        XCTAssertTrue(detail.contains("2027-03-31"))
+        let fourth=try await authorize(3,permissions)
+        _=try await requestPlan(plans.once,fourth)
+        let snapshot=try await service.snapshot()
+        XCTAssertEqual(snapshot.history.count,4)
+        XCTAssertEqual(snapshot.budgetRequests?.count,2)
+        XCTAssertEqual(snapshot.scheduleRequests?.count,2)
+        XCTAssertTrue(snapshot.ledger.transactions.isEmpty)
+        let samplePlan=try XCTUnwrap(snapshot.history.values.compactMap { $0.command.schedule?.schedule.plan }.first)
+        var weekly=samplePlan
+        weekly.recurrence="weekly"
+        XCTAssertEqual(try weekly.dates().count,9)
+        let yearly=MonthlyPlan(id:"annual",version:"1",anchor:"2024-02-29",through:"2028-03-01",
+            currency:.CNY,minor:7,funding:"bank",target:"food",reminderDevice:scope.device,leadDays:0,recurrence:"yearly")
+        XCTAssertEqual(try yearly.dates().last,"2028-02-29")
+    }
+
     func testIncomeWithoutChannel() async throws {
         let service = try open()
         let access = try await grant(service)

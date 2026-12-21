@@ -6,6 +6,7 @@ struct MonthlyPlan: Codable, Sendable, Equatable {
     let minor: Int64
     let funding, target, reminderDevice: String
     let leadDays: Int
+    var recurrence: String? = nil
 
     func dates() throws -> [String] {
         guard !id.isEmpty, let v = Int64(version), v > 0, String(v) == version,
@@ -13,13 +14,32 @@ struct MonthlyPlan: Codable, Sendable, Equatable {
               !reminderDevice.isEmpty, (0...365).contains(leadDays),
               let year = Int(anchor.prefix(4)), let month = Int(anchor.dropFirst(5).prefix(2)),
               let day = Int(anchor.suffix(2)) else { throw FinanceError.invalid }
+        if recurrence == "once" { return [anchor] }
         var result = [String]()
+        if recurrence == "weekly" {
+            var calendar = Calendar(identifier:.iso8601)
+            calendar.timeZone = TimeZone(secondsFromGMT:0)!
+            guard let first = calendar.date(from:DateComponents(year:year,month:month,day:day)) else { throw FinanceError.invalid }
+            var current = first
+            while true {
+                let parts = calendar.dateComponents([.era,.year,.month,.day],from:current)
+                guard let y=parts.year, let m=parts.month, let d=parts.day, parts.era == 1, y <= 9999 else { break }
+                let value=String(format:"%04d-%02d-%02d",y,m,d)
+                if value > through { break }
+                result.append(value)
+                guard result.count<=4096,let next=calendar.date(byAdding:.day,value:7,to:current) else { throw FinanceError.invalid }
+                current=next
+            }
+            guard result.first==anchor else { throw FinanceError.invalid }
+            return result
+        }
+        guard recurrence==nil || recurrence=="monthly" || recurrence=="yearly" else { throw FinanceError.invalid }
         var offset = year * 12 + month - 1
         while offset < 10_000 * 12 {
             let date = try FinanceAnalysis.dueDate(year: offset / 12, month: offset % 12 + 1, anchor: day)
             if date > through { break }
             result.append(date)
-            offset += 1
+            offset += recurrence == "yearly" ? 12 : 1
         }
         return result
     }
