@@ -449,6 +449,7 @@ actor FinanceService {
     struct SyncProgress: Equatable, Sendable {
         let pendingSeal: Int
         let awaitingReceipt: Int?
+        var postingCounts: [String:Int] = [:]
         let account: FinanceInbox.Progress?
     }
 
@@ -464,8 +465,24 @@ actor FinanceService {
                 try $0.progress(owner: scope.owner, epoch: scope.epoch)
             }
         } catch CocoaError.fileReadNoSuchFile { account = nil }
+        var stages = [String:Int]()
+        #if FINANCE_ISOLATED_TESTS
+        if lockFD == -1, let key {
+            try Self.publication.withLock {
+                try checkCurrentFile()
+                for id in pending {
+                    try Task.checkCancellation()
+                    let store = try PostingOutbox.Store(local: file, master: key, scope: scope, book: book, operation: id)
+                    guard FileStamp.read(store.file) != .absent else { continue }
+                    let slot = try store.read()
+                    stages[slot.stage.rawValue, default: 0] += 1
+                }
+            }
+        }
+        #endif
         return try session.authorized {
-            SyncProgress(pendingSeal: pending.count, awaitingReceipt: nil, account: account)
+            SyncProgress(pendingSeal: pending.count - stages.values.reduce(0, +), awaitingReceipt: nil,
+                         postingCounts: stages, account: account)
         }
     }
 

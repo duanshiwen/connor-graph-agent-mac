@@ -19,6 +19,15 @@ struct SyncCenter: View {
                     Text("待封装意图尚未形成可发送记录。")
                     LabeledContent("已提交待回执", value: report.awaitingReceipt.map(String.init) ?? "未知")
                 }
+                if !report.postingCounts.isEmpty {
+                    Section("单笔发送核对") {
+                        LabeledContent("已封装", value: String(report.postingCounts["sealed"] ?? 0))
+                        LabeledContent("待查回执", value: String(report.postingCounts["attempted"] ?? 0))
+                        LabeledContent("待追拉核对", value: String(report.postingCounts["receipt"] ?? 0))
+                        LabeledContent("已核实", value: String(report.postingCounts["verified"] ?? 0))
+                        LabeledContent("冲突", value: String(report.postingCounts["conflict"] ?? 0))
+                    }
+                }
                 Section("账号收件库") {
                     if let status = report.account {
                         LabeledContent("已接收游标", value: String(status.received))
