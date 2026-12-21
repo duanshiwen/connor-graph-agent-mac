@@ -36,7 +36,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,

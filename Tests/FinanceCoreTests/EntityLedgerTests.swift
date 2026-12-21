@@ -4,6 +4,26 @@ import CryptoKit
 @testable import FinanceCore
 
 final class EntityLedgerTests: XCTestCase {
+    func testCrossDeviceSourceResolutionUsesEntireCandidateSet() throws {
+        struct Sample: Decodable { let book, source: String; let operations: [EntityStream.Edit]; let totals: [String] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-source-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let packets = try sample.operations.map { try JSONEncoder().encode($0) }
+        let row = sample.operations.last!.body.changes[0]
+        let members = try SourceRevision(row[3], id: row[0]).members
+        func review(_ n: Int) throws -> ImportSourceReview {
+            let group = try ImportSourceReview.resolve(sample.source, members: Array(members.prefix(n)))
+            return .init(groups: [group], total: 0)
+        }
+        for i in packets.indices {
+            let subset = Array(packets.prefix(i+1))
+            let stream = try EntityStream.replay(Array(subset.reversed()) + subset, book: sample.book)
+            XCTAssertEqual(String(try review(i == 4 ? 3 : 2).reviewedTotal(stream)), sample.totals[i])
+            XCTAssertEqual(try review(i == 4 ? 2 : 3).reviewedTotal(stream), 0)
+        }
+        XCTAssertThrowsError(try SourceRevision(row[3].replacingOccurrences(of: "102", with: "001"), id: row[0]))
+    }
+
     func testRefundExchange() throws {
         struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit]; let expense: [String?] }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))

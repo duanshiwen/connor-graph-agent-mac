@@ -37,10 +37,14 @@ struct EntityStream: Equatable, Sendable {
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
             guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
-                  ["account","category","mapping","rule","preference","posting"].contains(row[1]),
+                  ["account","category","mapping","rule","preference","posting","source"].contains(row[1]),
                   !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
+            if row[1] == "source" {
+                guard e.affected_ids.count == 1, e.dependencies.isEmpty else { throw FinanceError.invalid }
+                _ = try SourceRevision(row[3], id: row[0])
+            }
             if row[1] != "posting" { continue }
             if row[3] == #"["void"]"# {
                 guard !parents(row).isEmpty else { throw FinanceError.invalid }
@@ -101,6 +105,7 @@ struct EntityStream: Equatable, Sendable {
         var graph = [String:[String:[String]]]()
         // Preserve the original binding through edits, voids and conflict decisions.
         var origins = [String:String]()
+        var sources = [String:String]()
         for (id,refs) in edges {
             degrees[id] = refs.filter { ops[$0] != nil }.count
             for ref in refs { children[ref, default: []].append(id) }
@@ -113,6 +118,10 @@ struct EntityStream: Equatable, Sendable {
                 view.waiting.insert(id)
             } else {
                 for row in ops[id]!.body.changes {
+                    if row[1] == "source" {
+                        let key = try SourceRevision(row[3], id: row[0]).source
+                        if let old = sources.updateValue(key, forKey: row[0]), old != key { throw FinanceError.invalid }
+                    }
                     let ps = parents(row).map(root)
                     guard Set(ps).count == ps.count else { throw FinanceError.invalid }
                     for p in ps {
