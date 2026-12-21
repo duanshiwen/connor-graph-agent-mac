@@ -2112,6 +2112,45 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
                     }
                 }
+                if let path=scenarioEnv["CONNOR_REVOTE_OUTPUT"] {
+                    let author=try XCTUnwrap(scenarioEnv["CONNOR_REVOTE_AUTHOR"])
+                    let index=try XCTUnwrap(names.firstIndex(of:author))
+                    for root in ["CONNOR_WATCH_READ","CONNOR_SCENARIO_READ","CONNOR_MANIFEST_READ"] {
+                        let base=try XCTUnwrap(scenarioEnv[root])
+                        for (i,name) in names.enumerated() {
+                            let file=URL(fileURLWithPath:base).appendingPathComponent(name+".json")
+                            let data=try Data(contentsOf:file)
+                            let packet:FinanceRecord
+                            if root=="CONNOR_MANIFEST_READ" { packet=try JSONDecoder().decode(FinanceRecord.self,from:data) }
+                            else { packet=try XCTUnwrap(JSONDecoder().decode([FinanceRecord].self,from:data).first) }
+                            rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                        }
+                    }
+                    let host=try service(at:root.appendingPathComponent(financeID()))
+                    try await receive(host,0,100,192)
+                    try await receive(host,100,192,192)
+                    let second=SymmetricKey(data:Data(repeating:31,count:32))
+                    let rotated=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                        enabled:true,version:2,keys:["1":key,"2":second])
+                    var outgoing=[FinanceRecord]()
+                    for offset in [156,174,180] {
+                        let row=rows[offset+index]
+                        let packet=FinanceRecord(recordId:row.recordId,envelope:row.envelope)
+                        let winner=try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+                        let review=try await host.prepareEntityChoice(winner.op_id,access:rotated)
+                        let vote=try await host.confirmEntity(review.ticket,access:rotated)
+                        let edit=try EntityStream.parse(vote.open(owner:"42",epoch:"1",key:second),book:seed.bookID)
+                        XCTAssertEqual(edit.parents.count,6)
+                        XCTAssertEqual(edit.body.changes.first?[3],winner.body.changes.first?[3])
+                        outgoing.append(vote)
+                    }
+                    let result=try await host.inspectEntities(rotated)
+                    XCTAssertTrue(result.conflicts.isEmpty)
+                    XCTAssertEqual(try result.month("2024-03").operations.count,185)
+                    try JSONEncoder().encode(outgoing).write(to:URL(fileURLWithPath:path),options:.withoutOverwriting)
+                    print("revote author",author)
+                    return
+                }
                 for missing in [true,false] {
                     let host=try service(at:root.appendingPathComponent(financeID()))
                     let auth=access(host)
