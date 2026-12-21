@@ -2399,6 +2399,46 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 XCTAssertThrowsError(try disputed.combine([ids[0]:winner.op_id,ids[1]:other.op_id],book:seed.bookID))
                 let selected=Dictionary(uniqueKeysWithValues:ids.map { ($0,winner.op_id) })
                 let environment=ProcessInfo.processInfo.environment
+                if let path=environment["CONNOR_PAIR_VOTE_READ"] {
+                    let second=SymmetricKey(data:Data(repeating:31,count:32))
+                    let rotated=ImportSendAccess(session:end.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                        enabled:true,version:2,keys:["1":key,"2":second])
+                    var decisions=[String:EntityStream.Edit]()
+                    for i in names.indices.reversed() {
+                        let file=URL(fileURLWithPath:path).appendingPathComponent(names[i]+".json")
+                        let packets=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                        XCTAssertEqual(packets.count,1)
+                        let packet=try XCTUnwrap(packets.first)
+                        decisions[names[i]]=try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:second),book:seed.bookID)
+                        rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                    }
+                    let held=try await end.prepareCombined(selected,displayed:disputed,access:rotated)
+                    try await receive(end,174,179,179)
+                    do { _=try await end.confirmEntity(held.ticket,access:rotated);XCTFail() } catch {}
+                    let five=try await end.inspectEntities(rotated)
+                    let op=try XCTUnwrap(decisions[names.last!]?.op_id)
+                    let partial=try await end.prepareCombined(selected.mapValues { _ in op },displayed:five,access:rotated)
+                    try await receive(end,179,180,180)
+                    try await receive(end,179,180,180)
+                    do { _=try await end.confirmEntity(partial.ticket,access:rotated);XCTFail() } catch {}
+                    let waiting=try await end.inspectEntities(rotated)
+                    XCTAssertEqual(waiting.conflicts,Set(ids))
+                    XCTAssertEqual(waiting.heads[ids[0]]?.count,6)
+                    let finalOp=try XCTUnwrap(decisions["windows"]?.op_id)
+                    let final=try await end.prepareCombined(selected.mapValues { _ in finalOp },displayed:waiting,access:rotated)
+                    _=try await end.confirmEntity(final.ticket,access:rotated)
+                    let result=try await end.inspectEntities(rotated)
+                    XCTAssertTrue(result.conflicts.isEmpty)
+                    for row in winner.body.changes { XCTAssertEqual(result.values[row[0]]?.value,row[3]) }
+                    XCTAssertEqual(try result.month("2024-03").operations.count,177)
+                    let after=try EntityLedger(result).totals
+                    XCTAssertEqual(after.knownAssets,68)
+                    XCTAssertEqual(after.balances["bank"],508)
+                    XCTAssertEqual(after.debt,490)
+                    XCTAssertEqual(try result.verifiedImports?.reviewedTotal(result),100)
+                    print("Paired six-way rotated decisions passed")
+                    return
+                }
                 if let destination=environment["CONNOR_PAIR_VOTE_OUTPUT"] {
                     let author=try XCTUnwrap(environment["CONNOR_PAIR_VOTE_AUTHOR"])
                     let own=votes[try XCTUnwrap(names.firstIndex(of:author))]
