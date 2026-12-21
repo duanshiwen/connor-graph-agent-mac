@@ -252,13 +252,19 @@ struct EntityStream: Equatable, Sendable {
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
             guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
-                  ["account","category","mapping","rule","preference","posting","source","budget","claim"].contains(row[1]),
+                  ["account","category","mapping","rule","preference","posting","source","budget","claim","due"].contains(row[1]),
                   !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
             if row[1] == "source" {
                 guard e.affected_ids.count == 1, e.dependencies.isEmpty else { throw FinanceError.invalid }
                 _ = try SourceRevision(row[3], id: row[0])
+            }
+            if row[1] == "due" {
+                let due=try EntityDue(book,row[0],row[3])
+                let deps=e.kind == "entity.resolve" ? [] : Array(due.fields.dropFirst(6))
+                guard e.affected_ids.count==1,!e.parents.isEmpty || due.fields[4]=="open",
+                      e.dependencies==deps else { throw FinanceError.invalid }
             }
             if row[1] == "claim" {
                 let f = try JSONDecoder().decode([String].self, from:Data(row[3].utf8))
@@ -375,6 +381,22 @@ struct EntityStream: Equatable, Sendable {
                     for p in ps {
                         guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
                         else { throw FinanceError.invalid }
+                    }
+                    if row[1] == "due" {
+                        let f=try EntityDue(book,row[0],row[3]).fields
+                        if ops[id]!.kind=="entity.resolve" {
+                            guard ps.contains(where:{ ops[$0]?.body.changes.first?[3]==row[3] }) else { throw FinanceError.invalid }
+                        } else {
+                            for parent in ps {
+                                guard let raw=ops[parent]?.body.changes.first?[3],
+                                      try EntityDue(book,row[0],raw).fields.prefix(4)==f.prefix(4) else { throw FinanceError.invalid }
+                            }
+                            if f.count==7 {
+                                guard ops[root(f[6])]?.body.changes.contains(where:{
+                                    $0[0]==f[5] && $0[1]=="posting" && $0[3] != #"["void"]"#
+                                }) == true else { throw FinanceError.invalid }
+                            }
+                        }
                     }
                     if row[1] == "claim" {
                         if ops[id]!.kind == "entity.resolve" {

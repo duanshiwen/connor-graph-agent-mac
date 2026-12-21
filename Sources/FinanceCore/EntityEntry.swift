@@ -25,7 +25,7 @@ struct EntityEntry: Sendable {
     var archived = false
 
     static func identity(_ book: String, _ type: String, _ key: String) throws -> String {
-        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule","budget","claim"].contains(type),
+        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule","budget","claim","due"].contains(type),
               !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               key.utf8.elementsEqual(key.precomposedStringWithCanonicalMapping.utf8),
               key.rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }

@@ -1,7 +1,53 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
+struct EntityDue: Sendable {
+    let fields:[String]
+    let date,end:String
+    let amount:Int64
+    var suspended=false
+    init(_ book:String,_ id:String,_ value:String) throws {
+        let f=try JSONDecoder().decode([String].self,from:Data(value.utf8))
+        guard (5...7).contains(f.count), try PostingDigests.entityCanonical(Data(value.utf8))==value,
+              (1...32).contains(f[0].utf8.count),f[0].utf8.allSatisfy({ (97...122).contains($0) }),
+              validDate(f[1]+"-01"),let y=Int(f[1].prefix(4)),y<9999,let m=Int(f[1].suffix(2)),
+              let day=Int(f[2]),String(day)==f[2],let n=Int64(f[3]),n>0,n<=999999999999,String(n)==f[3],
+              try EntityEntry.identity(book,"due",f[0]+"/"+f[1])==id else { throw FinanceError.invalid }
+        let start=try FinanceAnalysis.dueDate(year:y,month:m,anchor:day)
+        end=try FinanceAnalysis.dueDate(year:y+m/12,month:m%12+1,anchor:day)
+        switch f[4] {
+        case "open","skip": guard f.count==5 else { throw FinanceError.invalid }
+        case "paid": guard f.count==7,PostingDigests.validID(f[5]),PostingDigests.validID(f[6]) else { throw FinanceError.invalid }
+        case "delay": guard f.count==6,validDate(f[5]),f[5]>start,f[5]<=end else { throw FinanceError.invalid }
+        default: throw FinanceError.invalid
+        }
+        date=f[4]=="delay" ? f[5] : start
+        amount=n
+        fields=f
+    }
+    static func revise(_ view:EntityStream,_ fields:[String]) throws -> EntityStream.Edit {
+        guard fields.count>=5,view.waiting.isEmpty,view.conflicts.isEmpty else { throw FinanceError.invalid }
+        var f=fields
+        if f.count==6,f[4]=="paid",let cell=view.values[f[5]] { f.append(cell.operation) }
+        let key=try EntityEntry.identity(view.bookID,"due",f[0]+"/"+f[1])
+        let value=try PostingDigests.entityCanonical(JSONEncoder().encode(f))
+        _=try EntityDue(view.bookID,key,value)
+        let parents=view.heads[key] ?? []
+        if let old=view.values[key] {
+            guard old.value != value,try EntityDue(view.bookID,key,old.value).fields.prefix(4)==f.prefix(4) else { throw FinanceError.invalid }
+        } else if f[4] != "open" { throw FinanceError.invalid }
+        let op=financeID()
+        var next=view
+        next.values[key] = .init(kind:"due",value:value,operation:op)
+        guard try EntityLedger(next).dues[key]?.suspended==false else { throw FinanceError.invalid }
+        return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:op,command_id:financeID(),
+                     kind:"entity.write",affected_ids:[key],parents:parents,dependencies:Array(f.dropFirst(6)),
+                     body:.init(changes:[[key,"due",parents.joined(separator:","),value]]))
+    }
+}
+
 struct EntityLedger: Sendable {
+    private(set) var dues=[String:EntityDue]()
     let ledger: Ledger
     let totals: Statement
     let names, mappings, rules: [String:String]
@@ -86,7 +132,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -159,6 +205,21 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
+        var uses=[String:Int]()
+        for (id,cell) in view.values where cell.kind=="due" {
+            let row=try EntityDue(view.bookID,id,cell.value)
+            dues[id]=row
+            if row.fields.count==7 { uses[row.fields[5],default:0]+=1 }
+        }
+        for (id,row) in dues where row.fields.count==7 {
+            let f=row.fields
+            guard uses[f[5]]==1,let p=byId[f[5]],p.original_tx_id==nil,p.entries.count==2,
+                  view.values[f[5]]?.operation == (view.aliases[f[6]] ?? f[6]),
+                  p.business_date>=f[1]+"-01",p.business_date<=row.end,
+                  p.entries.contains(where:{ accounts[$0.account] == .asset && $0.amount == -row.amount }),
+                  p.entries.contains(where:{ accounts[$0.account] == .expense && $0.amount == row.amount })
+            else { dues[id]?.suspended=true; continue }
+        }
         var rows = try view.values.values.filter { $0.kind == "claim" }.map {
             try JSONDecoder().decode([String].self,from:Data($0.value.utf8))
         }.filter { $0.count > 1 }
