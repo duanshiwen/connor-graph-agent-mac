@@ -104,6 +104,33 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await fresh.close()
     }
 
+    func testEntityLostReceiptAndAuthenticatedEcho() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self, from: Data(contentsOf: url))
+        let draft = try await local.prepareEntity(JSONEncoder().encode(sample.operations[0]), access: access)
+        let record = try await local.confirmEntity(draft.ticket, access: access)
+        let initial = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        await server.interruptAfterAccepting()
+        do { _ = try await local.sendEntity(access: access, transport: initial); XCTFail() } catch is CancellationError {}
+        await local.lock()
+        let next = try service(), updated = grant(next, version: 2)
+        let client = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        let status = try await next.sendEntity(access: updated, transport: client)
+        XCTAssertEqual(status, .receipt)
+        let delivery = FinanceInbox.Delivery(cursor: "1", deviceId: device, recordId: record.recordId, envelope: record.envelope)
+        let page = FinanceInbox.Page(records: [delivery], nextCursor: "1", highWater: "1", hasMore: false)
+        try await next.receivePage(scope: next.session.scope, after: "0", data: JSONEncoder().encode(page))
+        let verified = try await next.sendEntity(access: updated, transport: client)
+        XCTAssertEqual(verified, .verified)
+        let done = try await next.sendEntity(access: updated, transport: client)
+        XCTAssertNil(done)
+        let offered = await server.offered
+        XCTAssertEqual(offered, [record])
+        updated.revoke()
+        do { _ = try await next.sendEntity(access: updated, transport: client); XCTFail() } catch {}
+    }
+
     func testEncryptedEntityResolutionRechecksChangedHeads() async throws {
         let local = try service(), access = grant(local)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

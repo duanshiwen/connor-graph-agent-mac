@@ -569,6 +569,44 @@ actor FinanceService {
         return draft.record
     }
 
+    func sendEntity(access: ImportSendAccess, transport: SyntheticFinancePull) async throws -> PostingOutbox.Stage? {
+        guard lockFD == -1, !sendingImport, !uploading else { throw FinanceError.denied }
+        sendingImport = true
+        defer { sendingImport = false }
+        let book = try snapshot().bookID, grant = session, scope = session.scope
+        try grant.authorized(writing: true) {}
+        try access.check(grant, book: book, transport: transport)
+        let inbox = try inboxSnapshot()
+        _ = try projectEntities(inbox, book: book, access: access)
+        guard let packet = inbox.pendingEntities?[book]?.first else { return nil }
+        guard let content = access.keys[packet.envelope.keyVersion] else { throw FinanceError.denied }
+        let ledger = file, stamp = fileStamp
+        let result = try await uploadSynthetic(packet, key: content, currentVersion: access.version,
+                                               scope: scope, transport: transport, uncertain: true) {
+            try access.check(grant, book: book, transport: transport)
+            guard FileStamp.read(ledger) == stamp else { throw FinanceError.stale }
+        }
+        switch result {
+        case .conflict: return .conflict
+        case .received(let cursor):
+            return try Self.publication.withLock {
+                try inboxTransaction(write: true) { latest -> PostingOutbox.Stage in
+                    try checkCurrentFile()
+                    try Task.checkCancellation()
+                    try access.check(grant, book: book, transport: transport)
+                    guard latest.pendingEntities?[book]?.first == packet else { throw FinanceError.stale }
+                    if latest.received < cursor { return .receipt }
+                    guard let echo = latest.items[cursor], echo.deviceId == scope.device,
+                          echo.record == packet else { throw FinanceError.corrupt }
+                    _ = try projectEntities(latest, book: book, access: access)
+                    latest.pendingEntities?[book]?.removeFirst()
+                    return .verified
+                }
+            }
+        default: return .attempted
+        }
+    }
+
     private var sourceTicket: ImportSourceReview.Ticket?
 
     private func sourceAudit(_ input: ImportSourceReview.Inputs, journal: Journal,
