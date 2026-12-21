@@ -177,6 +177,27 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(result.values.values.contains { $0.value == "餐饮120" })
     }
 
+    func testReceiptCandidatesKeepDuplicatesAndBindVersion() async throws {
+        let local = try service()
+        for _ in 0..<2 {
+            let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)])
+            let command = Mutation(requestID: financeID(), bookID: seed.bookID, currency: .CNY,
+                                   changes: [Revision(txID: row.id, parent: nil, replacement: row)])
+            let preview = try await local.prepare(command)
+            _ = try await local.confirmFromNativeView(preview)
+        }
+        let text = "日期：2024-02-29\n方向：支出\n金额：38.00"
+        let doc = try await local.prepareOriginal(Data(text.utf8))
+        try await local.confirmOriginal(doc.id)
+        let current = try await local.snapshot()
+        let body = try await local.previewOriginalText(doc.id)
+        XCTAssertEqual(ReceiptFields.matching(body, in: current).count, 2)
+        XCTAssertTrue(ReceiptFields.matching(body+"\n日期：?", in: current).isEmpty)
+        let tx = try XCTUnwrap(current.ledger.transactions.first)
+        do { _ = try await local.prepareOriginalLink(doc.id, transaction: tx.id, attaching: true, expected: financeID()); XCTFail() }
+        catch FinanceError.stale {}
+    }
+
     func testOneTimeBudgetGrantAndMissingData() async throws {
         let local = try service()
         let budget = MonthlyBudget(id: financeID(), firstMonth: "2024-01", lastMonth: "2024-02", expense: nil,

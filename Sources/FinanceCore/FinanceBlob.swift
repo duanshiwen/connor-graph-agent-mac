@@ -220,7 +220,10 @@ private enum OriginalText {
                 }
             }
         } else {
-            result = try recognize(image(bytes))
+            if bytes.count <= 65536, let text = String(data: bytes, encoding: .utf8),
+               !text.utf8.contains(0), !ReceiptFields(text).fields.isEmpty {
+                result = text
+            } else { result = try recognize(image(bytes)) }
         }
         guard !result.isEmpty, result.utf8.count <= 65536 else { throw FinanceError.invalid }
         return result
@@ -330,5 +333,32 @@ struct ReceiptFields: Sendable {
         }
         fields = Array(accepted.prefix(20))
         truncated = accepted.count > 20
+    }
+}
+
+extension ReceiptFields {
+    static func matching(_ text: String, in journal: Journal) -> [Posting] {
+        let parsed = ReceiptFields(text)
+        guard journal.ledger.currency == .CNY, !parsed.truncated, parsed.fields.count == 3,
+              !text.unicodeScalars.contains(where: {
+                  $0.properties.generalCategory == .format ||
+                  ($0.properties.generalCategory == .control && ![9,10,13].contains($0.value))
+              }) else { return [] }
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        func unique(_ label: String) -> String? {
+            guard lines.filter({ $0.hasPrefix(label) }).count == 1 else { return nil }
+            return parsed.fields.first { $0.label == label }?.value
+        }
+        guard let day = unique("日期"), let direction = unique("方向"), let raw = unique("金额"),
+              let value = try? Currency.CNY.parse(raw) else { return [] }
+        let expense = direction == "支出"
+        let accounts = journal.ledger.accounts
+        return journal.ledger.transactions.filter { row in
+            guard row.entries.count == 2, row.business_date == day, row.original_tx_id == nil,
+                  row.entries.contains(where: { accounts[$0.account] == .asset || accounts[$0.account] == .liability })
+            else { return false }
+            return row.entries.contains { accounts[$0.account] == (expense ? .expense : .income) &&
+                $0.amount == (expense ? value : -value) }
+        }.sorted { $0.id < $1.id }
     }
 }

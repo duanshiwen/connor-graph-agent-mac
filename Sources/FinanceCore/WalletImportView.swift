@@ -235,6 +235,7 @@ struct OriginalLibrary: View {
     @State private var mailAvailable = false
     @State private var selected = ""
     @State private var recognized = ""
+    @State private var recognizedDocument = ""
     @State private var previewID = ""
     @State private var draft: FinanceService.OriginalPreview?
     @State private var ids = [String]()
@@ -330,9 +331,20 @@ struct OriginalLibrary: View {
                         linkSection
                     }
                     Section("本机文字预览") {
-                        Text("仅在点击后读取文字，不自动入账。支持最多 8 页未加密 PDF，或 1600 万像素以内的单张 PNG、JPEG、HEIC。识别结果请对照原件核实。")
+                        Text("仅在点击后读取文字，不自动入账。支持最多 8 页未加密 PDF，1600 万像素以内的单张 PNG、JPEG、HEIC，或带明确标签的 64 KiB 以内纯文本。识别结果请对照原件核实。")
                         if !recognized.isEmpty {
                             ReceiptTextPreview(id: previewID, text: recognized).privacySensitive()
+                            let candidates = ReceiptFields.matching(recognized, in: journal)
+                            Text("同日同额同向候选 \(candidates.count) 笔。请逐笔核对，未自动关联。")
+                            ForEach(candidates, id: \.id) { row in
+                                if journal.originalLinks[recognizedDocument]?[row.id] == nil,
+                                   let head = journal.heads[row.id] {
+                                    Button("预览关联 " + String(row.id.suffix(8)) + " · " + row.entries.map(\.account).joined(separator: " / ")) {
+                                        let document = recognizedDocument
+                                        Task { await model.reviewOriginal(document, transaction: row.id, attaching: true, expected: head) }
+                                    }.frame(minHeight: 48)
+                                }
+                            }
                             Button("关闭预览") { recognized = "" }.frame(minHeight: 48)
                         }
                     }
@@ -344,6 +356,7 @@ struct OriginalLibrary: View {
                                     let value = try await service.previewOriginalText(id)
                                     guard generation == token, !model.locked, !model.hidden else { return }
                                     previewID = String(id.prefix(12))
+                                    recognizedDocument = id
                                     recognized = value
                                 }
                             }.frame(minHeight: 48)
