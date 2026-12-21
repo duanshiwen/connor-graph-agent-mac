@@ -60,7 +60,9 @@ extension ImportSourceReview {
 
 extension FrozenEntityEvidence.Audit {
     // Replay stored, authenticated inputs without loading or issuing a device credential.
-    func verify(_ journal: Journal) throws {
+    func verify(_ journal: Journal) throws { _ = try projection(journal) }
+
+    func projection(_ journal: Journal) throws -> EntityStream {
         let seed = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
                            accounts: journal.ledger.accounts, liquid: journal.liquid, bookID: journal.bookID)
         var edits = [Data](), batches = [String:[(ImportBatchEvent,String)]]()
@@ -76,7 +78,20 @@ extension FrozenEntityEvidence.Audit {
                 batches[event.header.batch, default: []].append((event,item.record))
             }
         }
+        if let localChanges {
+            guard !localChanges.isEmpty, inputs.count + localChanges.count <= 16384 else { throw FinanceError.corrupt }
+            let original = try edits.map { try EntityStream.parse($0, book: journal.bookID) }
+            var operations = Set(original.map(\.op_id)), commands = Set(original.map(\.command_id))
+            for bytes in localChanges {
+                let edit = try EntityStream.parse(bytes, book: journal.bookID)
+                guard edit.kind == "entity.write", edit.body.changes.count == 1, edit.body.changes[0][1] == "posting",
+                      operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
+                else { throw FinanceError.corrupt }
+            }
+            edits += localChanges
+        }
         let view = try EntityStream.replay(edits, book: journal.bookID)
+        if localChanges != nil { _ = try EntityLedger(view) }
         var sources = [String:[ImportSourceReview.Member]]()
         var seen = Set<String>(), operations = Set<String>(), commands = Set<String>()
         var complete = !batches.isEmpty
@@ -104,6 +119,7 @@ extension FrozenEntityEvidence.Audit {
         }
         let result = try complete && view.waiting.isEmpty ? ImportSourceReview(groups: groups,total: base).reviewedTotal(view) : nil
         guard result == reviewed else { throw FinanceError.corrupt }
+        return view
     }
 }
 #endif

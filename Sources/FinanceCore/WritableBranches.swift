@@ -30,6 +30,11 @@ actor WritableBranches {
     private var head: Head?
     private var stamp: Data?
     private var busy = false
+    struct LocalPreview: Sendable {
+        let token: String
+        let detail: String
+    }
+    private var localDraft: (preview: LocalPreview, next: Entry, prior: Data, expires: ContinuousClock.Instant)?
     private var draft: (preview: Preview, next: Entry, prior: Data?, target: Data, expires: ContinuousClock.Instant)?
 
     init(session: FinanceSession, root: URL, master: SymmetricKey, book: String) throws {
@@ -63,6 +68,7 @@ actor WritableBranches {
         guard !busy, lease >= 0 else { throw FinanceError.stale }
         active?.session.revoke()
         active = nil
+        localDraft = nil
         draft = nil
         Darwin.close(lease)
         lease = -1
@@ -112,6 +118,84 @@ actor WritableBranches {
         return next
     }
 
+    func localSummary() async throws -> String {
+        try check()
+        guard let entry = head?.current, let audit = entry.frozen?.audit else { throw FinanceError.denied }
+        busy = true
+        defer { busy = false }
+        let copy = try service(entry)
+        defer { copy.session.revoke() }
+        _ = try await copy.verifyBranch(entry.documents)
+        let ledger = try EntityLedger(audit.projection(await copy.snapshot()))
+        let rows = ledger.ledger.transactions.suffix(50).map { tx in
+            let lines = tx.entries.map { "\($0.account) \($0.amount)" }.joined(separator: " / ")
+            return "\(tx.business_date) · \(tx.id) · \(lines)"
+        }
+        try session.authorized {}
+        return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
+            ledger.names.keys.sorted().joined(separator: "、") + "\n" + rows.joined(separator: "\n")
+    }
+
+    func prepareLocal(_ input: EntityEntry) async throws -> LocalPreview {
+        try check()
+        draft = nil
+        localDraft = nil
+        guard let entry = head?.current, let frozen = entry.frozen, var audit = frozen.audit,
+              input.kind != .setup, !input.kind.maintenance else { throw FinanceError.denied }
+        busy = true
+        defer { busy = false }
+        let prior = try Self.digest(folder(entry))
+        let copy = try service(entry)
+        defer { copy.session.revoke() }
+        let summary = try await copy.verifyBranch(entry.documents)
+        let journal = try await copy.snapshot()
+        let before = try audit.projection(journal)
+        let edit = try input.edit(before, journal: journal)
+        var changes = audit.localChanges ?? []
+        changes.append(try JSONEncoder().encode(edit))
+        audit.localChanges = changes
+        let after = try EntityLedger(audit.projection(journal))
+        let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit)
+        try updated.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
+        let next = Entry(id: entry.id, source: entry.source, proof: entry.proof,
+                         documents: summary.originalIDs ?? entry.documents, frozen: updated)
+        let row = edit.body.changes[0]
+        let previous = before.values[row[0]]?.value ?? "新增"
+        let detail = "\(row[0]) · \(previous) → \(row[3])\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。仅在独立副本续记，不会发送。"
+        try session.authorized(writing: true) {}
+        let result = LocalPreview(token: financeID(), detail: detail)
+        localDraft = (result, next, prior, .now.advanced(by: .seconds(300)))
+        return result
+    }
+
+    func cancelLocal(_ token: String) {
+        if localDraft?.preview.token == token { localDraft = nil }
+    }
+
+    func confirmLocal(_ token: String) async throws {
+        try check()
+        guard let pending = localDraft, pending.preview.token == token, pending.next.id == head?.current.id
+        else { throw FinanceError.stale }
+        localDraft = nil
+        busy = true
+        defer { busy = false }
+        let next = try service(pending.next)
+        _ = try await next.verifyBranch(pending.next.documents)
+        let update = Head(current: pending.next, previous: head?.previous)
+        let encrypted = try AES.GCM.seal(JSONEncoder().encode(update), using: key, authenticating: binding)
+        guard let raw = encrypted.combined else { throw FinanceError.corrupt }
+        let pointer = root.appendingPathComponent("head")
+        try FinanceService.publishBranch(session) {
+            guard try Data(contentsOf: pointer) == stamp, try Self.digest(folder(pending.next)) == pending.prior,
+                  !Task.isCancelled, ContinuousClock.now < pending.expires else { throw FinanceError.stale }
+            try raw.write(to: pointer, options: .atomic)
+            active?.session.revoke()
+            active = next
+            stamp = raw
+            head = update
+        }
+    }
+
     private func proof(_ id: String, _ material: String) -> Data {
         Data(HMAC<SHA256>.authenticationCode(for: Data(material.utf8), using:
             HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(id.utf8), info: Data("rollback".utf8), outputByteCount: 32)))
@@ -119,6 +203,7 @@ actor WritableBranches {
 
     func prepare(_ archive: Data, material: String) async throws -> Preview {
         try check()
+        localDraft = nil
         busy = true
         draft = nil
         defer { busy = false }
@@ -144,6 +229,7 @@ actor WritableBranches {
 
     func prepareRollback(material: String) async throws -> Preview {
         try check()
+        localDraft = nil
         draft = nil
         guard let head, let entry = head.previous, entry.proof == proof(entry.id, material) else { throw FinanceError.denied }
         busy = true

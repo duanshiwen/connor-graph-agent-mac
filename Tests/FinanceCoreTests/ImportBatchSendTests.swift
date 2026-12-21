@@ -53,6 +53,51 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         return try await local.confirmFromNativeView(preview)
     }
 
+    func testRecoveredLedgerContinuesLocallyWithoutReissuingOriginals() async throws {
+        let host = try service(), access = grant(host)
+        let setup = try await host.prepareSharedEntry(.init(kind: .setup), access: access)
+        let initial = try await host.confirmEntity(setup.ticket, access: access)
+        let draft = try await host.beginReviewedBackup(includingOriginals: true, access: access)
+        let archive = try await host.confirmLocalBackup(id: draft.id, reentered: draft.material)
+        let path = root.appendingPathComponent("branches")
+        let lab = try WritableBranches(session: host.session, root: path, master: master, book: seed.bookID)
+        let stage = try await lab.prepare(archive, material: draft.material)
+        try await lab.confirm(stage.token)
+        let old = try await lab.current()
+        let input = EntityEntry(kind: .expense, date: "2024-02-29", funding: "bank", other: "food", minor: "123")
+        let cancelled = try await lab.prepareLocal(input)
+        await lab.cancelLocal(cancelled.token)
+        do { try await lab.confirmLocal(cancelled.token); XCTFail() } catch {}
+        let transaction = try await lab.prepareLocal(input)
+        try await lab.confirmLocal(transaction.token)
+        do { _ = try await old.snapshot(); XCTFail() } catch {}
+        do { try await lab.confirmLocal(transaction.token); XCTFail() } catch {}
+        let other = try await lab.prepare(archive, material: draft.material)
+        try await lab.confirm(other.token)
+        let zero = try await lab.localSummary()
+        XCTAssertTrue(zero.contains("费用 0"))
+        let back = try await lab.prepareRollback(material: draft.material)
+        try await lab.confirm(back.token)
+        let active = try await lab.current()
+        let copy = try await active.beginLocalBackup(includingOriginals: true)
+        let sealed = try await active.confirmLocalBackup(id: copy.id, reentered: copy.material)
+        let again = try await lab.prepare(sealed, material: copy.material)
+        try await lab.confirm(again.token)
+        try await lab.close()
+        let reopened = try WritableBranches(session: host.session, root: path, master: master, book: seed.bookID)
+        let summary = try await reopened.localSummary()
+        XCTAssertTrue(summary.contains("费用 123"))
+        let final = try await reopened.current()
+        let local = try await final.beginLocalBackup()
+        let package = try await final.confirmLocalBackup(id: local.id, reentered: local.material)
+        let payload = try JSONDecoder().decode(AppleBackup.self, from: BackupContainer.open(package, material: local.material))
+        XCTAssertEqual(payload.frozen?.packets, [initial])
+        XCTAssertEqual(payload.frozen?.audit?.localChanges?.count, 1)
+        let inbox = try await final.inboxSnapshot()
+        XCTAssertNil(inbox.pendingEntities)
+        try await reopened.close()
+    }
+
     func testPendingEntitiesRemainOpaqueAndDormantThroughBranchReexport() async throws {
         let host = try service(), access = grant(host)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

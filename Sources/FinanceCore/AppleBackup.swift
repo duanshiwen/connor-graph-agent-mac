@@ -140,6 +140,7 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
         }
         let inputs: [Input]
         let reviewed: Int64?
+        var localChanges: [Data]? = nil
     }
     let audit: Audit?
     let receipts: [Receipt]?
