@@ -4,6 +4,7 @@ struct NativeRead: Sendable {
     let tool,alias,from,until:String
     let accounts,categories:[String:String]
     var preference:String?
+    var tags:[String:String]=[:]
     var metrics:[String]=[]
     var evidence:String?
     var selected:Set<String>?
@@ -108,6 +109,13 @@ struct NativeRead: Sendable {
             switch preference {
             case "display":return Result(lines:[journal.preferences.grain == .week ? "按周":"按日"])
             case "category":return Result(lines:categories.keys.sorted())
+            case "tag":
+                guard (1...256).contains(tags.count),Set(tags.values).count==tags.count else { throw FinanceError.denied }
+                let values=try tags.keys.sorted().map { alias -> String in
+                    guard BookingIntent.validID(alias),let item=journal.preferences.labels?.items.first(where:{ $0.id==tags[alias] }) else { throw FinanceError.stale }
+                    return alias+" · "+item.name+(item.archived ? "（已归档）":"")
+                }
+                return Result(lines:values)
             default:throw FinanceError.invalid
             }
         case "finance.summary":

@@ -27,10 +27,84 @@ struct BookPreferences: Codable, Equatable, Sendable {
             a.category == b.category && a.priority == b.priority && a.enabled == b.enabled
         }
     }
+    struct Label: Codable, Identifiable, Equatable, Sendable {
+        var id=financeID()
+        let name:String
+        var archived=false
+    }
+
+    struct Association: Codable, Equatable, Sendable {
+        let label,transaction,version:String
+    }
+
+    struct Labels: Codable,Equatable,Sendable {
+        var items:[Label]=[]
+        var links:[Association]=[]
+
+        func validate(from prior:Self,in journal:Journal) throws {
+            guard items.count<=256,links.count<=4096 else { throw FinanceError.invalid }
+            var names=Set<String>(),ids=Set<String>(),changes=0
+            var old=Dictionary(uniqueKeysWithValues:prior.items.map { ($0.id,$0) })
+            for item in items {
+                guard let uuid=UUID(uuidString:item.id),uuid.uuidString.lowercased()==item.id,
+                      uuid.uuid.6>>4==4,uuid.uuid.8>>6==2,ids.insert(item.id).inserted,
+                      (1...80).contains(item.name.unicodeScalars.count),
+                      item.name.trimmingCharacters(in:.whitespacesAndNewlines)==item.name,
+                      item.name.utf8.elementsEqual(item.name.precomposedStringWithCanonicalMapping.utf8),
+                      item.name.rangeOfCharacter(from:.controlCharacters)==nil,names.insert(item.name.lowercased()).inserted
+                else { throw FinanceError.invalid }
+                if let previous=old.removeValue(forKey:item.id) {
+                    guard previous.name==item.name else { throw FinanceError.invalid }
+                    if previous.archived != item.archived { changes+=1 }
+                } else {
+                    guard !item.archived else { throw FinanceError.invalid }
+                    changes+=1
+                }
+            }
+            guard old.isEmpty else { throw FinanceError.invalid }
+            let enabled=Set(items.filter { !$0.archived }.map(\.id))
+            let active=Set(journal.ledger.transactions.map(\.id))
+            var existing=Dictionary(uniqueKeysWithValues:prior.links.map { ([$0.label,$0.transaction],$0.version) })
+            var used=Set<[String]>()
+            for link in links {
+                let key=[link.label,link.transaction]
+                guard ids.contains(link.label),used.insert(key).inserted else { throw FinanceError.invalid }
+                if existing.removeValue(forKey:key)==link.version { continue }
+                guard enabled.contains(link.label),active.contains(link.transaction),journal.heads[link.transaction]==link.version
+                else { throw FinanceError.stale }
+                changes+=1
+            }
+            guard changes+existing.count<=1 else { throw FinanceError.invalid }
+        }
+    }
+    var labels:Labels?
+    var suggestedCategory:String?
+    var suggestedTag:String?
+    var parents:[String:String]?
+
     var grain = Grain.day
     var rules: [Rule] = []
 
     func validate(in journal: Journal) throws {
+        let old=journal.preferences.labels
+        let prior=journal.preferences.parents ?? [:]
+        let tree=parents ?? [:]
+        guard Set(prior.keys).union(tree.keys).filter({ prior[$0] != tree[$0] }).count<=1,
+              tree.count<=journal.ledger.accounts.count else { throw FinanceError.invalid }
+        var complete=Set<String>()
+        for child in tree.keys {
+            guard let type=journal.ledger.accounts[child],type == .expense || type == .income else { throw FinanceError.invalid }
+            var seen=Set<String>(),node=child
+            while !complete.contains(node),let parent=tree[node] {
+                guard seen.insert(node).inserted,journal.ledger.accounts[parent]==type else { throw FinanceError.invalid }
+                node=parent
+            }
+            complete.formUnion(seen)
+        }
+        guard old==nil || labels != nil else { throw FinanceError.invalid }
+        try labels?.validate(from:old ?? .init(),in:journal)
+        if let tag=suggestedTag,labels?.items.contains(where:{ $0.id==tag && !$0.archived }) != true { throw FinanceError.invalid }
+        if let key=suggestedCategory,journal.ledger.accounts[key] != .expense || journal.archived.contains(key) { throw FinanceError.invalid }
         guard rules.count <= 256 else { throw FinanceError.invalid }
         var ids = Set<String>(), priorities = Set<Int>()
         for row in rules {
@@ -54,11 +128,14 @@ struct BookPreferences: Codable, Equatable, Sendable {
     func suggestion(for booking: Booking, in journal: Journal) -> String? {
         guard booking.correction == nil, booking.kind == .expense, booking.counterparty.isEmpty,
               Self.funding(booking.account, in: journal) else { return nil }
-        return rules.filter {
+        let explicit=rules.filter {
             $0.enabled && ($0.funding == "*" || $0.funding == booking.account) &&
             $0.merchant.utf8.elementsEqual(booking.merchant.utf8) &&
             journal.ledger.accounts[$0.category] == .expense && !journal.archived.contains($0.category)
         }.min { $0.priority < $1.priority }?.category
+        if let explicit { return explicit }
+        guard let code=suggestedCategory,journal.ledger.accounts[code] == .expense,!journal.archived.contains(code) else { return nil }
+        return code
     }
 }
 
@@ -77,21 +154,33 @@ extension BookPreferences.Rule {
 
 extension BookPreferences {
     init(from decoder: Decoder) throws {
-        try PreferenceField.check(decoder, allowed: ["grain", "rules"])
+        try PreferenceField.check(decoder, allowed: ["grain", "rules", "labels", "suggestedCategory", "suggestedTag", "parents"])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         grain = try values.decode(Grain.self, forKey: .grain)
         rules = try values.decode([Rule].self, forKey: .rules)
+        labels=try values.decodeIfPresent(Labels.self,forKey:.labels)
+        suggestedCategory=try values.decodeIfPresent(String.self,forKey:.suggestedCategory)
+        suggestedTag=try values.decodeIfPresent(String.self,forKey:.suggestedTag)
+        parents=try values.decodeIfPresent([String:String].self,forKey:.parents)
     }
 }
 
-struct PreferenceRevision: Codable, Equatable, Sendable {
+final class PreferenceRevision: Codable, Equatable, Sendable {
     enum Action: String, Codable, Sendable { case replace }
     let action: Action
     let parent: String?
     let snapshot: BookPreferences
-}
 
-extension PreferenceRevision {
+    init(action: Action, parent: String?, snapshot: BookPreferences) {
+        self.action = action
+        self.parent = parent
+        self.snapshot = snapshot
+    }
+
+    static func == (lhs: PreferenceRevision, rhs: PreferenceRevision) -> Bool {
+        lhs.action == rhs.action && lhs.parent == rhs.parent && lhs.snapshot == rhs.snapshot
+    }
+
     init(from decoder: Decoder) throws {
         try PreferenceField.check(decoder, allowed: ["action", "parent", "snapshot"])
         let values = try decoder.container(keyedBy: CodingKeys.self)

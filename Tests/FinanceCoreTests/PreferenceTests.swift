@@ -4,6 +4,90 @@ import CryptoKit
 @testable import FinanceCore
 
 final class PreferenceTests: XCTestCase, @unchecked Sendable {
+    func testManyLabelsStayBoundToReviewedPostings() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        func write(_ id:String,_ amount:Int64) throws {
+            let row=try Posting(id:id,business_date:"2024-02-29",entries:[Entry("food",amount),Entry("bank",-amount)])
+            let op=Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+                            changes:[Revision(txID:id,parent:journal.heads[id],replacement:row)])
+            _=try journal.apply(op,sync:false)
+        }
+        func apply(_ labels:BookPreferences.Labels) throws {
+            let next=BookPreferences(labels:labels,grain:.week,rules:[])
+            let revision=PreferenceRevision(action:.replace,parent:journal.preferenceHistory.first?.id,snapshot:next)
+            let op=Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[],preferences:revision)
+            _=try journal.apply(op,sync:false)
+        }
+        try write("a",100)
+        try write("b",123)
+        var labels=BookPreferences.Labels()
+        let a=BookPreferences.Label(name:"项目"),b=BookPreferences.Label(name:"差旅")
+        labels.items=[a,b]
+        XCTAssertThrowsError(try apply(labels))
+        labels.items=[a]
+        try apply(labels)
+        labels.items.append(.init(name:"项目"))
+        XCTAssertThrowsError(try apply(labels))
+        labels.items=[a,b]
+        try apply(labels)
+        for (tag,id) in [(a,"a"),(a,"b"),(b,"a")] {
+            labels.links.append(.init(label:tag.id,transaction:id,version:try XCTUnwrap(journal.heads[id])))
+            try apply(labels)
+        }
+        let allowed=LocalReviewPermission.suggestion(alias:"t",scope:"tag",target:a.id,parent:journal.preferenceHistory.first?.id)
+        let raw=Data(#"{"tool":"finance.preference.prepare","arguments":{"change":{"action":"set","scope":"tag","value_id":"t"}}}"#.utf8)
+        let hint=try allowed.draft(raw,in:journal)
+        _=try journal.apply(hint.command,sync:false)
+        XCTAssertEqual(journal.preferences.suggestedTag,a.id)
+        XCTAssertThrowsError(try allowed.draft(raw,in:journal))
+        let read=NativeRead(tool:"finance.preference.list",alias:"bk",from:"2024-02-01",until:"2024-03-01",
+                            accounts:[:],categories:[:],preference:"tag",tags:["t":a.id])
+        var filter:Data?
+        let request=Data(#"{"tool":"finance.preference.list","arguments":{"scope":"tag"}}"#.utf8)
+        let response=try read.render(request,journal,cursor:nil,offset:0,filter:&filter)
+        XCTAssertEqual(response.lines,["t · 项目"])
+        let old=labels.links[0]
+        try write("a",400)
+        XCTAssertNotEqual(old.version,journal.heads["a"])
+        labels.links[0] = .init(label:a.id,transaction:"a",version:try XCTUnwrap(journal.heads["a"]))
+        try apply(labels)
+        labels.links.removeLast()
+        try apply(labels)
+        labels.items[0].archived=true
+        try apply(labels)
+        var bad=labels
+        bad.links[0]=old
+        XCTAssertThrowsError(try apply(bad))
+        let bytes=try JSONEncoder().encode(journal)
+        let restored=try JSONDecoder().decode(Journal.self,from:bytes).verifiedReplay()
+        XCTAssertEqual(restored.preferences.labels,labels)
+        XCTAssertEqual(try restored.summary().expense,523)
+    }
+
+    func testCategoryGroupsRejectCyclesAndCrossDirection() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense,
+                            "meal":.expense,"spend":.expense,"salary":.income],liquid:["bank"])
+        func move(_ child:String,_ parent:String?) throws {
+            var prefs=journal.preferences
+            var tree=prefs.parents ?? [:]
+            tree[child]=parent
+            prefs.parents=tree
+            let action=PreferenceRevision(action:.replace,parent:journal.preferenceHistory.first?.id,snapshot:prefs)
+            let cmd=Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[],preferences:action)
+            _=try journal.apply(cmd,sync:false)
+        }
+        try move("meal","food")
+        try move("food","spend")
+        XCTAssertThrowsError(try move("spend","meal"))
+        XCTAssertThrowsError(try move("spend","salary"))
+        XCTAssertThrowsError(try move("meal","meal"))
+        try move("food",nil)
+        let restored=try journal.verifiedReplay()
+        XCTAssertEqual(restored.preferences.parents,["meal":"food"])
+        XCTAssertEqual(restored.preferenceHistory.count,3)
+        XCTAssertTrue(restored.ledger.transactions.isEmpty)
+    }
+
     private struct Fixture: Decodable {
         let grain: BookPreferences.Grain
         let rules: [BookPreferences.Rule]

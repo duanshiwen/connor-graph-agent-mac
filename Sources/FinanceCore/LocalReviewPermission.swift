@@ -10,6 +10,7 @@ struct ClaimPermission: Sendable {
 
 enum LocalReviewPermission:Sendable {
     case display(String,BookPreferences.Grain,String?)
+    case suggestion(alias:String,scope:String,target:String,parent:String?)
     case removeRule(String,String,String?)
     case claim(ClaimPermission)
     var tool:String {
@@ -27,6 +28,21 @@ enum LocalReviewPermission:Sendable {
         let detail:String
         let revision=journal.preferenceHistory.first?.id
         switch self {
+        case let .suggestion(alias,scope,target,parent):
+            guard parent==revision,BookingIntent.validID(alias),
+                  change==["action":"set","scope":scope,"value_id":alias] else { throw FinanceError.denied }
+            switch scope {
+            case "tag":
+                guard preferences.suggestedTag != target,
+                      let tag=preferences.labels?.items.first(where:{ $0.id==target && !$0.archived }) else { throw FinanceError.denied }
+                preferences.suggestedTag=target
+                detail="仅在新支出草稿提示标签 "+tag.name+"，不自动关联"
+            case "category":
+                guard preferences.suggestedCategory != target else { throw FinanceError.invalid }
+                preferences.suggestedCategory=target
+                detail="没有匹配商户时仅在新支出草稿建议分类 "+target
+            default:throw FinanceError.invalid
+            }
         case .display(let alias,let grain,let parent):
             guard parent==revision,BookingIntent.validID(alias),grain != preferences.grain,
                   change==["action":"set","scope":"display","value_id":alias] else { throw FinanceError.denied }

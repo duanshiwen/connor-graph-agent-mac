@@ -667,6 +667,9 @@ struct FinanceWorkspace: View {
                 }
                 if model.form.kind == .expense, model.form.correction == nil {
                     TextField("商户（仅用于本账本分类建议）", text: $vm.form.merchant)
+                    if let id=j.preferences.suggestedTag,let tag=j.preferences.labels?.items.first(where:{ $0.id==id && !$0.archived }) {
+                        Text("建议标签 "+tag.name+"，记账后可在本账本设置中核对并关联。")
+                    }
                     if let suggestion = j.preferences.suggestion(for: model.form, in: j) {
                         Button("采用建议分类 · " + suggestion) {
                             model.form.counterparty = suggestion
