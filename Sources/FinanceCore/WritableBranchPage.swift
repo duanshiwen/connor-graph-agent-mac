@@ -18,6 +18,7 @@ struct WritableBranchPage: View {
     @Environment(\.scenePhase) private var scene
     @State private var copies = [String]()
     @State private var selectedCopy = ""
+    @State private var history = [String]()
     @State private var continuing = false
     @State private var busy = false
     @State private var child: FinanceViewModel?
@@ -50,6 +51,7 @@ struct WritableBranchPage: View {
         message = ""
         copies = []
         selectedCopy = ""
+        history = []
         child?.lock()
         child = nil
     }
@@ -62,9 +64,11 @@ struct WritableBranchPage: View {
                 Text("共享复核输入 \(summary.frozenInputCount) 条。")
                 Text("待封装 \(summary.pendingCount) 项，冻结密文 \(summary.frozenCount) 条，其中待核对 \(summary.frozenAwaiting) 条、原设备已核验 \(summary.frozenVerified) 条。仅保留历史，不发送。")
                 Text("操作 \(summary.operationCount) 项 · 有效流水 \(summary.postingCount) 笔 · 原件 \(summary.originalIDs?.count ?? 0) 件")
-                Button(preview.rollback ? "确认切回前一分支" : "确认切换到可写副本") {
+                Text("目标分支 " + preview.destination).privacySensitive()
+                Button(preview.rollback ? "确认切回所选分支" : "确认切换到可写副本") {
                     perform {
                         try await branches.confirm(preview.token)
+                        history = []
                         self.preview = nil
                         message = "已切换独立分支。"
                     }
@@ -135,6 +139,14 @@ struct WritableBranchPage: View {
                                 preview=try await branches.prepareGraphs(data,material:key,template:journal,includeFrozen:include)
                             }
                         }
+                }
+                Button("读取已激活的历史分支") {
+                    perform { history = try await branches.historyIDs() }
+                }.frame(minHeight: 48)
+                ForEach(history, id: \.self) { id in
+                    Button("核验并预览切回 " + id) {
+                        perform { preview = try await branches.prepareRollback(material: key, destination: id) }
+                    }.disabled(key.isEmpty).privacySensitive().frame(minHeight: 48)
                 }
                 Button("用前一分支的恢复码预览切回") {
                     perform { preview = try await branches.prepareRollback(material: key) }

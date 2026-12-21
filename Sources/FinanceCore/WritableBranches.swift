@@ -26,11 +26,15 @@ actor WritableBranches {
     private struct Head: Codable {
         let current: Entry
         let previous: Entry?
+        let older: [Entry]?
+
+        var history: [Entry] { [previous].compactMap { $0 } + (older ?? []) }
     }
     struct Preview: Sendable {
         let token: String
         let summary: BackupSummary
         let rollback: Bool
+        let destination: String
     }
     private let session: FinanceSession
     private let root: URL
@@ -408,7 +412,7 @@ actor WritableBranches {
             let bytes=try await next.readOriginal(document)
             guard link.matches(bytes) else { throw FinanceError.stale }
         }
-        let update = Head(current: pending.next, previous: head?.previous)
+        let update = Head(current: pending.next, previous: head?.previous, older: head?.older)
         let encrypted = try AES.GCM.seal(JSONEncoder().encode(update), using: key, authenticating: binding)
         guard let raw = encrypted.combined else { throw FinanceError.corrupt }
         let pointer = root.appendingPathComponent("head")
@@ -503,11 +507,24 @@ actor WritableBranches {
         return try await stage(next, entry, prior, false)
     }
 
-    func prepareRollback(material: String) async throws -> Preview {
+    func historyIDs() throws -> [String] {
+        try check()
+        guard let head else { return [] }
+        guard try Data(contentsOf: root.appendingPathComponent("head")) == stamp else { throw FinanceError.stale }
+        let ids = head.history.map { $0.id }
+        guard !ids.contains(head.current.id), Set(ids).count == ids.count else { throw FinanceError.corrupt }
+        return ids
+    }
+
+    func prepareRollback(material: String, destination: String? = nil) async throws -> Preview {
         try check()
         localDraft = nil
         draft = nil
-        guard let head, let entry = head.previous, entry.proof == proof(entry.id, material) else { throw FinanceError.denied }
+        let ids = try historyIDs()
+        guard let head, let target = destination ?? ids.first, let index = ids.firstIndex(of: target)
+        else { throw FinanceError.denied }
+        let entry = head.history[index]
+        guard entry.proof == proof(entry.id, material) else { throw FinanceError.denied }
         busy = true
         defer { busy = false }
         let next = try service(entry)
@@ -517,7 +534,7 @@ actor WritableBranches {
 
     private func stage(_ next: FinanceService, _ entry: Entry, _ prior: Data?, _ rollback: Bool) async throws -> Preview {
         let summary = try await next.verifyBranch(entry.documents)
-        let preview = Preview(token: financeID(), summary: summary, rollback: rollback)
+        let preview = Preview(token: financeID(), summary: summary, rollback: rollback, destination: entry.id)
         draft = (preview, entry, prior, try Self.digest(folder(entry)), .now.advanced(by: .seconds(300)))
         return preview
     }
@@ -550,7 +567,8 @@ actor WritableBranches {
             prior = Entry(id: previous.id, source: previous.source, proof: previous.proof,
                           documents: summary.originalIDs ?? previous.documents, frozen: previous.frozen)
         }
-        let updated = Head(current: draft.next, previous: prior)
+        let older = head?.history.filter { $0.id != draft.next.id }
+        let updated = Head(current: draft.next, previous: prior, older: older)
         let box = try AES.GCM.seal(JSONEncoder().encode(updated), using: key, authenticating: binding)
         guard let raw = box.combined else { throw FinanceError.corrupt }
         let pointer = root.appendingPathComponent("head")

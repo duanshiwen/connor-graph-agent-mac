@@ -316,7 +316,22 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await add(c)
         let final = try await c.snapshot()
         XCTAssertEqual(final.history.count, 4)
+        let third = try await fresh.prepare(raw, material: backup.material)
+        try await fresh.confirm(third.token)
         try await fresh.close()
+        let restarted = try coordinator()
+        let history = try await restarted.historyIDs()
+        XCTAssertEqual(history, [first.destination, second.destination])
+        do { _ = try await restarted.prepareRollback(material: backup.material, destination: third.destination); XCTFail() } catch {}
+        let selected = try await restarted.prepareRollback(material: backup.material, destination: second.destination)
+        XCTAssertEqual(selected.summary.operationCount,1)
+        try await restarted.confirm(selected.token)
+        let again = try await restarted.prepareRollback(material: backup.material)
+        XCTAssertEqual(again.destination, third.destination)
+        try await restarted.confirm(again.token)
+        let last = try await restarted.prepareRollback(material: backup.material, destination: first.destination)
+        XCTAssertEqual(last.summary.operationCount,4)
+        try await restarted.close()
     }
 
     func testAmendAndVoidSharedEntriesWithLiveRefund() async throws {
