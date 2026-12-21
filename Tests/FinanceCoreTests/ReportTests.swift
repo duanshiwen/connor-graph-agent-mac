@@ -20,6 +20,66 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testInvestmentTranslationAcrossLiquidation() throws {
+        struct Sample: Decodable {
+            let base,display:Currency
+            let rates,events:[[String]]
+            let opening,price:[String]
+            let february,march:[String:Int64]
+        }
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"portfolio-fx-v1",withExtension:"json"))
+        let f=try JSONDecoder().decode(Sample.self,from:Data(contentsOf:url))
+        var j=Journal(currency:f.base,timezone:"Asia/Shanghai",accounts:["bank":.asset,"broker":.asset,"gain":.income,"opening":.equity],liquid:["bank"])
+        let amount=try XCTUnwrap(Int64(f.opening[1]))
+        let row=try Posting(id:financeID(),business_date:f.opening[0],entries:[Entry("bank",amount),Entry("opening",-amount)])
+        _=try j.apply(.init(requestID:financeID(),bookID:j.bookID,currency:f.base,changes:[.init(txID:row.id,parent:nil,replacement:row)]),sync:false)
+        var parent:String?
+        func save(_ event:[String]?,price:Holding.Price?=nil) throws {
+            let id=financeID()
+            let trade=try event.map { Trade(id:id,date:$0[0],kind:try XCTUnwrap(Trade.Kind(rawValue:$0[1])),units:$0[2],gross:$0[3],fee:$0[4]) }
+            let change=Investment(key:.init(account:"broker",instrument:"synthetic",currency:f.base),scale:0,cash:"bank",income:"gain",trade:trade,quote:price,parent:parent)
+            let cmd=try j.investmentMutation(change,request:id)
+            parent=try j.apply(cmd,sync:false)
+        }
+        let rates=f.rates.map { ExchangeQuote(from:f.base,to:f.display,date:$0[0],rate:$0[1],source:"fixture") }
+        func check(_ report:MonthReport,_ values:[String:Int64]) throws {
+            let pos=try XCTUnwrap(report.portfolio.values.first)
+            XCTAssertEqual(report.statement.balances["bank"],values["cash"])
+            XCTAssertEqual(pos.cost,values["cost"])
+            XCTAssertEqual(pos.realized,values["realized"])
+            XCTAssertEqual(pos.dividends,values["dividends"])
+            XCTAssertEqual(pos.market,values["market"])
+            XCTAssertEqual(report.portfolio.valuedNet,values["baseNet"])
+            XCTAssertEqual(report.translation?.opening,values["opening"])
+            XCTAssertEqual(report.translation?.bookChange,values["book"])
+            XCTAssertEqual(report.translation?.valuation,values["valuation"])
+            XCTAssertEqual(report.translation?.closing,values["closing"])
+            XCTAssertEqual(report.translation?.difference,values["fx"])
+        }
+        for event in f.events.prefix(3) { try save(event) }
+        let feb=MonthReport.Inputs(month:"2024-02",display:f.display,dailyRates:Array(rates.prefix(5)))
+        let missing=try j.monthReport(feb)
+        XCTAssertNil(missing.translatedClosing)
+        try save(nil,price:.init(date:f.price[0],source:"fixture",minor:try XCTUnwrap(Int64(f.price[1]))))
+        let frozen=try j.monthReport(missing.inputsForRecalculation(in:j))
+        try check(frozen,f.february)
+        _=try j.apply(.init(requestID:frozen.id,bookID:j.bookID,currency:f.base,changes:[],report:frozen),sync:false)
+        var gap=feb
+        gap.dailyRates?.remove(at:2)
+        let partial=try j.monthReport(gap)
+        XCTAssertNil(partial.translation?.bookChange)
+        XCTAssertNil(partial.translation?.difference)
+        XCTAssertEqual(partial.translatedClosing,162720)
+        gap.dailyRates?.removeLast()
+        XCTAssertNil(try j.monthReport(gap).translatedClosing)
+        try save(f.events[3])
+        let march=try j.monthReport(.init(month:"2024-03",display:f.display,dailyRates:rates))
+        try check(march,f.march)
+        let replay=try JSONDecoder().decode(Journal.self,from:JSONEncoder().encode(j)).verifiedReplay()
+        XCTAssertEqual(replay.reports.first,frozen)
+        XCTAssertNil(missing.translatedClosing)
+    }
+
     func testTranslateEachAccountAndBusinessDayLine() throws {
         struct Sample: Decodable {
             let base, display: Currency

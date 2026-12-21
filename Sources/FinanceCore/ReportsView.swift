@@ -22,7 +22,7 @@ struct ReportsView: View {
                     DisclosureGroup(report.inputs.month + " · " + String(report.id.prefix(8))) {
                         ReportDetail(report: report, journal: journal)
                         Button("保留原版并重新计算") {
-                            var inputs = report.inputs
+                            var inputs = report.inputsForRecalculation(in: journal)
                             inputs.previous = report.id
                             Task { await model.prepareReport(inputs) }
                         }.frame(minHeight: 48)
@@ -54,6 +54,22 @@ struct ReportDetail: View {
         LabeledContent("现金流", value: money(report.statement.cashFlow))
         LabeledContent("账面净资产", value: money(report.statement.netAssets))
         LabeledContent("估值净资产", value: money(report.portfolio.valuedNet))
+        if !report.portfolio.values.isEmpty {
+            DisclosureGroup("持仓估值依据 · 原币") {
+                Text("期末以市值替换剩余成本。已实现损益和股息已记入账面，不再加计。")
+                ForEach(report.portfolio.values, id: \.key) { position in
+                    Text(position.key.account + " · " + position.key.instrument)
+                    LabeledContent("剩余成本", value: money(position.cost))
+                    LabeledContent("市值", value: money(position.market))
+                    LabeledContent("未实现损益", value: money(position.unrealized))
+                    LabeledContent("累计已实现损益", value: money(position.realized))
+                    LabeledContent("累计股息", value: money(position.dividends))
+                    if let price = report.inputs.holdings.first(where: { $0.key == position.key })?.price {
+                        Text(price.date + " · " + money(price.minor) + " · " + price.source)
+                    }
+                }
+            }
+        }
         if let fx = report.translation, report.inputs.display != report.currency {
             LabeledContent("折算收入", value: translated(fx.income))
             LabeledContent("折算净消费", value: translated(fx.expense))
@@ -79,8 +95,9 @@ struct ReportDetail: View {
             LabeledContent("净资产变化", value: money(old.statement.netAssets) + " → " + money(report.statement.netAssets))
             ForEach(changes, id: \.self) { id in Text(id) }
         }
-        if let current = try? journal.monthReport(report.inputs),
-           current.evidence != report.evidence || current.gaps != report.gaps {
+        if let current = try? journal.monthReport(report.inputsForRecalculation(in: journal)),
+           current.evidence != report.evidence || current.gaps != report.gaps ||
+           current.portfolio != report.portfolio || current.inputs.holdings != report.inputs.holdings {
             Text("历史依据已变化，请重新计算。")
         }
         DisclosureGroup("截至月末的流水依据") {

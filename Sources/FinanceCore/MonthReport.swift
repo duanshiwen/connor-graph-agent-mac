@@ -31,6 +31,14 @@ struct MonthReport: Codable, Equatable, Identifiable, Sendable {
     }
     var translation: Translation?
 
+    func inputsForRecalculation(in journal: Journal) -> Inputs {
+        var next = inputs
+        if journal.investments.contains(where: { ($0.trade?.date ?? until) < until }) {
+            next.holdings = []
+        }
+        return next
+    }
+
     func changes(since old: MonthReport) throws -> [String] {
         guard old.bookID == bookID, old.from == from, old.until == until else { throw FinanceError.invalid }
         let prior = Dictionary(uniqueKeysWithValues: old.evidence.map { ($0.posting.id, $0.operation) })
