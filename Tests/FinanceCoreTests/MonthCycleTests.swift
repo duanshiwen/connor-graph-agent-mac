@@ -23,6 +23,98 @@ final class MonthCycleTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(actual, checkpoint)
     }
 
+    func testDecemberWithClaimsInvestmentsAndFreshDevice() async throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "month-cycle-v1", withExtension: "json"))
+        let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var accounts = f.accounts
+        accounts["securities"] = .asset
+        accounts["gain"] = .income
+        let seed = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: accounts, liquid: f.liquid)
+        func open(_ device: String) throws -> FinanceService {
+            let scope = FinanceSession.Scope(owner: "42", device: device, session: financeID(), epoch: "1", generation: 1)
+            let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+            return FinanceService(isolated: seed, file: folder.appendingPathComponent(device), session: session)
+        }
+        let origin = try open("origin")
+        var documents = [String]()
+        for label in ["synthetic-receipt-A","synthetic-receipt-B"] {
+            let file = try await origin.prepareOriginal(Data(label.utf8))
+            try await origin.confirmOriginal(file.id)
+            documents.append(file.id)
+        }
+        var heads = [String: String]()
+        for (i, tx) in f.transactions.enumerated() {
+            let command = Mutation(requestID: financeID(), bookID: seed.bookID, currency: .CNY,
+                                   changes: [.init(txID: tx.id, parent: nil, replacement: tx)])
+            let draft = try await origin.prepare(command)
+            heads[tx.id] = try await origin.confirmFromNativeView(draft)
+            try check(draft.after, f.checkpoints[i])
+            if (7...9).contains(i) {
+                let links: [ExpenseClaim.Allocation] = [.init(transaction: f.transactions[8].id, minor: "50000"),
+                                                       .init(transaction: f.transactions[9].id, minor: "30000")]
+                let claim = ExpenseClaim(id: "trip", receivable: "receivable",
+                    lines: [.init(transaction: f.transactions[7].id, minor: "80000")],
+                    settlements: Array(links.prefix(i-7)), documents: documents, status: .submitted, due: "2026-12-31")
+                let review = try await origin.prepareClaims([claim])
+                XCTAssertEqual(review.claimDocuments.count, 2)
+                _ = try await origin.confirmFromNativeView(review)
+                let saved = try await origin.snapshot()
+                let balance = try saved.currentClaims().balances["trip"]
+                XCTAssertEqual(balance?.outstanding, [Int64(80000),30000,0][i-7])
+            }
+        }
+        let trades: [Trade?] = [
+            Trade(id: "buy",date: "2026-12-26",kind: .buy,units: "10",gross: "10000",fee: "200"),
+            Trade(id: "sell",date: "2026-12-27",kind: .sell,units: "4",gross: "4800",fee: "100"),
+            Trade(id: "dividend",date: "2026-12-28",kind: .dividend,units: "0",gross: "300",fee: "0"),nil]
+        var parent: String?
+        for trade in trades {
+            let price = trade == nil ? Holding.Price(date: "2026-12-31", source: "manual", minor: 1200) : nil
+            let item = Investment(key: .init(account: "securities",instrument: "synthetic",currency: .CNY),
+                                  scale: 0,cash: "broker",income: "gain",trade: trade,quote: price,parent: parent)
+            let current = try await origin.snapshot()
+            let draft = try await origin.prepare(current.investmentMutation(item,request: trade?.id ?? financeID()))
+            parent = try await origin.confirmFromNativeView(draft)
+        }
+        var input = MonthReport.Inputs(month: "2026-12", display: .CNY)
+        let first = try await origin.prepareMonthReport(input)
+        _ = try await origin.confirmFromNativeView(first)
+        input.previous = first.command.report?.id
+        XCTAssertEqual(first.command.report?.translatedClosing, 888800)
+        let edit = Mutation(requestID: financeID(),bookID: seed.bookID,currency: .CNY,
+                            changes: [.init(txID: f.correction.id,parent: heads[f.correction.id],replacement: f.correction)])
+        let change = try await origin.prepare(edit)
+        _ = try await origin.confirmFromNativeView(change)
+        let second = try await origin.prepareMonthReport(input)
+        _ = try await origin.confirmFromNativeView(second)
+        let revised = try XCTUnwrap(second.command.report)
+        XCTAssertEqual(revised.translatedClosing, 888600)
+        XCTAssertEqual(revised.statement.income, 800920)
+        XCTAssertEqual(revised.statement.expense, 13400)
+        XCTAssertEqual(revised.statement.balances["broker"], 5000)
+        XCTAssertEqual(revised.statement.balances["securities"], 6120)
+        let draft = try await origin.beginLocalBackup(includingOriginals: true)
+        let archive = try await origin.confirmLocalBackup(id: draft.id,reentered: draft.material)
+        await origin.lock()
+        let fresh = try open("fresh")
+        let restore = try await fresh.prepareReadOnlyRestore(archive,material: draft.material)
+        XCTAssertEqual(restore.preview.operationCount, 21)
+        XCTAssertEqual(restore.preview.originalIDs?.sorted(), documents.sorted())
+        XCTAssertEqual(restore.preview.outstanding["trip"], 0)
+        XCTAssertEqual(restore.preview.positions.first?.realized, 620)
+        XCTAssertEqual(restore.preview.positions.first?.dividends, 300)
+        try await fresh.confirmReadOnlyRestore(id: restore.id)
+        let activation = try await fresh.previewCopySwitch(id: restore.id,material: draft.material)
+        let result = try await fresh.confirmCopySwitch(activation.id,material: draft.material)
+        XCTAssertEqual(result.view.statement.netAssets, 887520)
+        await fresh.endCopyReview()
+        let empty = try await fresh.snapshot()
+        XCTAssertTrue(empty.history.isEmpty)
+    }
+
     func testMonthCycleAcrossEncryptedReopenAndReadOnlyRecovery() async throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "month-cycle-v1", withExtension: "json"))
         let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))

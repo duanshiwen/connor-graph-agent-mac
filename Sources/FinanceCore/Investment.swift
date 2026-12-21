@@ -31,7 +31,8 @@ extension Journal {
             .max { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
         guard key.currency == ledger.currency, ledger.accounts[key.account] == .asset,
               !liquid.contains(key.account), !unknown.contains(key.account),
-              ledger.accounts[item.cash] == .asset, liquid.contains(item.cash),
+              ledger.accounts[item.cash] == .asset, item.cash != key.account,
+              !investments.contains(where: { $0.key.account == item.cash || $0.cash == key.account }),
               ledger.accounts[item.income] == .income,
               archived.isDisjoint(with: [key.account, item.cash, item.income]),
               !key.instrument.isEmpty, key.instrument.utf8.count <= 128,

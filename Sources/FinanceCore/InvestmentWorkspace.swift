@@ -88,7 +88,7 @@ struct InvestmentWorkspace: View {
         Section("本机投资记录") {
             TextField("日期 YYYY-MM-DD", text: $day)
             picker("持仓成本账户", $account, active.filter { $0.value == .asset && !journal.liquid.contains($0.key) }.map(\.key))
-            picker("结算账户", $cash, active.keys.filter { journal.liquid.contains($0) })
+            picker("结算账户", $cash, active.filter { $0.value == .asset && !journal.unknown.contains($0.key) }.map(\.key))
             picker("投资收益", $income, active.filter { $0.value == .income }.map(\.key))
             TextField("标的代码", text: $instrument)
             Picker("记录类型", selection: $kind) {
