@@ -505,6 +505,49 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testSharedProof() throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let folder=env["CONNOR_PROOF_PATH"] else { return }
+        let key=SymmetricKey(data:Data(repeating:10,count:32))
+        func load(_ name:String) throws -> [Data] {
+            let path=name=="base" ? try XCTUnwrap(env["CONNOR_CLAIM_PATH"]) : folder
+            let file=URL(fileURLWithPath:path).appendingPathComponent(name+".json")
+            let records=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+            return try records.map { try $0.open(owner:"42",epoch:"1",key:key) }
+        }
+        var rows=try load("base")
+        func view() throws -> EntityStream { try EntityStream.replay(rows,book:seed.bookID) }
+        let before=try EntityLedger(view()).totals.balances
+        let tx=try EntityStream.parse(rows[1],book:seed.bookID).affected_ids[0]
+        let bytes=try Data(contentsOf:URL(fileURLWithPath:folder).appendingPathComponent("receipt.txt"))
+        let edit=try EntityProof.change(view(),tx,bytes:bytes)
+        let id=edit.affected_ids[0]
+        let own=try JSONEncoder().encode(edit)
+        if env["CONNOR_PROOF_EXPORT"] != nil { rows.append(own) }
+        else {
+            for name in ["windows","android","linux","harmony","mac","ios"] { rows += try load(name) }
+            let mixed=try view()
+            let chosen=try EntityStream.parse(rows[7],book:seed.bookID)
+            XCTAssertEqual(mixed.heads[id]?.count,6)
+            rows.append(try JSONEncoder().encode(mixed.combine([id:chosen.op_id],book:seed.bookID)))
+            XCTAssertEqual(rows.count,14)
+        }
+        let proof=try XCTUnwrap(EntityLedger(view()).proofs[id])
+        XCTAssertTrue(proof.matches(bytes))
+        var bad=bytes
+        bad[0] ^= 1
+        XCTAssertFalse(proof.matches(bad))
+        XCTAssertFalse(proof.matches(bytes.dropLast()))
+        rows.append(try JSONEncoder().encode(EntityProof.change(view(),id,bytes:nil)))
+        XCTAssertNil(try EntityLedger(view()).proofs[id]?.version)
+        XCTAssertEqual(try EntityLedger(view()).totals.balances,before)
+        if let output=env["CONNOR_PROOF_EXPORT"] {
+            let record=try FinanceRecord.seal(own,owner:"42",epoch:"1",version:"1",key:key)
+            try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        }
+        print("Accepted shared proof")
+    }
+
     func testSharedRepayment() throws {
         let env=ProcessInfo.processInfo.environment
         guard let folder=env["CONNOR_REPAYMENT_PATH"] else { return }

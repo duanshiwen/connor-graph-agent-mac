@@ -63,6 +63,8 @@ struct EntityLedger: Sendable {
     }
 
     private(set) var positions=[String:EntityPosition]()
+    private(set) var proofs=[String:EntityProof]()
+    var proofSummary:String { proofs.keys.sorted().compactMap { id in proofs[id].map { id+" · "+$0.description } }.joined(separator:"\n") }
     private(set) var savings=[String:EntitySaving]()
     var savingSummary:String { savings.keys.sorted().compactMap { savings[$0]?.summary }.joined(separator:"\n") }
     private(set) var dues=[String:EntityDue]()
@@ -150,7 +152,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" && cell.kind != "proof" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -284,6 +286,14 @@ struct EntityLedger: Sendable {
                     claimLinks[id] = amounts.map { $0.transaction }
                 } catch { suspended.insert(id) }
             }
+        }
+        for (id,cell) in view.values where cell.kind=="proof" {
+            var item=try EntityProof(view.bookID,id,cell.value)
+            if let version=item.version {
+                let changed=view.values[item.tx]?.operation != (view.aliases[version] ?? version)
+                item.stale=changed || !ledger.transactions.contains(where:{$0.id==item.tx})
+            }
+            proofs[id]=item
         }
         for (id,cell) in view.values where cell.kind=="saving" {
             var item=try EntitySaving(view.bookID,id,cell.value)
