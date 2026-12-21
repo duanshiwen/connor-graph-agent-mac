@@ -44,6 +44,30 @@ final class EntityLedgerTests: XCTestCase {
         if groups.count == 6 { print("Accepted six refund streams") }
     }
 
+    func testRejectFalseOriginalAndRebindingAfterVoid() throws {
+        struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let ops = sample.operations
+        let packets = try ops.map { try JSONEncoder().encode($0) }
+        func modified(_ index: Int, parent: String?, dependencies: [String]) throws -> Data {
+            let edit = ops[index]
+            var rows = edit.body.changes
+            if let parent {
+                rows[0][2] = parent
+                rows[0][3] = ops[1].body.changes.last![3]
+            }
+            return try JSONEncoder().encode(EntityStream.Edit(schema_version: "1", rules_version: "1",
+                book_id: sample.book, op_id: edit.op_id, command_id: edit.command_id, kind: edit.kind,
+                affected_ids: edit.affected_ids, parents: parent.map { [$0] } ?? [], dependencies: dependencies,
+                body: .init(changes: rows)))
+        }
+        let wrong = try modified(2, parent: nil, dependencies: [ops[0].op_id])
+        XCTAssertThrowsError(try EntityStream.replay(Array(packets.prefix(2)) + [wrong], book: sample.book))
+        let changed = try modified(6, parent: ops[5].op_id, dependencies: [])
+        XCTAssertThrowsError(try EntityStream.replay(Array(packets.prefix(6)) + [changed], book: sample.book))
+    }
+
     func testManualCorrectionRequiresCurrentRefund() throws {
         struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit] }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))

@@ -639,7 +639,9 @@ actor FinanceService {
         let book = try snapshot().bookID
         try Self.publication.withLock {
             try inboxTransaction(write: true) { inbox in
-                _ = try projectEntities(inbox, book: book, access: access, candidate: draft.record)
+                guard try projectEntities(inbox, book: book, access: access) == draft.preview.before,
+                      try projectEntities(inbox, book: book, access: access, candidate: draft.record) == draft.preview.after
+                else { throw FinanceError.stale }
                 try Task.checkCancellation()
                 try checkCurrentFile()
                 try access.check(session, book: book)

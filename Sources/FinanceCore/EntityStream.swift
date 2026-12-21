@@ -1,7 +1,7 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
-struct EntityStream: Sendable {
+struct EntityStream: Equatable, Sendable {
     struct Edit: Codable, Equatable, Sendable {
         struct Body: Codable, Equatable, Sendable { let changes: [[String]] }
         let schema_version, rules_version, book_id: String
@@ -99,6 +99,8 @@ struct EntityStream: Sendable {
         }
         var children = [String:[String]](), degrees = [String:Int]()
         var graph = [String:[String:[String]]]()
+        // Preserve the original binding through edits, voids and conflict decisions.
+        var origins = [String:String]()
         for (id,refs) in edges {
             degrees[id] = refs.filter { ops[$0] != nil }.count
             for ref in refs { children[ref, default: []].append(id) }
@@ -116,6 +118,20 @@ struct EntityStream: Sendable {
                     for p in ps {
                         guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
                         else { throw FinanceError.invalid }
+                    }
+                    if row[1] == "posting", row[3] != #"["void"]"# {
+                        guard let body = try JSONSerialization.jsonObject(with: Data(row[3].utf8)) as? [Any]
+                        else { throw FinanceError.invalid }
+                        let source = body.count == 4 ? body[3] as? String ?? "" : ""
+                        if let previous = origins[row[0]], previous != source { throw FinanceError.invalid }
+                        origins[row[0]] = source
+                        if ps.isEmpty && !source.isEmpty {
+                            guard origins[source] == "", ops[id]!.dependencies.map(root).contains(where: { dep in
+                                ops[dep]?.body.changes.contains(where: {
+                                    $0[0] == source && $0[1] == "posting" && $0[3] != #"["void"]"#
+                                }) == true
+                            }) else { throw FinanceError.invalid }
+                        }
                     }
                     graph[row[0], default: [:]][id] = ps
                 }

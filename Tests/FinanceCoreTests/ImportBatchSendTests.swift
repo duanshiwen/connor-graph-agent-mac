@@ -240,6 +240,26 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { _ = try await local.oneTimeLocalAnswer(.budget, month: "2024-02", book: seed.bookID); XCTFail() } catch {}
     }
 
+    func testSiblingRefundInvalidatesConfirmation() async throws {
+        let local = try service(), access = grant(local)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))
+        struct Sample: Decodable { let operations: [EntityStream.Edit] }
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let packets = try sample.operations.map { try JSONEncoder().encode($0) }
+        for packet in packets.prefix(4) {
+            let review = try await local.prepareEntity(packet, access: access)
+            _ = try await local.confirmEntity(review.ticket, access: access)
+        }
+        let draft = try await local.prepareEntity(packets[4], access: access)
+        let record = try FinanceRecord.seal(packets[5], owner: "42", epoch: "1", version: "1", key: keys["1"]!)
+        let item = FinanceInbox.Delivery(cursor: "1", deviceId: device, recordId: record.recordId, envelope: record.envelope)
+        let page = FinanceInbox.Page(records: [item], nextCursor: "1", highWater: "1", hasMore: false)
+        try await local.receivePage(scope: local.session.scope, after: "0", data: JSONEncoder().encode(page))
+        do { _ = try await local.confirmEntity(draft.ticket, access: access); XCTFail() } catch FinanceError.stale {}
+        let revised = try await local.prepareEntity(packets[4], access: access)
+        _ = try await local.confirmEntity(revised.ticket, access: access)
+    }
+
     func testEncryptedEntityResolutionRechecksChangedHeads() async throws {
         let local = try service(), access = grant(local)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
