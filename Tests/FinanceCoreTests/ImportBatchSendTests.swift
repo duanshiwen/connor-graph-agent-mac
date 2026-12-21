@@ -2374,6 +2374,43 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(totals.debt,490)
             XCTAssertEqual(try ready.verifiedImports?.reviewedTotal(ready),100)
             print("Accepted six native split pairs")
+            if let path=ProcessInfo.processInfo.environment["CONNOR_PAIRED_READ"] {
+                var votes=[EntityStream.Edit]()
+                for (i,name) in names.enumerated() {
+                    let file=URL(fileURLWithPath:path).appendingPathComponent(name+".json")
+                    let packets=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                    XCTAssertEqual(packets.count,1)
+                    let packet=try XCTUnwrap(packets.first)
+                    votes.append(try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:key),book:seed.bookID))
+                    rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                }
+                let winner=votes[try XCTUnwrap(names.firstIndex(of:"windows"))]
+                let ids=winner.affected_ids
+                let inputs=ids.map { EntityEntry(kind:.amend,other:"fees=8,food=32",minor:"40",original:$0) }
+                let stale=try await end.prepareSharedCorrections(inputs,access:grant,displayed:ready)
+                try await receive(end,168,174,174)
+                try await receive(end,168,174,174)
+                do { _=try await end.confirmEntity(stale.ticket,access:grant);XCTFail() } catch {}
+                let disputed=try await end.inspectEntities(grant)
+                XCTAssertEqual(disputed.conflicts,Set(ids))
+                XCTAssertEqual(disputed.heads[ids[0]]?.count,6)
+                let other=try XCTUnwrap(votes.first { $0.op_id != winner.op_id })
+                XCTAssertThrowsError(try disputed.combine([ids[0]:winner.op_id],book:seed.bookID))
+                XCTAssertThrowsError(try disputed.combine([ids[0]:winner.op_id,ids[1]:other.op_id],book:seed.bookID))
+                let selected=Dictionary(uniqueKeysWithValues:ids.map { ($0,winner.op_id) })
+                let review=try await end.prepareCombined(selected,displayed:disputed,access:grant)
+                _=try await end.confirmEntity(review.ticket,access:grant)
+                let final=try await end.inspectEntities(grant)
+                XCTAssertTrue(final.conflicts.isEmpty && final.waiting.isEmpty)
+                XCTAssertEqual(try final.month("2024-03").operations.count,171)
+                let after=try EntityLedger(final).totals
+                XCTAssertEqual(after.knownAssets,68)
+                XCTAssertEqual(after.balances["bank"],508)
+                XCTAssertEqual(after.debt,490)
+                XCTAssertEqual(try final.verifiedImports?.reviewedTotal(final),100)
+                print("Paired six-way resolution passed")
+                return
+            }
             if let destination=ProcessInfo.processInfo.environment["CONNOR_PAIRED_OUTPUT"] {
                 let author=try XCTUnwrap(ProcessInfo.processInfo.environment["CONNOR_PAIRED_AUTHOR"])
                 let step=author=="mac" ? 5 : 6

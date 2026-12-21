@@ -527,6 +527,13 @@ struct EntityReviewPage: View {
     @State private var correction = ""
     @State private var selected = [String:String]()
     @State private var input = EntityEntry()
+    @State private var paired = false
+    @State private var partner = EntityEntry(kind:.amend)
+
+    private func resetPair() {
+        paired=false
+        partner=EntityEntry(kind:.amend)
+    }
     @State private var busy = false
     @State private var generation = 0
 
@@ -599,7 +606,14 @@ struct EntityReviewPage: View {
                 preview = draft
                 status = "请核对各月预算及结转。确认后仅进入隔离待发区。"
             } else if let entry {
-                let draft = try await service.prepareSharedEntry(entry, access: access, displayed: view)
+                let draft: FinanceService.EntityPreview
+                if paired && entry.kind == .amend {
+                    guard let view else { throw FinanceError.stale }
+                    draft = try await service.prepareSharedCorrections([entry,partner],access:access,displayed:view)
+                } else {
+                    draft = try await service.prepareSharedEntry(entry, access: access, displayed: view)
+                }
+                resetPair()
                 guard token == generation else { await service.cancelEntity(draft.ticket); return }
                 let ledger = try EntityLedger(draft.after)
                 let currency = ledger.ledger.currency
@@ -711,7 +725,7 @@ struct EntityReviewPage: View {
                 }
                 ForEach(preview.after.values.keys.sorted(), id: \.self) { id in
                     if let item = preview.after.values[id], item != preview.before.values[id] {
-                        if let previous = preview.before.values[id] { Text("原值 " + previous.value) }
+                        if let previous = preview.before.values[id] { Text(id + " · 原版本 " + previous.operation); Text("原值 " + previous.value) }
                         Text("\(id.suffix(8)) · \(item.kind)\n\(item.value)")
                     }
                 }
@@ -765,7 +779,7 @@ struct EntityReviewPage: View {
                             SharedBudgetEditor(ledger: ledger) { fields in Task { await perform(budget: fields) } }
                             Picker("类型", selection: $input.kind) {
                                 ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
-                            }.onChange(of: input.kind) { _,new in input = EntityEntry(kind: new) }
+                            }.onChange(of: input.kind) { _,new in resetPair(); input = EntityEntry(kind: new) }
                             if input.kind == .amend || input.kind == .void {
                                 Picker("流水", selection: $input.original) {
                                     Text("请选择").tag("")
@@ -777,6 +791,24 @@ struct EntityReviewPage: View {
                                 if input.kind == .amend {
                                     TextField("拆分支出须填完整新分类，如 food=31,fees=9", text: $input.other)
                                     TextField("新总额（最小单位）", text: $input.minor)
+                                    Toggle("一并更正另一笔拆分支出",isOn:$paired)
+                                    if paired {
+                                        Picker("另一笔拆分流水",selection:$partner.original) {
+                                            Text("请选择").tag("")
+                                            ForEach(ledger.ledger.transactions.filter {
+                                                $0.id != input.original && $0.original_tx_id == nil && $0.entries.count >= 3
+                                            }) { tx in
+                                                Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
+                                            }
+                                        }.onChange(of:partner.original) { _,_ in
+                                            partner.other=""
+                                            partner.minor=""
+                                        }
+                                        if let item=view.values[partner.original] { Text(item.value) }
+                                        TextField("另一笔完整新分类",text:$partner.other)
+                                        TextField("另一笔新总额（最小单位）",text:$partner.minor)
+                                        Text("两笔须同时确认。任一原版本变化时，请重新预览。")
+                                    }
                                 }
                             } else if input.kind.maintenance {
                                 TextField(input.kind.role == nil ? "来源或商户标识" : "代码（已有代码将修改）", text: $input.funding)
@@ -844,6 +876,7 @@ struct EntityReviewPage: View {
             generation += 1
             selected.removeAll()
             input = EntityEntry()
+            resetPair()
             if let preview { Task { await service.cancelEntity(preview.ticket) } }
             correction = ""
             preview = nil

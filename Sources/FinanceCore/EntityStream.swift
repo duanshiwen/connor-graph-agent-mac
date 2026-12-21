@@ -473,6 +473,12 @@ struct EntityStream: Equatable, Sendable {
         guard edit.kind=="entity.resolve",values.values.contains(where:{ $0.kind=="preference" }) else { return }
         let selected=Set(edit.affected_ids)
         guard edit.dependencies.isEmpty,selected.isSubset(of:conflicts) else { throw FinanceError.stale }
+        let postings=edit.body.changes.filter { $0[1]=="posting" }
+        for group in Dictionary(grouping:postings,by:{ $0[2] }).values where group.count>1 {
+            guard let ids=heads[group[0][0]],ids.contains(where:{ op in
+                group.allSatisfy { options[$0[0]]?[op]?.value==$0[3] }
+            }) else { throw FinanceError.stale }
+        }
         for row in edit.body.changes {
             let group=linked(row[0])
             guard !group.isEmpty,group.isSubset(of:selected),EntityStream.parents(row)==heads[row[0]] else { throw FinanceError.stale }
@@ -490,6 +496,10 @@ struct EntityStream: Equatable, Sendable {
                   ids.contains(op) else { throw FinanceError.stale }
             parents.formUnion(ids)
             changes.append([key,item.kind,ids.joined(separator: ","),item.value])
+        }
+        let postings=changes.filter { $0[1]=="posting" }
+        for group in Dictionary(grouping:postings,by:{ $0[2] }).values {
+            guard Set(group.compactMap { selected[$0[0]] }).count==1 else { throw FinanceError.stale }
         }
         return Edit(schema_version: "1", rules_version: "1", book_id: book, op_id: financeID(),
             command_id: financeID(), kind: "entity.resolve", affected_ids: selected.keys.sorted(),
