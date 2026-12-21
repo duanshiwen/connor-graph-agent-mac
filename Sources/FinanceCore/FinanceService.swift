@@ -2345,7 +2345,7 @@ actor FinanceService {
             preview.include(payload.frozen)
         }
         let id = financeID()
-        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals, frozen: payload.frozen)
+        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals, frozen: payload.frozen, archiveDigest: Data(SHA256.hash(data:archive)))
         try session.authorized { restoreDraft = (id, sealed, now().advanced(by: .seconds(300)), [:]) }
         return RestoreDraft(id: id, preview: preview)
     }
@@ -2375,6 +2375,15 @@ actor FinanceService {
             }
         }
     }
+
+    #if FINANCE_ISOLATED_TESTS
+    func assembleStored(_ id:String, original:Data, material:String) throws -> Data {
+        try session.authorized(writing:true) {}
+        let bundle = try restores.assemble(id,original:original,scope:session.scope,book:snapshot().bookID,material:material)
+        try session.authorized(writing:true) {}
+        return bundle
+    }
+    #endif
 
     func readOnlyCopies() throws -> [String] {
         try session.authorized { try restores.ids() }

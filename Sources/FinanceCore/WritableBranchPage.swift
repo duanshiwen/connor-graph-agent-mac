@@ -9,6 +9,8 @@ struct WritableBranchPage: View {
     @State private var preview: WritableBranches.Preview?
     @State private var message = ""
     @State private var picking = false
+    @State private var copies = [String]()
+    @State private var selectedCopy = ""
     @State private var continuing = false
     @State private var busy = false
     @State private var child: FinanceViewModel?
@@ -35,6 +37,8 @@ struct WritableBranchPage: View {
         key = ""
         preview = nil
         message = ""
+        copies = []
+        selectedCopy = ""
         child?.lock()
         child = nil
     }
@@ -56,7 +60,17 @@ struct WritableBranchPage: View {
                 Button("取消") { clear() }.frame(minHeight: 48)
             } else {
                 SecureField("恢复码", text: $key).frame(minHeight: 48)
-                Button("选择联合备份并预览") { picking = true }.disabled(key.isEmpty).frame(minHeight: 48)
+                Button("读取本账的补件副本列表") {
+                    perform { copies = try await service.readOnlyCopies() }
+                }.frame(minHeight:48)
+                if !copies.isEmpty {
+                    Picker("补件副本",selection:$selectedCopy) {
+                        Text("直接打开联合备份").tag("")
+                        ForEach(copies,id:\.self) { Text($0).tag($0) }
+                    }
+                }
+                if !selectedCopy.isEmpty { Text("请选择恢复目标最初使用的备份，不要选择供件方文件。只读副本不保存来源密钥。") }
+                Button(selectedCopy.isEmpty ? "选择联合备份并预览" : "选择原目标备份并核验补件") { picking = true }.disabled(key.isEmpty).frame(minHeight: 48)
                 Button("用前一分支的恢复码预览切回") {
                     perform { preview = try await branches.prepareRollback(material: key) }
                 }.disabled(key.isEmpty).frame(minHeight: 48)
@@ -75,7 +89,8 @@ struct WritableBranchPage: View {
             guard let url = try? result.get() else { key = ""; return }
             perform {
                 let data = try await service.pickedBackupData(url)
-                preview = try await branches.prepare(data, material: key)
+                let bundle = selectedCopy.isEmpty ? data : try await service.assembleStored(selectedCopy,original:data,material:key)
+                preview = try await branches.prepare(bundle, material: key)
             }
         }
         .sheet(isPresented: $continuing) {

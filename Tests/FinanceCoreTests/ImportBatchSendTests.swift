@@ -149,6 +149,52 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.close()
     }
 
+    func testSupplementActivationRequiresExactTargetAndDoesNotInheritDonorHistory() async throws {
+        let host = try service()
+        func add() async throws {
+            let row = try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",500),Entry("bank",-500)])
+            let command = Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,
+                changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+            let preview = try await host.preparePostingForSending(command,access:grant(host))
+            _ = try await host.confirmFromNativeView(preview)
+        }
+        try await add()
+        let journal = try await host.snapshot()
+        let tx = try XCTUnwrap(journal.ledger.transactions.first)
+        let item = try await host.prepareOriginal(Data("target".utf8))
+        try await host.confirmOriginal(item.id)
+        let link = try await host.prepareOriginalLink(item.id,transaction:tx.id,attaching:true)
+        _ = try await host.confirmFromNativeView(link)
+        let first = try await host.beginLocalBackup()
+        let original = try await host.confirmLocalBackup(id:first.id,reentered:first.material)
+        let target = try await host.prepareReadOnlyRestore(original,material:first.material)
+        try await host.confirmReadOnlyRestore(id:target.id)
+        try await add()
+        let extra = try await host.prepareOriginal(Data("extra".utf8))
+        try await host.confirmOriginal(extra.id)
+        let second = try await host.beginLocalBackup(includingOriginals:true)
+        let full = try await host.confirmLocalBackup(id:second.id,reentered:second.material)
+        let donor = try await host.prepareReadOnlyRestore(full,material:second.material)
+        try await host.confirmReadOnlyRestore(id:donor.id)
+        let fixed = try await host.prepareSupplement(target:target.id,material:first.material,donor:donor.id,donorMaterial:second.material)
+        try await host.confirmReadOnlyRestore(id:fixed.id)
+        for (slot,raw) in [(target.id,original),(fixed.id,full)] {
+            do { _ = try await host.assembleStored(slot,original:raw,material:first.material); XCTFail() } catch {}
+        }
+        let bundle = try await host.assembleStored(fixed.id,original:original,material:first.material)
+        let lab = try WritableBranches(session:host.session,root:root.appendingPathComponent("repaired"),master:master,book:seed.bookID)
+        let stage = try await lab.prepare(bundle,material:first.material)
+        XCTAssertEqual(stage.summary.originalIDs,[item.id])
+        XCTAssertEqual(stage.summary.postingCount,1)
+        try await lab.confirm(stage.token)
+        let active = try await lab.current()
+        let branch = try await active.snapshot()
+        XCTAssertEqual(branch.ledger.transactions.count,1)
+        let unchanged = try await host.snapshot()
+        XCTAssertEqual(unchanged.ledger.transactions.count,2)
+        try await lab.close()
+    }
+
     func testPendingHistoryDoesNotAuthorizeDeliveryAfterRecovery() async throws {
         let host = try service()
         let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 500), Entry("bank", -500)])

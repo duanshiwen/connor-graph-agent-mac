@@ -15,6 +15,7 @@ struct RestoreStore {
         let journal: Journal
         let originals: [String: Data]?
         let frozen: FrozenEntityEvidence?
+        let archiveDigest: Data?
     }
 
     private let directory: URL
@@ -53,9 +54,9 @@ struct RestoreStore {
         return (key, context)
     }
 
-    func seal(_ journal: Journal, epoch: String, material: String, id: String, originals: [String: Data]? = nil, frozen: FrozenEntityEvidence? = nil) throws -> Data {
+    func seal(_ journal: Journal, epoch: String, material: String, id: String, originals: [String: Data]? = nil, frozen: FrozenEntityEvidence? = nil, archiveDigest: Data? = nil) throws -> Data {
         let (key, context) = try derive(material, id: id)
-        let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal, originals: originals, frozen: frozen))
+        let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal, originals: originals, frozen: frozen, archiveDigest: archiveDigest))
         guard raw.count <= Self.limit - 28,
               let sealed = try AES.GCM.seal(raw, using: key, authenticating: context).combined else {
             throw FinanceError.invalid
@@ -99,7 +100,7 @@ struct RestoreStore {
         try copy.frozen?.audit?.verify(replay)
         #endif
         summary.include(copy.frozen)
-        return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals, frozen: copy.frozen), summary)
+        return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals, frozen: copy.frozen, archiveDigest: copy.archiveDigest), summary)
     }
 
     func selection(_ id: String, material: String, scope: FinanceSession.Scope,
@@ -111,6 +112,27 @@ struct RestoreStore {
             originalDigests: (copy.originals ?? [:]).mapValues { Data(SHA256.hash(data: $0)) })
         return (opened, Data(SHA256.hash(data: snapshot)))
     }
+
+    #if FINANCE_ISOLATED_TESTS
+    func assemble(_ id:String, original:Data, scope:FinanceSession.Scope, book:String, material:String) throws -> Data {
+        let snapshot = try bytes(id)
+        let (target, summary) = try verified(id,bytes:snapshot,scope:scope,material:material,book:book)
+        guard target.originalEpoch == scope.epoch, target.journal.bookID == book,
+              target.archiveDigest == Data(SHA256.hash(data:original)),
+              summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty,
+              let documents = target.originals else { throw FinanceError.denied }
+        let body = try BackupContainer.open(original,material:material)
+        let inner: Data
+        if body.starts(with:OriginalBundle.magic) {
+            inner = try OriginalBundle.decode(body).archive
+        } else { inner = original }
+        let packed = try OriginalBundle.encode(archive:inner,ids:documents.keys.sorted()) { key in
+            guard let value = documents[key] else { throw FinanceError.corrupt }
+            return value
+        }
+        return try BackupContainer.seal(packed,material:material)
+    }
+    #endif
 
     func verifyInputs(_ inputs: [String: Data]) throws {
         for (id, digest) in inputs {
@@ -134,7 +156,7 @@ struct RestoreStore {
             if needed.contains(key) { documents[key] = data }
         }
         guard documents.count > (base.originals?.count ?? 0), documents.count <= 4096 else { throw FinanceError.invalid }
-        let sealed = try seal(base.journal, epoch: scope.epoch, material: material, id: id, originals: documents, frozen: base.frozen)
+        let sealed = try seal(base.journal, epoch: scope.epoch, material: material, id: id, originals: documents, frozen: base.frozen, archiveDigest: base.archiveDigest)
         let (_, preview) = try verified(id, bytes: sealed, scope: scope, material: material, book: book)
         return (sealed, preview, [target: Data(SHA256.hash(data: a)), donor: Data(SHA256.hash(data: b))])
     }
