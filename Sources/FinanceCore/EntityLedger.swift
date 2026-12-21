@@ -246,11 +246,14 @@ struct EntityLedger: Sendable {
         }
         for (id,row) in dues where row.fields.count==7 {
             let f=row.fields
-            guard uses[f[5]]==1,let p=byId[f[5]],p.original_tx_id==nil,p.entries.count==2,
+            guard uses[f[5]]==1,let p=byId[f[5]],p.original_tx_id==nil,(2...17).contains(p.entries.count),
                   view.values[f[5]]?.operation == (view.aliases[f[6]] ?? f[6]),
                   p.business_date>=f[1]+"-01",p.business_date<=row.end,
-                  p.entries.contains(where:{ accounts[$0.account] == .asset && $0.amount == -row.amount }),
-                  p.entries.contains(where:{ accounts[$0.account] == .expense && $0.amount == row.amount })
+                  p.entries.contains(where:{ accounts[$0.account] == .asset && $0.amount == -row.amount })
+            else { dues[id]?.suspended=true; continue }
+            let parts=p.entries.filter { accounts[$0.account] == .expense && $0.amount>0 }
+            guard parts.count+1==p.entries.count, Set(parts.map { $0.account }).count==parts.count,
+                  parts.reduce(Decimal.zero,{ $0 + Decimal($1.amount) })==Decimal(row.amount)
             else { dues[id]?.suspended=true; continue }
         }
         var rows = try view.values.values.filter { $0.kind == "claim" }.map {

@@ -1718,6 +1718,33 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(untouched.history.isEmpty)
     }
 
+    private func verifySplitSubscription(_ records:[FinanceInbox.Delivery],_ key:SymmetricKey,_ input:EntityEntry) throws {
+        var packets=try records.compactMap { row -> Data? in
+            let raw=try FinanceRecord(recordId:row.recordId,envelope:row.envelope).open(owner:"42",epoch:"1",key:key)
+            let object=try JSONSerialization.jsonObject(with:raw) as? [String:Any]
+            return (object?["kind"] as? String)?.hasPrefix("entity.") == true ? raw : nil
+        }
+        func view() throws -> EntityStream { try EntityStream.replay(packets,book:seed.bookID) }
+        func append(_ edit:EntityStream.Edit) throws { packets.append(try JSONEncoder().encode(edit)) }
+        let split=try input.edit(view(),journal:seed)
+        try append(split)
+        let id=split.affected_ids[0], fields=["splitbill","2024-03","31","38"]
+        let plan=try EntityDue.revise(view(),fields+["open"])
+        try append(plan)
+        func due() throws -> EntityDue { try XCTUnwrap(EntityLedger(view()).dues[plan.affected_ids[0]]) }
+        try append(EntityDue.revise(view(),fields+["paid",id]))
+        XCTAssertFalse(try due().suspended)
+        try append(EntityEntry(kind:.amend,other:"food=29,fees=9",minor:"38",original:id).edit(view(),journal:seed))
+        XCTAssertTrue(try due().suspended)
+        try append(EntityDue.revise(view(),fields+["paid",id]))
+        XCTAssertFalse(try due().suspended)
+        try append(EntityEntry(kind:.amend,other:"food=31,fees=9",minor:"40",original:id).edit(view(),journal:seed))
+        XCTAssertTrue(try due().suspended)
+        XCTAssertThrowsError(try EntityDue.revise(view(),fields+["paid",id]))
+        try append(EntityDue.revise(view(),fields+["open"]))
+        XCTAssertEqual(try due().fields.last,"open")
+    }
+
     private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ selected:String) async throws {
         let before=try await host.inspectEntities(access)
         let id=try XCTUnwrap(before.conflicts.first)
@@ -1822,6 +1849,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
         let splitGrant=access(end)
         let split=try await end.prepareSharedEntry(entry,access:splitGrant,displayed:view)
+        try verifySplitSubscription(rows,key,entry)
         let result=try EntityLedger(split.after).totals
         XCTAssertEqual(result.knownAssets,270)
         XCTAssertEqual(result.balances["bank"],710)
