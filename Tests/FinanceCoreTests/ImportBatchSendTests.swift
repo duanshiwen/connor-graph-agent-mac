@@ -392,6 +392,27 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.close()
     }
 
+    func testVerifiedMonthlyTrial() throws {
+        var changes = [Data]()
+        func state() throws -> EntityStream { try EntityStream.replay(changes,book:seed.bookID) }
+        func append(_ input:EntityEntry) throws {
+            let edit = try input.edit(state(),journal:seed)
+            changes.append(try JSONEncoder().encode(edit))
+        }
+        try append(EntityEntry(kind:.setup))
+        for (account,amount) in [("bank","700000"),("cash","300000")] {
+            try append(EntityEntry(kind:.income,date:"2024-02-29",funding:account,other:"salary",minor:amount))
+        }
+        let report = try state().month("2024-02")
+        let trial = try report.trial("bank=700000,cash=300000",income:"300000",expense:"500000",paid:"0")
+        XCTAssertEqual(trial.balances[4],0)
+        XCTAssertEqual(trial.firstShortfall,6)
+        XCTAssertEqual(try report.trial("bank=700000,cash=300000",income:"300000",expense:"500000",paid:"10000").balances[0],810000)
+        for text in ["bank=700001","bank=700000,bank=700000","salary=-1000000"] {
+            XCTAssertThrowsError(try report.trial(text,income:"0",expense:"0",paid:"0"))
+        }
+    }
+
     func testSharedClaimExchange() throws {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["CONNOR_CLAIM_PATH"] else { return }
@@ -410,6 +431,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(ledger.claims[id]?.outstanding,Int64(balance))
             XCTAssertTrue(try view.month("2024-02").claimSummary.contains("待收 \(balance)"))
             XCTAssertTrue(try view.month("2024-01").claimSummary.isEmpty)
+            let report = try view.month("2024-02")
+            XCTAssertFalse(report.eligible.contains("cash"))
+            XCTAssertTrue(report.allocations.contains(where:{ $0.contains(id) }))
             XCTAssertEqual(ledger.totals.expense,0)
         }
         let state = try EntityStream.replay(frames,book:seed.bookID)
@@ -428,6 +452,37 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(pick.parents.count,6)
             let final = try EntityStream.replay(peer+frames+[JSONEncoder().encode(pick)],book:seed.bookID)
             XCTAssertEqual(try EntityLedger(final).claims[id]?.outstanding,30000)
+            if let month = env["CONNOR_MONTH_INTEROP"], let plans = env["CONNOR_BUDGET_INTEROP"], let votes = env["CONNOR_BUDGET_VOTES"] {
+                func other(_ path:String,_ writer:String) throws -> [Data] {
+                    let url = URL(fileURLWithPath:path).appendingPathComponent(writer+".json")
+                    let records = try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:url))
+                    return try records.map { try $0.open(owner:"42",epoch:"1",key:key) }
+                }
+                var combined = peer + frames
+                let budgetWinner = try EntityStream.parse(other(votes,"windows")[0],book:seed.bookID)
+                for writer in ["windows","android","mac","ios","harmony","linux"] {
+                    combined += try other(votes,writer)
+                    combined += try other(plans,writer)
+                }
+                combined += try other(month,"android")
+                combined += try other(month,"windows").dropFirst()
+                let before = try EntityStream.replay(combined,book:seed.bookID)
+                XCTAssertEqual(combined.count,31)
+                XCTAssertEqual(before.conflicts.count,2)
+                let inputs = combined.map { FrozenEntityEvidence.Audit.Input(record:financeID(),body:$0) }
+                var audit = FrozenEntityEvidence.Audit(inputs:inputs,reviewed:nil,localChanges:[try JSONEncoder().encode(pick)])
+                let half = try audit.projection(seed)
+                XCTAssertThrowsError(try half.month("2024-02"))
+                let second = try half.combine([budgetWinner.affected_ids[0]:budgetWinner.op_id],book:seed.bookID)
+                audit.localChanges?.append(try JSONEncoder().encode(second))
+                let done = try audit.projection(seed)
+                XCTAssertEqual(try done.month("2024-02").operations.count,33)
+                let report = try done.month("2024-02")
+                XCTAssertEqual(report.totals.expense,120)
+                XCTAssertEqual(report.totals.netAssets,380)
+                XCTAssertTrue(report.claimSummary.contains("待收 30000"))
+                XCTAssertTrue(report.allocations.contains(where:{ $0.contains("剩余 -20") }))
+            }
         }
         print("Accepted shared claim")
     }

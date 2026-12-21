@@ -18,6 +18,8 @@ struct EntityLedger: Sendable {
     }
     private(set) var claims = [String:ClaimBalance]()
     private(set) var suspended = Set<String>()
+    private(set) var receivables = Set<String>()
+    private(set) var claimLinks = [String:[String]]()
     var claimSummary:String {
         let rows = claims.keys.sorted().compactMap { id -> String? in
             guard let item = claims[id] else { return nil }
@@ -193,6 +195,8 @@ struct EntityLedger: Sendable {
                     }
                     let claim = ExpenseClaim(id:id,receivable:due.account,lines:[amounts[0]],settlements:Array(amounts.dropFirst()),documents:[])
                     claims[id] = try journal.claimBalances([claim])[id]
+                    receivables.insert(due.account)
+                    claimLinks[id] = amounts.map { $0.transaction }
                 } catch { suspended.insert(id) }
             }
         }

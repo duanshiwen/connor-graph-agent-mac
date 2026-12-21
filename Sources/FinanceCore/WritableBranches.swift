@@ -294,9 +294,11 @@ actor WritableBranches {
             let after = try EntityLedger(projection,isolatedSubtotal:repair || selection != nil)
             guard after.ledger.currency == journal.ledger.currency else { throw FinanceError.invalid }
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
+            if !before.conflicts.isEmpty && !after.claimSummary.isEmpty { detail += "\n请核对应收候选及失效关联。" }
             if claim != nil { detail += "\n原应收\n" + (try EntityLedger(before)).claimSummary }
             if !after.claimSummary.isEmpty { detail += "\n新应收\n" + after.claimSummary }
             if !after.excluded.isEmpty {
+                for key in after.excluded.keys.sorted() { detail += "\n\(key) · 排除 \(after.excluded[key] ?? 0)" }
                 detail += "\n仍有 \(after.excluded.count) 笔超额退款未计入，以上仅为小计。"
             } else if !after.budgets.isEmpty {
                 if !repair && before.conflicts.isEmpty { detail += "\n原各期\n" + (try EntityLedger(before)).budgetSummary }

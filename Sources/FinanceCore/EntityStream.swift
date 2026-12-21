@@ -25,6 +25,35 @@ struct EntityStream: Equatable, Sendable {
         }
         let contributions: [Metric:[Contribution]]
         let claimSummary: String
+        let currency:Currency
+        let eligible:Set<String>
+        let allocations:[String]
+        func trial(_ accounts:String, income:String, expense:String, paid:String) throws -> CashScenario.Projection {
+            guard accounts.utf8.count <= 4096 else { throw FinanceError.invalid }
+            var selected = Set<String>(), opening = Decimal.zero
+            for item in accounts.components(separatedBy:",") {
+                let pair = item.components(separatedBy:"=")
+                guard pair.count == 2, eligible.contains(pair[0]), selected.insert(pair[0]).inserted,
+                      let value = Int64(pair[1]), value != .min, String(value) == pair[1],
+                      !totals.missingOpenings.contains(pair[0]), totals.balances[pair[0],default:0] == value else { throw FinanceError.stale }
+                opening += Decimal(value)
+            }
+            guard let amount = Int64(income), String(amount) == income, amount >= 0,
+                  let spend = Int64(expense), String(spend) == expense, spend >= 0,
+                  let reflected = Int64(paid), String(reflected) == paid, (0...spend).contains(reflected)
+            else { throw FinanceError.invalid }
+            var months = [[CashScenario.Item]]()
+            for i in 0..<6 {
+                var month = [CashScenario.Item]()
+                if amount > 0 { month.append(.init(id:financeID(),kind:.income,amount:income,settled:false)) }
+                if i == 0 && reflected > 0 { month.append(.init(id:financeID(),kind:.expense,amount:paid,settled:true)) }
+                let unpaid = spend - (i == 0 ? reflected : 0)
+                if unpaid > 0 { month.append(.init(id:financeID(),kind:.expense,amount:String(unpaid),settled:false)) }
+                months.append(month)
+            }
+            return try CashScenario(id:financeID(),name:"核对后试算",currency:currency,opening:String(checked(opening)),
+                                    verified:true,months:months).project()
+        }
         func amount(_ metric: Metric) -> Int64 {
             switch metric {
             case .income: totals.income
@@ -63,9 +92,32 @@ struct EntityStream: Equatable, Sendable {
                 evidence[metric, default: []].append(.init(id: tx.id, day: tx.business_date, operation: op, amount: try checked(value)))
             }
         }
+        var details = [String]()
+        let indexed = Dictionary(uniqueKeysWithValues:ledger.transactions.map { ($0.id,$0) })
+        func show(_ ids:[String]) throws {
+            for id in ids {
+                guard let tx = indexed[id],let op = values[id]?.operation else { throw FinanceError.corrupt }
+                let lines = tx.entries.map { "\($0.account) \($0.amount)" }.joined(separator:" / ")
+                let source = tx.original_tx_id.map { " · 原流水 "+$0 } ?? ""
+                details.append("\(tx.business_date) · \(id) · 版本 \(op) · \(lines)"+source)
+            }
+        }
+        for scope in projection.budgets.keys.sorted() {
+            if let row = projection.budgets[scope]?.first(where:{ $0.month == period }) {
+                details.append("\(scope) · 可用 \(row.available) · 已用 \(row.spent) · 剩余 \(row.remaining)")
+                try show(row.ids)
+            }
+        }
+        for id in projection.claimLinks.keys.sorted() {
+            details.append("垫付及回款 "+id)
+            try show(projection.claimLinks[id] ?? [])
+        }
+        let assets = Set(ledger.accounts.filter { $0.value == .asset }.keys)
+        let eligible = assets.subtracting(projection.archived).subtracting(projection.receivables)
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
-            rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary)
+            rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary, currency:ledger.currency,
+            eligible:projection.suspended.isEmpty ? eligible : [], allocations:details)
         for metric in Month.Metric.allCases {
             let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
             guard sum == Decimal(report.amount(metric)) else { throw FinanceError.corrupt }

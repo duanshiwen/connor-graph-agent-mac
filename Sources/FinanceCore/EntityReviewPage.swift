@@ -1,9 +1,44 @@
 #if FINANCE_ISOLATED_TESTS && canImport(SwiftUI)
 import SwiftUI
 
+private struct FrozenCashTrial: View {
+    let report: EntityStream.Month
+    @State private var accounts = ""
+    @State private var income = ""
+    @State private var expense = ""
+    @State private var paid = "0"
+    @State private var result = ""
+    var body: some View {
+        DisclosureGroup("按已核对余额试算六个月") {
+            Text("可核对账户 "+report.eligible.sorted().joined(separator:"、"))
+            TextField("账户=余额，英文逗号分隔（最小单位）",text:$accounts)
+            TextField("预计每月收入",text:$income)
+            TextField("预计每月支出",text:$expense)
+            TextField("首月支出中已从期初扣除的金额",text:$paid)
+            Button("核对并试算") {
+                do {
+                    let trial = try report.trial(accounts,income:income,expense:expense,paid:paid)
+                    let rows = trial.balances.enumerated().map { "第 \($0.offset+1) 月末 \($0.element)" }
+                    let warning = trial.firstShortfall.map { "首次不足为第 \($0) 月" } ?? "六个月内无不足"
+                    result = warning+"。仅试算，不保存。\n"+rows.joined(separator:"\n")
+                } catch { result = "请核对版本、账户及金额，排除应收和已归档账户。" }
+            }.frame(minHeight:48)
+            if !result.isEmpty { Text(result) }
+        }.onChange(of:[accounts,income,expense,paid]) { _,_ in result = "" }
+         .onChange(of:report) { _,_ in accounts = ""; result = "" }
+         .privacySensitive()
+    }
+}
+
 struct EntityMonthAmounts: View {
     let report: EntityStream.Month
     var body: some View {
+        if !report.eligible.isEmpty { FrozenCashTrial(report:report) }
+        if !report.allocations.isEmpty {
+            DisclosureGroup("预算与应收依据") {
+                ForEach(report.allocations.indices,id:\.self) { i in Text(report.allocations[i]).textSelection(.enabled) }
+            }
+        }
         if !report.claimSummary.isEmpty {
             DisclosureGroup("期末应收复核") { Text(report.claimSummary).textSelection(.enabled) }
         }
@@ -251,6 +286,12 @@ struct EntityReviewPage: View {
             Text("独立核对，不修改当前账本。")
             if !status.isEmpty { Text(status) }
             if let preview {
+                if let subtotal = try? EntityLedger(preview.after,isolatedSubtotal:true), !subtotal.excluded.isEmpty {
+                    Text("仍有超额退款，费用小计 \(subtotal.totals.expense)，暂不生成完整月报。")
+                    ForEach(subtotal.excluded.keys.sorted(),id:\.self) { id in
+                        Text("\(id) · 排除 \(subtotal.excluded[id] ?? 0)")
+                    }
+                }
                 if let updated = try? EntityLedger(preview.after), let old = try? EntityLedger(preview.before),
                    old.claimSummary != updated.claimSummary {
                     Text("原应收\n" + old.claimSummary + "\n新应收\n" + updated.claimSummary)
