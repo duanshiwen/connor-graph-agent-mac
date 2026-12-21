@@ -6,6 +6,13 @@ struct BackupSummary: Sendable, Equatable {
     let olderEpoch: Bool
     let currency: Currency
     var frozenCount = 0
+    var frozenVerified = 0
+    var frozenAwaiting = 0
+    mutating func include(_ evidence: FrozenEntityEvidence?) {
+        frozenCount = evidence?.packets.count ?? 0
+        frozenVerified = evidence?.receipts?.filter { $0.verified }.count ?? 0
+        frozenAwaiting = (evidence?.receipts?.count ?? 0) - frozenVerified
+    }
     let operationCount, postingCount, pendingCount: Int
     let timeline: [HistoryItem]
     let outstanding: [String: Int64]
@@ -116,20 +123,39 @@ struct BackupSummary: Sendable, Equatable {
 struct FrozenEntityEvidence: Codable, Equatable, Sendable {
     let book: String
     let packets: [FinanceRecord]
+    struct Receipt: Codable, Equatable, Sendable {
+        let device: String
+        let record: String
+        let cursor: Int64
+        let verified: Bool
+    }
+    let receipts: [Receipt]?
     let digest: Data
 
-    init(book: String, packets: [FinanceRecord]) throws {
+    init(book: String, packets: [FinanceRecord], receipts: [Receipt]? = nil) throws {
+        self.receipts = receipts
         self.book = book
         self.packets = packets
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys,.withoutEscapingSlashes]
-        digest = Data(SHA256.hash(data: try encoder.encode(packets)))
+        var bytes = try encoder.encode(packets)
+        if let receipts { bytes.append(try encoder.encode(receipts)) }
+        digest = Data(SHA256.hash(data: bytes))
     }
 
     func verify(_ expected: String, owner: String, epoch: String) throws {
         guard book == expected, (1...4096).contains(packets.count),
               Set(packets.map(\.recordId)).count == packets.count,
-              try FrozenEntityEvidence(book: book, packets: packets) == self else { throw FinanceError.corrupt }
+              try FrozenEntityEvidence(book: book, packets: packets, receipts: receipts) == self else { throw FinanceError.corrupt }
+        if let receipts {
+            var ids = Set(packets.map(\.recordId)), cursors = Set<Int64>()
+            guard !receipts.isEmpty else { throw FinanceError.corrupt }
+            for mark in receipts {
+                guard UUID(uuidString: mark.device)?.uuidString.lowercased() == mark.device,
+                      ids.remove(mark.record) != nil, mark.cursor > 0, cursors.insert(mark.cursor).inserted
+                else { throw FinanceError.corrupt }
+            }
+        }
         for record in packets {
             let box = record.envelope
             _ = try FinanceRecord.aad(owner: owner, epoch: epoch, record: record.recordId, version: box.keyVersion)
@@ -189,7 +215,7 @@ struct AppleBackup: Codable {
         }
         var summary = try BackupSummary(journal: rebuilt, sourceAvailable: sourceKey != nil,
                                         epoch: epoch, olderEpoch: archived < current)
-        summary.frozenCount = frozen?.packets.count ?? 0
+        summary.include(frozen)
         let expected: [String]
         switch documentIndexVersion {
         case nil:

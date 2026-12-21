@@ -73,6 +73,31 @@ struct FinanceInbox: Codable, Sendable {
     var isolatedBatches: [String: Data]?
     var deviceSlot: DeviceSlot?
     var pendingEntities: [String:[FinanceRecord]]?
+    var entityReceipts: [String:[String:FrozenEntityEvidence.Receipt]]?
+
+    func evidence(_ book: String, device: String) throws -> FrozenEntityEvidence? {
+        var packets = pendingEntities?[book] ?? []
+        let marks = (entityReceipts?[book] ?? [:]).values.sorted { $0.cursor < $1.cursor }
+        let pending = Set(packets.map(\.recordId))
+        for packet in packets {
+            if let cursor = indices[packet.recordId] {
+                guard let item = items[cursor], item.deviceId == device, item.record == packet else { throw FinanceError.corrupt }
+            }
+        }
+        for mark in marks {
+            guard mark.device == device else { throw FinanceError.denied }
+            if mark.cursor <= received {
+                guard let echo = items[mark.cursor], echo.deviceId == device, echo.record.recordId == mark.record
+                else { throw FinanceError.corrupt }
+                if mark.verified { packets.append(echo.record) }
+            } else if mark.verified { throw FinanceError.corrupt }
+            if !mark.verified && !pending.contains(mark.record) { throw FinanceError.corrupt }
+        }
+        guard !packets.isEmpty else { return nil }
+        let result = try FrozenEntityEvidence(book: book, packets: packets, receipts: marks.isEmpty ? nil : marks)
+        try result.verify(book, owner: owner, epoch: epoch)
+        return result
+    }
     var sourceChoices: [String: [ImportSourceReview.Choice]]?
     var hasPostingProjection: Bool { recovery != nil }
     #endif

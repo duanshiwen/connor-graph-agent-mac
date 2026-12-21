@@ -571,6 +571,7 @@ actor FinanceService {
             }
             raw.append(data)
         }
+        _ = try inbox.evidence(book, device: session.scope.device)
         for item in inbox.pendingEntities?[book] ?? [] { raw.append(try open(item)) }
         var before = try EntityStream.replay(raw, book: book)
         if !batches.isEmpty {
@@ -728,11 +729,22 @@ actor FinanceService {
                     try Task.checkCancellation()
                     try access.check(grant, book: book, transport: transport)
                     guard latest.pendingEntities?[book]?.first == packet else { throw FinanceError.stale }
-                    if latest.received < cursor { return .receipt }
+                    let verified = latest.received >= cursor
+                    if let old = latest.entityReceipts?[book]?[packet.recordId] {
+                        guard old.cursor == cursor, old.device == scope.device, !old.verified else { throw FinanceError.corrupt }
+                    }
+                    if latest.entityReceipts == nil { latest.entityReceipts = [:] }
+                    if !verified {
+                        latest.entityReceipts?[book, default: [:]][packet.recordId] =
+                            .init(device: scope.device, record: packet.recordId, cursor: cursor, verified: false)
+                        return .receipt
+                    }
                     guard let echo = latest.items[cursor], echo.deviceId == scope.device,
                           echo.record == packet else { throw FinanceError.corrupt }
                     _ = try projectEntities(latest, book: book, access: access)
                     latest.pendingEntities?[book]?.removeFirst()
+                    latest.entityReceipts?[book, default: [:]][packet.recordId] =
+                        .init(device: scope.device, record: packet.recordId, cursor: cursor, verified: true)
                     return .verified
                 }
             }
@@ -1632,7 +1644,7 @@ actor FinanceService {
         for id in ids { _ = try readOriginal(id) }
         var summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
                                         epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
-        summary.frozenCount = frozenEvidence?.packets.count ?? 0
+        summary.include(frozenEvidence)
         guard summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty, !summary.missingMappings,
               !summary.missingSourceKey else { throw FinanceError.denied }
         return summary
@@ -1941,10 +1953,10 @@ actor FinanceService {
         #if FINANCE_ISOLATED_TESTS
         if recoveredLocalOnly { return frozenEvidence }
         guard FileManager.default.fileExists(atPath: file.appendingPathExtension("inbox").path) else { return nil }
-        let packets = try inboxSnapshot().pendingEntities?[book] ?? []
-        if !packets.isEmpty { return try FrozenEntityEvidence(book: book, packets: packets) }
-        #endif
+        return try inboxSnapshot().evidence(book, device: session.scope.device)
+        #else
         return nil
+        #endif
     }
 
     struct BackupDraft: Sendable {
@@ -1963,7 +1975,7 @@ actor FinanceService {
         var info = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
                                      epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
         let evidence = try entityEvidence(journal.bookID)
-        info.frozenCount = evidence?.packets.count ?? 0
+        info.include(evidence)
         let draft = BackupDraft(frozen: evidence, id: financeID(), material: BackupContainer.newRecoveryMaterial(),
                                 preview: info, expires: now().advanced(by: .seconds(300)))
         try session.authorized(writing: true) { backupDraft = draft }
@@ -2126,14 +2138,13 @@ actor FinanceService {
         var preview = try payload.inspect(scope: session.scope)
         if let originals {
             guard payload.journal.bookID == state?.bookID else { throw FinanceError.denied }
-            let count = preview.frozenCount
             preview = try BackupSummary(journal: payload.journal, sourceAvailable: !preview.missingSourceKey,
                                         epoch: preview.epoch, olderEpoch: preview.olderEpoch,
                                         originalIDs: originals.keys.sorted())
-            preview.frozenCount = count
+            preview.include(payload.frozen)
         }
         let id = financeID()
-        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals)
+        let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals, frozen: payload.frozen)
         try session.authorized { restoreDraft = (id, sealed, now().advanced(by: .seconds(300)), [:]) }
         return RestoreDraft(id: id, preview: preview)
     }

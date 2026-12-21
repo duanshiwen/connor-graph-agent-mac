@@ -14,6 +14,7 @@ struct RestoreStore {
         let originalEpoch: String
         let journal: Journal
         let originals: [String: Data]?
+        let frozen: FrozenEntityEvidence?
     }
 
     private let directory: URL
@@ -52,9 +53,9 @@ struct RestoreStore {
         return (key, context)
     }
 
-    func seal(_ journal: Journal, epoch: String, material: String, id: String, originals: [String: Data]? = nil) throws -> Data {
+    func seal(_ journal: Journal, epoch: String, material: String, id: String, originals: [String: Data]? = nil, frozen: FrozenEntityEvidence? = nil) throws -> Data {
         let (key, context) = try derive(material, id: id)
-        let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal, originals: originals))
+        let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal, originals: originals, frozen: frozen))
         guard raw.count <= Self.limit - 28,
               let sealed = try AES.GCM.seal(raw, using: key, authenticating: context).combined else {
             throw FinanceError.invalid
@@ -91,9 +92,11 @@ struct RestoreStore {
               epoch > 0, epoch <= current else { throw FinanceError.denied }
         if copy.originals != nil, copy.journal.bookID != book { throw FinanceError.denied }
         let replay = try copy.journal.verifiedReplay()
-        let summary = try BackupSummary(journal: replay, sourceAvailable: false, epoch: copy.originalEpoch,
+        var summary = try BackupSummary(journal: replay, sourceAvailable: false, epoch: copy.originalEpoch,
                                         olderEpoch: epoch < current, originalIDs: copy.originals?.keys.sorted())
-        return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals), summary)
+        try copy.frozen?.verify(replay.bookID, owner: scope.owner, epoch: copy.originalEpoch)
+        summary.include(copy.frozen)
+        return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals, frozen: copy.frozen), summary)
     }
 
     func selection(_ id: String, material: String, scope: FinanceSession.Scope,
@@ -128,7 +131,7 @@ struct RestoreStore {
             if needed.contains(key) { documents[key] = data }
         }
         guard documents.count > (base.originals?.count ?? 0), documents.count <= 4096 else { throw FinanceError.invalid }
-        let sealed = try seal(base.journal, epoch: scope.epoch, material: material, id: id, originals: documents)
+        let sealed = try seal(base.journal, epoch: scope.epoch, material: material, id: id, originals: documents, frozen: base.frozen)
         let (_, preview) = try verified(id, bytes: sealed, scope: scope, material: material, book: book)
         return (sealed, preview, [target: Data(SHA256.hash(data: a)), donor: Data(SHA256.hash(data: b))])
     }
