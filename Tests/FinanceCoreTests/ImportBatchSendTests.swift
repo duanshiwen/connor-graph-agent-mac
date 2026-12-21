@@ -1987,17 +1987,23 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         XCTAssertEqual(try replay.month("2024-03").operations.count,171)
                         XCTAssertEqual(try EntityLedger(replay).totals.knownAssets,72)
                         let offered=try XCTUnwrap(replay.originalOffers.values.first)
-                        let preview=try await host.prepareManifestDownload(offered,activeDeviceKey:signer.publicKey.rawRepresentation,access:rotated)
+                        let preview=try await host.prepareNotice(offered,displayed:replay,access:rotated)
                         XCTAssertEqual(preview.missing,[0,1])
                         await host.cancel()
                         let ids=try await host.originalIDs()
                         XCTAssertTrue(ids.isEmpty)
+                        let expired=try await host.prepareNotice(offered,displayed:replay,access:rotated)
                         let clear=try offered.open(owner:"42",epoch:"1",key:second)
                         var fields=try XCTUnwrap(JSONSerialization.jsonObject(with:clear) as? [Any])
                         if missing { fields[3]=financeID() } else { fields[8]=Data(repeating:4,count:32).base64EncodedString() }
                         let bad=try FinanceRecord.seal(JSONSerialization.data(withJSONObject:fields,options:.withoutEscapingSlashes),owner:"42",epoch:"1",version:"2",key:second)
                         rows.append(.init(cursor:"181",deviceId:rows[0].deviceId,recordId:bad.recordId,envelope:bad.envelope))
                         try await receive(host,180,181,181)
+                        let client=SyntheticFinancePull(scope:host.session.scope,signer:signer) { _ in
+                            XCTFail("Expired notice issued a request")
+                            throw FinanceError.denied
+                        }
+                        do { try await host.confirmPartTransfer(expired.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
                         do { _=try await host.inspectEntities(rotated); XCTFail() } catch {}
                         rows=Array(rows.prefix(174))
                         print("Accepted 180 records with six matching sealed notices")

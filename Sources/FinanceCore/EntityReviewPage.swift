@@ -514,6 +514,13 @@ struct EntityReviewPage: View {
                 }
                 EntityMonthPanel(service: service, access: access)
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
+                if !view.originalOffers.isEmpty {
+                    DisclosureGroup("已核验原件公告 \(view.originalOffers.count) 件 · 不自动下载") {
+                        ForEach(view.originalOffers.keys.sorted(),id:\.self) { id in
+                            Text("原件 "+id).textSelection(.enabled)
+                        }
+                    }
+                }
                 if view.waiting.isEmpty && view.conflicts.isEmpty {
                     Section("独立录入") {
                         if view.values.values.allSatisfy({ $0.kind == "source" }) {

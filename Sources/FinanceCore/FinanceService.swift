@@ -2389,8 +2389,17 @@ actor FinanceService {
     }
     private var partReview:(PartReview,SyntheticPartAccess,ContinuousClock.Instant,ImportSendAccess,FinanceRecord?)?
     private var partTransfer:SyntheticPartAccess?
+    private struct NoticeStamp:Sendable {
+        let file:URL
+        let value:FileStamp
+        func check() throws {
+            guard case .present=value,FileStamp.read(file)==value else { throw FinanceError.stale }
+        }
+    }
+    private var noticeStamp:NoticeStamp?
 
     func cancelPartReview() {
+        noticeStamp=nil
         partReview?.1.revoke()
         partReview=nil
         partTransfer?.revoke()
@@ -2455,6 +2464,19 @@ actor FinanceService {
         return remote
     }
 
+    func prepareNotice(_ packet:FinanceRecord,displayed:EntityStream,access:ImportSendAccess) throws -> PartReview {
+        cancelPartReview()
+        let url=file.appendingPathExtension("inbox")
+        let stamp=NoticeStamp(file:url,value:.read(url))
+        let current=try inspectEntities(access)
+        guard displayed==current,current.originalOffers.values.contains(packet) else { throw FinanceError.stale }
+        try stamp.check()
+        let draft=try prepareManifestDownload(packet,activeDeviceKey:access.noticeSigner(session,book:current.bookID),access:access)
+        do { try stamp.check() } catch { cancelPartReview(); throw error }
+        noticeStamp=stamp
+        return draft
+    }
+
     func prepareManifestDownload(_ packet:FinanceRecord,activeDeviceKey:Data,access:ImportSendAccess) throws -> PartReview {
         guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
         cancelPartReview()
@@ -2471,7 +2493,10 @@ actor FinanceService {
     func confirmPartTransfer(_ ticket:String,transport:SyntheticFinancePull) async throws {
         guard let (review,grant,expiry,access,remote)=partReview else { throw FinanceError.stale }
         partReview=nil
+        let origin=noticeStamp
+        noticeStamp=nil
         defer { grant.revoke(); partTransfer=nil }
+        try origin?.check()
         guard review.ticket==ticket,expiry>now(),partTransfer==nil,!recoveredLocalOnly else { throw FinanceError.stale }
         partTransfer=grant
         let id=review.document
@@ -2484,9 +2509,11 @@ actor FinanceService {
         let book=try snapshot().bookID, owner=session, clock=now
         try await transport.transfer(&file,upload:review.upload,permission:grant,activeVersion:{
             try access.check(owner,book:book,transport:transport)
+            try origin?.check()
             guard clock()<expiry else { throw FinanceError.stale }
             return String(access.version)
         },checkpoint:{ part in
+            try origin?.check()
             if let remote { try await self.checkpointPart(part,record:remote,permission:grant,access:access,expiry:expiry) }
         })
         try Task.checkCancellation()
@@ -2499,6 +2526,7 @@ actor FinanceService {
                 try access.whileEnabled {
                     try Task.checkCancellation()
                     guard expiry>now() else { throw FinanceError.stale }
+                    try origin?.check()
                     try store.save(package)
                     for part in package.parts {
                         if let url=try? partialSlot(remote,part.index,store:store) { try? FileManager.default.removeItem(at:url) }

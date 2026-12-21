@@ -23,6 +23,11 @@ final class ImportSendAccess: @unchecked Sendable {
         self.keys = keys
     }
 
+    func noticeSigner(_ current:FinanceSession,book:String) throws -> Data {
+        try check(current,book:book)
+        return signingKey
+    }
+
     func revoke() { mutex.withLock { enabled = false } }
 
     func check(_ current: FinanceSession, book: String, transport: SyntheticFinancePull? = nil) throws {
