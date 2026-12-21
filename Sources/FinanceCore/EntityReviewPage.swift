@@ -151,6 +151,19 @@ private struct EntityMonthPanel: View {
     }
 }
 
+struct SharedRepaymentEditor:View {
+    let preview:([String])->Void
+    private let labels=["计划期 YYYY-MM","实际支付日 YYYY-MM-DD","付款资产账户","负债账户","已还本金","利息分类","利息","手续费分类","手续费"]
+    @State private var fields=["","","","","","","0","","0"]
+    var body:some View {
+        DisclosureGroup("已付还款分录") {
+            Text("按最小单位填写。利息或手续费为零时对应分类可空。仅记录已付款，不发起支付。")
+            ForEach(labels.indices,id:\.self) { i in TextField(labels[i],text:$fields[i]).frame(minHeight:48) }
+            Button("预览本金和费用") { preview(fields) }.frame(minHeight:48)
+        }
+    }
+}
+
 struct SharedSavingEditor:View {
     let preview: ([String])->Void
     @State private var account=""
@@ -302,7 +315,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -318,6 +331,11 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let repayment,let view {
+                let draft=try await service.prepareSharedRepayment(repayment,access:access,displayed:view)
+                guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                preview=draft
+                status="请核对本金、利息和手续费。只记录已付款，不执行支付。"
             } else if let saving,let view {
                 let draft=try await service.prepareSharedSaving(saving,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
@@ -467,7 +485,8 @@ struct EntityReviewPage: View {
                             if !ledger.dues.isEmpty { Text(ledger.dueSummary).textSelection(.enabled) }
                             if !ledger.positions.isEmpty { Text(ledger.positionSummary).textSelection(.enabled) }
                             if !ledger.savings.isEmpty { Text(ledger.savingSummary) }
-                            SharedSavingEditor { data in Task { await perform(saving:data) } }
+                            SharedRepaymentEditor { data in Task { await perform(repayment:data) } }
+                SharedSavingEditor { data in Task { await perform(saving:data) } }
                             SharedPositionEditor { data in Task { await perform(position:data) } }
                             SharedDueEditor { data in Task { await perform(due:data) } }
                             SharedClaimEditor { id,payments in Task { await perform(claim:(id,payments)) } }

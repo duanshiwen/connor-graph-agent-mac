@@ -238,6 +238,9 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(),fields:nil,source:(id,selected))
     }
 
+    func prepareLocalRepayment(_ fields:[String]) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,repayment:fields)
+    }
     func prepareLocalSaving(_ fields:[String]) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,saving:fields)
     }
@@ -258,7 +261,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:[String]? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -273,7 +276,8 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let saving { edit=try EntitySaving.preview(before,saving) }
+        if let repayment { edit=try EntityEntry.repayment(before,repayment) }
+        else if let saving { edit=try EntitySaving.preview(before,saving) }
         else if let position { edit=try EntityPosition.preview(before,position) }
         else if let due { edit=try EntityDue.revise(before,due) }
         else if let (id,payments) = claim {
