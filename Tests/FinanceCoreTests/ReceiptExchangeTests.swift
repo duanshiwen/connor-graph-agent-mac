@@ -66,6 +66,23 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
             XCTAssertTrue(trail.contains(expected==308 ? "共 152 条":"共 153 条"))
             let reports=try await reopened.localMonths("2024-03")
             XCTAssertEqual(reports.map{$0.totals.debt},[500,490])
+            if expected == 308 {
+                let entry=EntityEntry(kind:.expense,date:"2024-03-02",funding:"bank",other:"food=30,fees=8",minor:"38")
+                let split=try await reopened.prepareLocal(entry)
+                try await reopened.confirmLocal(split.token)
+                let changed=try await reopened.exportGraphs(material:pass,includeFrozen:true)
+                let copy=try codec.readFrozen(changed,material:pass)
+                let ledger=try EntityLedger(copy.history.audit(seed).projection(seed))
+                XCTAssertEqual(ledger.totals.knownAssets,270)
+                let row=try XCTUnwrap(ledger.ledger.transactions.first(where: {$0.business_date=="2024-03-02" && $0.entries.count==3}))
+                XCTAssertThrowsError(try EntityEntry(kind:.amend,minor:"40",original:row.id).edit(copy.history.audit(seed).projection(seed),journal:seed))
+                let undo=try await reopened.prepareLocal(EntityEntry(kind:.void,original:row.id))
+                try await reopened.confirmLocal(undo.token)
+                let cleared=try await reopened.exportGraphs(material:pass,includeFrozen:true)
+                let final=try EntityLedger(codec.readFrozen(cleared,material:pass).history.audit(seed).projection(seed))
+                XCTAssertEqual(final.totals.knownAssets,308)
+                XCTAssertEqual(final.totals.balances["bank"],748)
+            }
         }
         try await reopened.close()
         print("Accepted three independent writable frozen branches")

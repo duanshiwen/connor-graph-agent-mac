@@ -1773,6 +1773,17 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ledger.totals.debt,490)
         XCTAssertEqual(ledger.totals.balances["bank"],748)
         XCTAssertEqual(ledger.claims.values.first?.outstanding,30000)
+        let entry=EntityEntry(kind:.expense,date:"2024-03-02",funding:"bank",other:"food=30,fees=8",minor:"38")
+        for value in ["food=38","food=30,food=8","food=30,fees=7","food=38,fees=0","bank=30,fees=8","food=30,fees=08"] {
+            var bad=entry
+            bad.other=value
+            XCTAssertThrowsError(try bad.edit(view,journal:seed))
+        }
+        let split=try await end.prepareSharedEntry(entry,access:access(end),displayed:view)
+        let result=try EntityLedger(split.after).totals
+        XCTAssertEqual(result.knownAssets,270)
+        XCTAssertEqual(result.balances["bank"],710)
+        await end.cancelEntity(split.ticket)
         print("Accepted 156 business records with delayed import parts")
         let env=ProcessInfo.processInfo.environment
         guard let writer=env["CONNOR_BUSINESS_WRITER"],

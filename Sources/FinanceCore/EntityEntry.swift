@@ -224,7 +224,24 @@ struct EntityEntry: Sendable {
                   let value = Int64(minor), value > 0, String(value) == minor, funding != other, money(funding),
                   !current.archived.contains(other), !current.archived.contains(funding),
                   (kind == .refund) == !original.isEmpty else { throw FinanceError.invalid }
+            var parts = [[String]]()
             switch kind {
+            case .expense where other.contains("="):
+                guard other.utf8.count <= 1024 else { throw FinanceError.invalid }
+                let fields = other.components(separatedBy:",")
+                guard (2...16).contains(fields.count) else { throw FinanceError.invalid }
+                var remaining = value, used = Set<String>()
+                for field in fields {
+                    let pair = field.components(separatedBy:"=")
+                    guard pair.count == 2, used.insert(pair[0]).inserted,
+                          chart[pair[0]] == .expense, !current.archived.contains(pair[0]),
+                          let amount = Int64(pair[1]), amount > 0, String(amount) == pair[1],
+                          amount <= remaining else { throw FinanceError.invalid }
+                    remaining -= amount
+                    parts.append(pair)
+                }
+                guard remaining == 0 else { throw FinanceError.invalid }
+                parts.sort { $0[0] < $1[0] }
             case .expense,.refund: guard chart[other] == .expense else { throw FinanceError.invalid }
             case .income: guard chart[other] == .income else { throw FinanceError.invalid }
             case .transfer: guard money(other) else { throw FinanceError.invalid }
@@ -234,11 +251,14 @@ struct EntityEntry: Sendable {
                 if cell.kind == "preference" { dependencies.insert(cell.operation) }
                 if cell.kind == "account" || cell.kind == "category" {
                     let fields = try JSONDecoder().decode([String].self, from: Data(cell.value.utf8))
-                    if fields.first == funding || fields.first == other { dependencies.insert(cell.operation) }
+                    if fields.first == funding || fields.first == other || parts.contains(where: { $0[0] == fields.first }) {
+                        dependencies.insert(cell.operation)
+                    }
                 }
             }
             let inbound = kind == .income || kind == .refund
-            let lines = [[inbound ? funding : other,minor],[inbound ? other : funding,"-"+minor]]
+            let lines = parts.isEmpty ? [[inbound ? funding : other,minor],[inbound ? other : funding,"-"+minor]]
+                : parts + [[funding,"-"+minor]]
             var fields: [Any] = [date,current.ledger.currency.rawValue,lines]
             if kind == .refund {
                 guard let prior = view.values[original],

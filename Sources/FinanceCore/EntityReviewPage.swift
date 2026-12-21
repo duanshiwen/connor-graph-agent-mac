@@ -556,6 +556,7 @@ struct EntityReviewPage: View {
                             TextField("业务日期 YYYY-MM-DD", text: $input.date)
                             TextField("资金科目代码，转账填转出方", text: $input.funding)
                             TextField("分类或转入科目代码", text: $input.other)
+                            if input.kind == .expense { Text("拆分时填 2 至 16 项，如 food=30,fees=8。下方金额填合计 38，均用最小单位。") }
                             TextField("金额（最小单位）", text: $input.minor)
                             if input.kind == .refund {
                                 Picker("原单", selection: $input.original) {
