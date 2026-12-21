@@ -288,12 +288,21 @@ actor WritableBranches {
     }
 
     func prepareLocalDecision(_ selection:[String:String],displayed:DecisionList) async throws -> LocalPreview {
+        try consumeList(displayed)
+        return try await prepareLocalChange(EntityEntry(),fields:nil,selection:selection,displayed:displayed)
+    }
+
+    func prepareLocalCorrections(_ updates:[EntityEntry],displayed:DecisionList) async throws -> LocalPreview {
+        try consumeList(displayed)
+        return try await prepareLocalChange(EntityEntry(),fields:nil,displayed:displayed,updates:updates)
+    }
+
+    private func consumeList(_ displayed:DecisionList) throws {
         try check()
         guard let listed=decisionStamp,listed.token==displayed.token else { throw FinanceError.stale }
         decisionStamp=nil
         guard let entry=head?.current,listed.stamp==stamp,listed.expires>ContinuousClock.now,
               try Self.digest(folder(entry))==listed.prior else { throw FinanceError.stale }
-        return try await prepareLocalChange(EntityEntry(),fields:nil,selection:selection,displayed:displayed)
     }
 
     func prepareLocalDecision(_ selection: [String:String]) async throws -> LocalPreview {
@@ -357,7 +366,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, displayed:DecisionList? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, displayed:DecisionList? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil,updates:[EntityEntry]? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -372,7 +381,9 @@ actor WritableBranches {
         guard let before=verified else { throw FinanceError.corrupt }
         if let displayed,displayed.view != before { throw FinanceError.stale }
         let edit: EntityStream.Edit
-        if let (target,document)=attachment {
+        if let updates {
+            edit=try EntityEntry.amendTogether(updates,in:before,journal:journal)
+        } else if let (target,document)=attachment {
             var bytes:Data?
             if let document { bytes=try await copy.readOriginal(document) }
             edit=try EntityProof.change(before,target,bytes:bytes)

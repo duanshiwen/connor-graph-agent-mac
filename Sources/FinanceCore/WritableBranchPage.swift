@@ -208,6 +208,8 @@ struct BranchEntryPage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var input = EntityEntry()
+    @State private var paired=false
+    @State private var partner=EntityEntry(kind:.amend)
     @State private var detail = ""
     @State private var issue = ""
     @State private var month = ""
@@ -220,6 +222,8 @@ struct BranchEntryPage: View {
         generation += 1
         if let draft { Task { await branches.cancelLocal(draft.token) } }
         input = EntityEntry()
+        paired=false
+        partner=EntityEntry(kind:.amend)
         reports = []
         month = ""
         caps = ""
@@ -339,7 +343,13 @@ struct BranchEntryPage: View {
                 draft = next
                 issue = ""
             } else if let entry {
-                let next = repair ? try await branches.prepareLocalRefund(entry) : try await branches.prepareLocal(entry)
+                let next:WritableBranches.LocalPreview
+                if paired && entry.kind == .amend {
+                    guard !repair,let available else { throw FinanceError.stale }
+                    next=try await branches.prepareLocalCorrections([entry,partner],displayed:available)
+                } else {
+                    next = repair ? try await branches.prepareLocalRefund(entry) : try await branches.prepareLocal(entry)
+                }
                 guard current == generation else { await branches.cancelLocal(next.token); return }
                 draft = next
                 issue = ""
@@ -353,6 +363,8 @@ struct BranchEntryPage: View {
                 issue = ""
                 draft = nil
                 input = EntityEntry()
+                paired=false
+                partner=EntityEntry(kind:.amend)
             }
         } catch {
             if current == generation {
@@ -438,7 +450,7 @@ struct BranchEntryPage: View {
                 }
                 Picker("操作", selection: $input.kind) {
                     ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
-                }.onChange(of: input.kind) { _, new in input = EntityEntry(kind: new) }
+                }.onChange(of: input.kind) { _, new in paired=false; partner=EntityEntry(kind:.amend); input = EntityEntry(kind: new) }
                 if input.kind.maintenance {
                     TextField(input.kind.role == nil ? "来源或商户标识" : "代码（已有代码将修改）", text: $input.funding)
                     TextField(input.kind.role == nil ? "目标代码" : "显示名称", text: $input.other)
@@ -457,7 +469,14 @@ struct BranchEntryPage: View {
                     TextField("原流水编号", text: $input.original)
                 }
                 if input.kind == .amend {
-                    Button("预览调低超额退款，填 0 撤销") { Task { await run(input,repair:true) } }.frame(minHeight:48).disabled(!input.other.isEmpty)
+                    Toggle("成组更正拆分支出",isOn:$paired)
+                    if paired {
+                        TextField("另一笔原流水编号",text:$partner.original)
+                        TextField("另一笔完整分类与金额",text:$partner.other)
+                        TextField("另一笔合计（最小单位）",text:$partner.minor)
+                        Text("任一原版本变化须重新预览。确认只修改当前恢复副本。")
+                    }
+                    Button("预览调低超额退款，填 0 撤销") { Task { await run(input,repair:true) } }.frame(minHeight:48).disabled(paired || !input.other.isEmpty)
                 }
                 Button("预览续记") { Task { await run(input) } }.frame(minHeight: 48)
             } else {
