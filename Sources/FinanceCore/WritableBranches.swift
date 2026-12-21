@@ -377,10 +377,10 @@ actor WritableBranches {
             HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(id.utf8), info: Data("rollback".utf8), outputByteCount: 32)))
     }
 
-    func exportGraphs(material:String) async throws -> Data {
+    func exportGraphs(material:String,includeFrozen:Bool=false) async throws -> Data {
         try check()
         guard let entry=head?.current,let evidence=entry.frozen,let audit=evidence.audit,
-              evidence.packets.isEmpty,evidence.receipts==nil else { throw FinanceError.denied }
+              (includeFrozen ? !evidence.packets.isEmpty : evidence.packets.isEmpty && evidence.receipts==nil) else { throw FinanceError.denied }
         busy=true
         defer { busy=false }
         let copy=try service(entry)
@@ -395,24 +395,27 @@ actor WritableBranches {
         }
         rows += audit.localChanges ?? []
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
-        let data=try codec.seal(.init(rows:rows,imports:imports,cuts:audit.monthCuts ?? [:]),material:material)
+        let history=EntityArchive.History(rows:rows,imports:imports,cuts:audit.monthCuts ?? [:])
+        let data=try includeFrozen ? codec.sealFrozen(.init(history:history,packets:evidence.packets,receipts:evidence.receipts),material:material) : codec.seal(history,material:material)
         try session.authorized(writing:true) {}
         return data
     }
 
-    func prepareGraphs(_ archives:[Data],material:String,template:Journal) async throws -> Preview {
+    func prepareGraphs(_ archives:[Data],material:String,template:Journal,includeFrozen:Bool=false) async throws -> Preview {
         try check()
         draft=nil
         localDraft=nil
         guard template.bookID==book,(1...32).contains(archives.count),
               archives.reduce(0,{ $0+$1.count })<=64<<20 else { throw FinanceError.invalid }
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
-        let history=try codec.reconcileHistory(archives,material:material)
+        guard !includeFrozen || archives.count==1 else { throw FinanceError.invalid }
+        let frozenInput = try includeFrozen ? codec.readFrozen(archives[0],material:material) : nil
+        let history=try frozenInput?.history ?? codec.reconcileHistory(archives,material:material)
         let empty=Journal(currency:template.ledger.currency,timezone:template.ledger.timezone,
                           accounts:["bank":.asset,"food":.expense,"salary":.income],liquid:["bank"],bookID:book)
         let graph=try history.audit(empty)
         _ = try graph.projection(empty)
-        let frozen=try FrozenEntityEvidence(book:book,packets:[],audit:graph)
+        let frozen=try FrozenEntityEvidence(book:book,packets:frozenInput?.packets ?? [],receipts:frozenInput?.receipts,audit:graph)
         // New deduplication key for the empty local journal only. Never import a source grant.
         let backup=try AppleBackup(scope:session.scope,journal:empty,sourceKey:SymmetricKey(size:.bits256),frozen:frozen)
         let inner=try BackupContainer.seal(JSONEncoder().encode(backup),material:material)

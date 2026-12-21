@@ -5,7 +5,7 @@ struct EntityPosition:Sendable {
     let fields:[String]
     let value:HoldingValue
     var suspended=false
-    init(_ book:String,_ id:String,_ raw:String) throws {
+    init(_ book:String,_ id:String,_ raw:String,through:String?=nil) throws {
         func code(_ s:String)->Bool {
             (1...24).contains(s.utf8.count) && s.utf8.allSatisfy { (97...122).contains($0) }
         }
@@ -37,9 +37,19 @@ struct EntityPosition:Sendable {
             }
         }
         let key=HoldingKey(account:f[0],instrument:f[1],currency:unit)
-        value=try Holding(key:key,unitScale:Int(scale),events:events,price:quote).project(through:last)
+        value=try Holding(key:key,unitScale:Int(scale),events:events,price:quote).project(through:through ?? last)
         fields=f
     }
+    func through(_ date:String,book:String,id:String) throws -> EntityPosition? {
+        var count=4
+        while count<fields.count && fields[count]<=date { count+=6 }
+        guard count>4 else { return nil }
+        let raw=try PostingDigests.entityCanonical(JSONEncoder().encode(Array(fields.prefix(count))))
+        var item=try EntityPosition(book,id,raw,through:date)
+        item.suspended=suspended
+        return item
+    }
+
     private func match(_ kind:String,_ raw:String)->Int {
         guard kind=="account" || kind=="preference",
               let a=try? JSONDecoder().decode([String].self,from:Data(raw.utf8)) else { return 0 }

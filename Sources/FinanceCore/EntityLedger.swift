@@ -47,7 +47,8 @@ struct EntityDue: Sendable, Equatable {
 }
 
 struct EntityLedger: Sendable {
-    var positionSummary:String {
+    var positionSummary:String { Self.describePositions(positions) }
+    static func describePositions(_ positions:[String:EntityPosition])->String {
         positions.keys.sorted().compactMap { id -> String? in
             guard let item=positions[id] else { return nil }
             let h=item.value

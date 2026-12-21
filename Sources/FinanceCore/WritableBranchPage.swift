@@ -10,6 +10,7 @@ struct WritableBranchPage: View {
     @State private var message = ""
     @State private var picking = false
     @State private var pickingGraphs = false
+    @State private var frozenMode = false
     @State private var generated = ""
     @State private var expires = ContinuousClock.now
     @State private var saving = false
@@ -41,6 +42,7 @@ struct WritableBranchPage: View {
     private func clear() {
         generation += 1
         generated = ""
+        frozenMode = false
         saving = false
         archive = nil
         key = ""
@@ -71,15 +73,17 @@ struct WritableBranchPage: View {
             } else {
                 SecureField("恢复码", text: $key).frame(minHeight: 48)
                 if !generated.isEmpty {
-                    Text("仅导出当前共享分支的操作、导入复核证据及冻结月报。普通账、原件和待发状态不在包内。请单独保管新恢复码，五分钟内重新输入。")
+                    Text(frozenMode ? "包含共享历史、冻结发送密文及原设备回执标记。无普通账、原件或发送权限。请单独保管新码，五分钟内重新输入。" : "仅导出当前共享分支的操作、导入复核证据及冻结月报。普通账、原件和待发状态不在包内。请单独保管新恢复码，五分钟内重新输入。")
                     Text(generated).textSelection(.enabled)
                     Button("确认导出共享历史") {
                         let expected = generated
+                        let include = frozenMode
+                        frozenMode = false
                         generated = ""
                         perform {
                             guard key == expected, ContinuousClock.now < expires else { throw FinanceError.denied }
                             let token = generation
-                            let bytes = try await branches.exportGraphs(material:expected)
+                            let bytes = try await branches.exportGraphs(material:expected,includeFrozen:include)
                             guard generation == token, ContinuousClock.now < expires, scene == .active else { throw FinanceError.denied }
                             archive = EncryptedJournalFile(bytes)
                             saving = true
@@ -87,6 +91,12 @@ struct WritableBranchPage: View {
                     }.disabled(key.isEmpty).frame(minHeight:48)
                     Button("取消导出") { clear() }.frame(minHeight:48)
                 } else {
+                Button("为含冻结发送记录的分支生成专用导出码") {
+                    clear()
+                    frozenMode = true
+                    generated = BackupContainer.newRecoveryMaterial()
+                    expires = ContinuousClock.now.advanced(by:.seconds(300))
+                }.frame(minHeight:48)
                 Button("为当前共享历史分支生成新导出码") {
                     clear()
                     generated = BackupContainer.newRecoveryMaterial()
@@ -105,10 +115,14 @@ struct WritableBranchPage: View {
                 Button(selectedCopy.isEmpty ? "选择联合备份并预览" : "选择原目标备份并核验补件") { picking = true }.disabled(key.isEmpty).frame(minHeight: 48)
                 if selectedCopy.isEmpty {
                     Text("单独接手共享历史时，普通账为空并生成新的本机去重密钥，仅保留包内核验通过的月报和导入复核证据，无原件和来源密钥。")
-                    Button("选择同一恢复码的共享历史并预览合并") { pickingGraphs=true }
+                    Button("另行载入一份含冻结发送记录的共享历史") { frozenMode=true; pickingGraphs=true }
+                        .disabled(key.isEmpty).frame(minHeight:48)
+                    Button("选择同一恢复码的共享历史并预览合并") { frozenMode=false; pickingGraphs=true }
                         .disabled(key.isEmpty).frame(minHeight:48)
                         .fileImporter(isPresented:$pickingGraphs,allowedContentTypes:[.data],allowsMultipleSelection:true) { result in
-                            guard let urls=try? result.get(),(1...32).contains(urls.count) else { key=""; return }
+                            let include = frozenMode
+                            frozenMode = false
+                            guard let urls=try? result.get(),(1...32).contains(urls.count),!include || urls.count==1 else { key=""; return }
                             perform {
                                 var data=[Data](),total=0
                                 for url in urls {
@@ -118,7 +132,7 @@ struct WritableBranchPage: View {
                                     data.append(bytes)
                                 }
                                 let journal=try await service.snapshot()
-                                preview=try await branches.prepareGraphs(data,material:key,template:journal)
+                                preview=try await branches.prepareGraphs(data,material:key,template:journal,includeFrozen:include)
                             }
                         }
                 }

@@ -46,6 +46,9 @@ struct EntityMonthAmounts: View {
     let report: EntityStream.Month
     var body: some View {
         if !report.eligible.isEmpty { FrozenCashTrial(report:report) }
+        if !report.positions.isEmpty {
+            DisclosureGroup("期末持仓（单独估值，不重复计入净资产）") { Text(report.positions).textSelection(.enabled) }
+        }
         if !report.allocations.isEmpty {
             DisclosureGroup("预算与应收依据") {
                 ForEach(report.allocations.indices,id:\.self) { i in Text(report.allocations[i]).textSelection(.enabled) }

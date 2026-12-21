@@ -375,6 +375,15 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(revised.contains("市值 7800"))
         let original=try await host.inspectEntities(access)
         XCTAssertTrue(try EntityLedger(original).positionSummary.contains("市值 7200"))
+        let sale = try EntityPosition.preview(original,["bank","fund","0","2024-03-01","sell","1","1500","0","manual"])
+        var afterSale=original
+        let row=sale.body.changes[0]
+        afterSale.values[row[0]] = .init(kind:"position",value:row[3],operation:sale.op_id)
+        XCTAssertTrue(try afterSale.month("2024-01").positions.isEmpty)
+        XCTAssertTrue(try afterSale.month("2024-02").positions.contains("市值 7200 · 未实现 1080"))
+        let march=try afterSale.month("2024-03").positions
+        XCTAssertTrue(march.contains("数量 5"))
+        XCTAssertTrue(march.contains("缺少当日报价"))
         try await lab.close()
     }
 
@@ -496,7 +505,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testHistoricalDeliveryArchive() throws {
+    func testHistoricalDeliveryArchive() async throws {
         let env=ProcessInfo.processInfo.environment
         guard let folder=env["CONNOR_FROZEN_PATH"],let cuts=env["CONNOR_CUTS_PATH"],let monthly=env["CONNOR_MONTH_INTEROP"] else { return }
         func load(_ path:String,_ name:String) throws -> Data {
@@ -530,6 +539,26 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         } else {
             for name in ["windows","mac","ios","android","linux","harmony"] { try verify(load(folder,name+".bin")) }
         }
+        let host=try service()
+        let lab=try WritableBranches(session:host.session,root:root.appendingPathComponent("frozen"),master:master,book:seed.bookID)
+        let preview=try await lab.prepareGraphs([bytes],material:material,template:seed,includeFrozen:true)
+        XCTAssertEqual(preview.summary.frozenCount,3)
+        XCTAssertEqual(preview.summary.frozenVerified,1)
+        XCTAssertEqual(preview.summary.frozenAwaiting,1)
+        try await lab.confirm(preview.token)
+        let edit=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"8"))
+        try await lab.confirmLocal(edit.token)
+        let fresh=BackupContainer.newRecoveryMaterial()
+        do {
+            _=try await lab.exportGraphs(material:fresh)
+            XCTFail("frozen records omitted")
+        } catch FinanceError.denied {}
+        let updated=try await lab.exportGraphs(material:fresh,includeFrozen:true)
+        let restored=try codec.readFrozen(updated,material:fresh)
+        XCTAssertEqual(restored.packets,packets.sorted { $0.recordId<$1.recordId })
+        XCTAssertEqual(restored.receipts?.sorted { $0.cursor<$1.cursor },marks)
+        XCTAssertEqual(try EntityStream.replay(restored.history.rows,book:seed.bookID).month("2024-02").totals.expense,128)
+        try await lab.close()
         print("Accepted frozen delivery history")
     }
 

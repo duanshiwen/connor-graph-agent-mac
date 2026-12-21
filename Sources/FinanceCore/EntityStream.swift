@@ -202,6 +202,7 @@ struct EntityStream: Equatable, Sendable {
         }
         let contributions: [Metric:[Contribution]]
         let claimSummary: String
+        let positions: String
         let currency:Currency
         let eligible:Set<String>
         let allocations:[String]
@@ -304,9 +305,14 @@ struct EntityStream: Equatable, Sendable {
         }
         let assets = Set(ledger.accounts.filter { $0.value == .asset }.keys)
         let eligible = assets.subtracting(projection.archived).subtracting(projection.receivables)
+        let closing=try FinanceAnalysis.dueDate(year:y,month:m,anchor:31)
+        var positions=[String:EntityPosition]()
+        for (id,item) in projection.positions {
+            positions[id]=try item.through(closing,book:bookID,id:id)
+        }
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
-            rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary, currency:ledger.currency,
+            rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary, positions:EntityLedger.describePositions(positions), currency:ledger.currency,
             eligible:projection.suspended.isEmpty ? eligible : [], allocations:details, dues:projection.dues)
         for metric in Month.Metric.allCases {
             let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
