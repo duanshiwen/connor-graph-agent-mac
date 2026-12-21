@@ -89,7 +89,7 @@ extension FrozenEntityEvidence.Audit {
             for bytes in localChanges {
                 let edit = try EntityStream.parse(bytes, book: journal.bookID)
                 let row = edit.body.changes[0]
-                guard edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget"].contains(row[1]),
+                guard edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget","account","category","mapping","rule"].contains(row[1]),
                       row[2] == (current[row[0]] ?? ""), edit.dependencies.allSatisfy(operations.contains),
                       operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
                 else { throw FinanceError.corrupt }

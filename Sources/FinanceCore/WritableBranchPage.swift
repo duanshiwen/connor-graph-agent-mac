@@ -217,14 +217,18 @@ private struct BranchEntryPage: View {
                     }.frame(minHeight: 48)
                 }
                 Picker("操作", selection: $input.kind) {
-                    ForEach(EntityEntry.Kind.allCases.filter { !$0.maintenance && $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
                 }.onChange(of: input.kind) { _, new in input = EntityEntry(kind: new) }
-                if input.kind != .amend && input.kind != .void {
+                if input.kind.maintenance {
+                    TextField(input.kind.role == nil ? "来源或商户标识" : "代码（已有代码将修改）", text: $input.funding)
+                    TextField(input.kind.role == nil ? "目标代码" : "显示名称", text: $input.other)
+                    if input.kind.role != nil { Toggle("归档已有科目或分类", isOn: $input.archived) }
+                } else if input.kind != .amend && input.kind != .void {
                     TextField("业务日 YYYY-MM-DD", text: $input.date)
                     TextField("资金科目代码", text: $input.funding)
                     TextField("分类或转入科目代码", text: $input.other)
                 }
-                if input.kind != .void { TextField("金额（最小单位）", text: $input.minor) }
+                if !input.kind.maintenance && input.kind != .void { TextField("金额（最小单位）", text: $input.minor) }
                 if input.kind == .amend || input.kind == .void || input.kind == .refund {
                     TextField("原流水编号", text: $input.original)
                 }

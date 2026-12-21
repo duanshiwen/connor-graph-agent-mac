@@ -132,8 +132,12 @@ actor WritableBranches {
             return "\(tx.business_date) · \(tx.id) · \(lines)"
         }
         try session.authorized {}
+        let maps = ledger.mappings.keys.sorted().map { "来源 \($0) → \(ledger.mappings[$0]!)" }
+        let rules = ledger.rules.keys.sorted().map { "规则 \($0) → \(ledger.rules[$0]!)" }
+        let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
+        let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            ledger.names.keys.sorted().joined(separator: "、") + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary
+            chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -194,7 +198,7 @@ actor WritableBranches {
         draft = nil
         localDraft = nil
         guard let entry = head?.current, let frozen = entry.frozen, var audit = frozen.audit,
-              input.kind != .setup, !input.kind.maintenance else { throw FinanceError.denied }
+              input.kind != .setup else { throw FinanceError.denied }
         busy = true
         defer { busy = false }
         let prior = try Self.digest(folder(entry))

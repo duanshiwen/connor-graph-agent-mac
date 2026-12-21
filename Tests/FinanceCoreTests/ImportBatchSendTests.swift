@@ -75,6 +75,16 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.confirmLocal(plan.token)
         let revision = try await lab.prepareLocalBudget(["food","2024-02","positive","80","300","100"])
         try await lab.confirmLocal(revision.token)
+        for item in [EntityEntry(kind: .asset, funding: "reserve", other: "备用金"),
+                     EntityEntry(kind: .mapping, funding: "wallet", other: "reserve"),
+                     EntityEntry(kind: .rule, funding: "商户甲", other: "food")] {
+            let change = try await lab.prepareLocal(item)
+            try await lab.confirmLocal(change.token)
+        }
+        do {
+            _ = try await lab.prepareLocal(.init(kind: .asset, funding: "reserve", other: "备用金", archived: true))
+            XCTFail()
+        } catch {}
         let period = try await lab.prepareLocalMonth("2024-02")
         try await lab.confirmLocal(period.token)
         do { _ = try await lab.prepareLocalMonth("2024-02"); XCTFail() } catch {}
@@ -104,7 +114,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(payload.frozen?.packets, [initial])
         XCTAssertTrue(summary.contains("可用 277"))
         var audit = try XCTUnwrap(payload.frozen?.audit)
-        XCTAssertEqual(audit.localChanges?.count, 3)
+        XCTAssertEqual(audit.localChanges?.count, 6)
+        XCTAssertTrue(summary.contains("wallet → reserve"))
+        XCTAssertTrue(summary.contains("商户甲 → food"))
         audit.localChanges?.reverse()
         XCTAssertThrowsError(try audit.verify(seed))
         let inbox = try await final.inboxSnapshot()
@@ -160,6 +172,54 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let fresh = try await active.beginLocalBackup(includingOriginals: true)
         XCTAssertEqual(fresh.preview.pendingOperations, [id])
         try await lab.close()
+    }
+
+    func testBoundWalletKeyAcrossFreshDevicesReexportAndRollback() async throws {
+        let host = try service()
+        func importRows(_ local: FinanceService, _ count: Int, added: Int) async throws {
+            let selection = try await local.syntheticWallet(rows(count))
+            let result = try await local.reviewWallet(id: selection.id, mapping: mapping)
+            XCTAssertEqual(result.rows.added.count, added)
+            XCTAssertEqual(result.rows.preview.duplicates.count, count-added)
+            if added == 0 { XCTAssertNil(result.approval) }
+            else { _ = try await local.confirmFromNativeView(XCTUnwrap(result.approval)) }
+        }
+        func destination() throws -> WritableBranches {
+            let scope = FinanceSession.Scope(owner: "42", device: financeID(), session: financeID(), epoch: "1", generation: 1)
+            let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+            return try WritableBranches(session: session, root: root.appendingPathComponent(financeID()),
+                                        master: SymmetricKey(size: .bits256), book: seed.bookID)
+        }
+        try await importRows(host, 2, added: 2)
+        let draft = try await host.beginLocalBackup(includingOriginals: true)
+        let package = try await host.confirmLocalBackup(id: draft.id, reentered: draft.material)
+        let lab = try destination()
+        let initial = try await lab.prepare(package, material: draft.material)
+        XCTAssertFalse(initial.summary.missingSourceKey)
+        XCTAssertFalse(initial.summary.missingMappings)
+        try await lab.confirm(initial.token)
+        let active = try await lab.current()
+        try await importRows(active, 2, added: 0)
+        try await importRows(active, 3, added: 1)
+        let copy = try await active.beginLocalBackup(includingOriginals: true)
+        let updated = try await active.confirmLocalBackup(id: copy.id, reentered: copy.material)
+        let replacement = try await lab.prepare(package, material: draft.material)
+        try await lab.confirm(replacement.token)
+        let back = try await lab.prepareRollback(material: draft.material)
+        try await lab.confirm(back.token)
+        try await importRows(lab.current(), 3, added: 0)
+        try await lab.close()
+        let last = try destination()
+        let restored = try await last.prepare(updated, material: copy.material)
+        try await last.confirm(restored.token)
+        let current = try await last.current()
+        try await importRows(current, 3, added: 0)
+        let selection = try await current.syntheticWallet(rows(4))
+        do { _ = try await current.reviewWalletForSending(id: selection.id, mapping: mapping, access: grant(current)); XCTFail() }
+        catch FinanceError.denied {}
+        try await last.close()
+        let original = try await host.snapshot()
+        XCTAssertEqual(original.ledger.transactions.count, 2)
     }
 
     func testWritableBranchRecovery() async throws {
