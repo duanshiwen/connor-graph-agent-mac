@@ -138,7 +138,12 @@ actor WritableBranches {
             try session.authorized {}
             return lines.joined(separator: "\n")
         }
-        let ledger = try EntityLedger(projection)
+        let ledger = try EntityLedger(projection,isolatedSubtotal:true)
+        if !ledger.excluded.isEmpty {
+            let lines = ledger.excluded.keys.sorted().map { "\($0) · \(ledger.excluded[$0]!)" }
+            try session.authorized {}
+            return "超额退款整组暂不计入。请选择更正，输入退款编号和调低后的金额，填 0 撤销。\n"+lines.joined(separator:"\n")
+        }
         let rows = ledger.ledger.transactions.suffix(50).map { tx in
             let lines = tx.entries.map { "\($0.account) \($0.amount)" }.joined(separator: " / ")
             return "\(tx.business_date) · \(tx.id) · \(lines)"
@@ -209,7 +214,11 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(), fields: nil, selection: selection)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil) async throws -> LocalPreview {
+    func prepareLocalRefund(_ input: EntityEntry) async throws -> LocalPreview {
+        try await prepareLocalChange(input,fields:nil,repair:true)
+    }
+
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -224,7 +233,10 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let selection { edit = try before.combine(selection, book: book) }
+        if repair {
+            guard let parent = before.values[input.original]?.operation else { throw FinanceError.invalid }
+            edit = try EntityLedger.correct(before, book:book, id:input.original, parent:parent, minor:input.minor)
+        } else if let selection { edit = try before.combine(selection, book: book) }
         else if let fields { edit = try EntityEntry.budget(before, book: book, fields: fields) }
         else { edit = try input.edit(before, journal: journal) }
         var changes = audit.localChanges ?? []
@@ -241,11 +253,13 @@ actor WritableBranches {
         }.joined(separator: "\n")
         detail += "\n争议 \(before.conflicts.count) → \(projection.conflicts.count)。仅在独立副本保存，不会发送。"
         if projection.conflicts.isEmpty {
-            let after = try EntityLedger(projection)
+            let after = try EntityLedger(projection,isolatedSubtotal:repair || selection != nil)
             guard after.ledger.currency == journal.ledger.currency else { throw FinanceError.invalid }
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
-            if !after.budgets.isEmpty {
-                if before.conflicts.isEmpty { detail += "\n原各期\n" + (try EntityLedger(before)).budgetSummary }
+            if !after.excluded.isEmpty {
+                detail += "\n仍有 \(after.excluded.count) 笔超额退款未计入，以上仅为小计。"
+            } else if !after.budgets.isEmpty {
+                if !repair && before.conflicts.isEmpty { detail += "\n原各期\n" + (try EntityLedger(before)).budgetSummary }
                 detail += "\n变更后各期\n" + after.budgetSummary
             }
         }

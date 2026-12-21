@@ -83,7 +83,8 @@ extension FrozenEntityEvidence.Audit {
             let base = try EntityStream.replay(edits, book: journal.bookID)
             guard base.waiting.isEmpty else { throw FinanceError.stale }
             var unresolved = base.conflicts
-            if unresolved.isEmpty { _ = try EntityLedger(base) }
+            var blocked = false
+            if unresolved.isEmpty { blocked = try !EntityLedger(base, isolatedSubtotal: true).excluded.isEmpty }
             var current = base.values.mapValues { $0.operation }
             var revisions = [String]()
             let original = try edits.map { try EntityStream.parse($0, book: journal.bookID) }
@@ -103,6 +104,10 @@ extension FrozenEntityEvidence.Audit {
                         current[change[0]] = edit.op_id
                     }
                     unresolved.subtract(edit.affected_ids)
+                    if unresolved.isEmpty {
+                        let decided = try EntityStream.replay(edits + localChanges.prefix(revisions.count+1), book: journal.bookID)
+                        blocked = try !EntityLedger(decided, isolatedSubtotal: true).excluded.isEmpty
+                    }
                     revisions.append(edit.op_id)
                     continue
                 }
@@ -110,6 +115,21 @@ extension FrozenEntityEvidence.Audit {
                       row[2] == (current[row[0]] ?? ""), edit.dependencies.allSatisfy(operations.contains),
                       operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
                 else { throw FinanceError.corrupt }
+                if blocked {
+                    let prefix = edits + localChanges.prefix(revisions.count)
+                    let prior = try EntityStream.replay(prefix, book: journal.bookID)
+                    var amount = "0"
+                    if row[3] != #"["void"]"# {
+                        guard let value = try JSONSerialization.jsonObject(with: Data(row[3].utf8)) as? [Any],
+                              value.count == 4, let lines = value[2] as? [[String]], let first = lines.first,
+                              first.count == 2 else { throw FinanceError.corrupt }
+                        amount = first[1].hasPrefix("-") ? String(first[1].dropFirst()) : first[1]
+                    }
+                    let safe = try EntityLedger.correct(prior,book:journal.bookID,id:row[0],parent:row[2],minor:amount)
+                    guard edit.dependencies.isEmpty, safe.body.changes == edit.body.changes else { throw FinanceError.corrupt }
+                    let after = try EntityStream.replay(prefix + [bytes], book: journal.bookID)
+                    blocked = try !EntityLedger(after, isolatedSubtotal: true).excluded.isEmpty
+                }
                 current[row[0]] = edit.op_id
                 revisions.append(edit.op_id)
             }
@@ -121,13 +141,14 @@ extension FrozenEntityEvidence.Audit {
                 }
             }
             edits += localChanges
+            if !blocked && unresolved.isEmpty { _ = try EntityLedger(EntityStream.replay(edits,book:journal.bookID)) }
         }
         let view = try EntityStream.replay(edits, book: journal.bookID)
         for (period, cuts) in monthCuts ?? [:] {
             guard !cuts.isEmpty else { throw FinanceError.corrupt }
             _ = try view.months(period, cuts: cuts, book: journal.bookID)
         }
-        if localChanges != nil, view.conflicts.isEmpty { _ = try EntityLedger(view) }
+        if localChanges != nil, !view.waiting.isEmpty { throw FinanceError.corrupt }
         var sources = [String:[ImportSourceReview.Member]]()
         var seen = Set<String>(), operations = Set<String>(), commands = Set<String>()
         var complete = !batches.isEmpty

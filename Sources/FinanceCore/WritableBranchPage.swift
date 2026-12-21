@@ -147,7 +147,7 @@ private struct BranchEntryPage: View {
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
@@ -171,7 +171,7 @@ private struct BranchEntryPage: View {
                 draft = next
                 issue = ""
             } else if let entry {
-                let next = try await branches.prepareLocal(entry)
+                let next = repair ? try await branches.prepareLocalRefund(entry) : try await branches.prepareLocal(entry)
                 guard current == generation else { await branches.cancelLocal(next.token); return }
                 draft = next
                 issue = ""
@@ -248,6 +248,9 @@ private struct BranchEntryPage: View {
                 if !input.kind.maintenance && input.kind != .void { TextField("金额（最小单位）", text: $input.minor) }
                 if input.kind == .amend || input.kind == .void || input.kind == .refund {
                     TextField("原流水编号", text: $input.original)
+                }
+                if input.kind == .amend {
+                    Button("预览调低超额退款，填 0 撤销") { Task { await run(input,repair:true) } }.frame(minHeight:48)
                 }
                 Button("预览续记") { Task { await run(input) } }.frame(minHeight: 48)
             } else {

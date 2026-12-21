@@ -111,6 +111,16 @@ final class EntityLedgerTests: XCTestCase {
             let totals = try EntityLedger(after, isolatedSubtotal: true)
             XCTAssertEqual(totals.totals.expense, Int64(expected))
             XCTAssertEqual(totals.excluded.count, input == "145" ? 2 : 0)
+            let journal = Journal(currency:.CNY,timezone:"Asia/Shanghai", accounts:["bank":.asset,"food":.expense],liquid:["bank"],bookID:sample.book)
+            let entries = packets.map { FrozenEntityEvidence.Audit.Input(record:financeID(),body:$0) }
+            var audit = FrozenEntityEvidence.Audit(inputs:entries,reviewed:nil,localChanges:[try JSONEncoder().encode(edit)])
+            let restored = try audit.projection(journal)
+            XCTAssertEqual(try EntityLedger(restored, isolatedSubtotal:true).excluded,totals.excluded)
+            if input == "145" {
+                let fix = try EntityLedger.correct(restored,book:sample.book,id:id,parent:edit.op_id,minor:"120")
+                audit.localChanges?.append(try JSONEncoder().encode(fix))
+                XCTAssertEqual(try EntityLedger(audit.projection(journal)).totals.expense,300)
+            }
         }
         XCTAssertThrowsError(try EntityLedger.correct(view, book: sample.book, id: id, parent: financeID(), minor: "100"))
         XCTAssertThrowsError(try EntityLedger.correct(view, book: sample.book, id: id, parent: parent, minor: "151"))
