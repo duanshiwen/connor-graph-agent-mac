@@ -2032,16 +2032,23 @@ actor FinanceService {
     }
 
     func verifyBranch(_ expected: [String]) throws -> BackupSummary {
+        try verifiedBranchSnapshot(expected).summary
+    }
+
+    // Only reuse the authenticated projection inside this single read. Never cache it across edits.
+    func verifiedBranchSnapshot(_ expected: [String]) throws -> (summary:BackupSummary,journal:Journal,view:EntityStream?) {
         let ids = try originalIDs()
         guard Set(expected).isSubset(of: ids) else { throw FinanceError.corrupt }
         for id in ids { _ = try readOriginal(id) }
-        var summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
+        let journal=try snapshot().verifiedReplay()
+        var summary = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
                                         epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
-        try frozenEvidence?.audit?.verify(snapshot())
+        let view=try frozenEvidence?.audit?.projection(journal)
         summary.include(frozenEvidence)
         guard summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty, !summary.missingMappings,
               !summary.missingSourceKey else { throw FinanceError.denied }
-        return summary
+        try session.authorized {}
+        return (summary,journal,view)
     }
     #endif
 

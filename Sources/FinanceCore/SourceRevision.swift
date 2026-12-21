@@ -102,6 +102,7 @@ extension FrozenEntityEvidence.Audit {
             }
         }
         var localSources = [SourceRevision]()
+        var checkLedger=false
         if let localChanges {
             guard !localChanges.isEmpty, inputs.count + localChanges.count <= 16384 else { throw FinanceError.corrupt }
             let base = try EntityStream.replay(edits, book: journal.bookID)
@@ -188,9 +189,10 @@ extension FrozenEntityEvidence.Audit {
                 }
             }
             edits += localChanges
-            if hasChart && !blocked && unresolved.isEmpty { _ = try EntityLedger(EntityStream.replay(edits,book:journal.bookID)) }
+            checkLedger=hasChart && !blocked && unresolved.isEmpty
         }
         var view = try EntityStream.replay(edits, book: journal.bookID)
+        if checkLedger { _ = try EntityLedger(view) }
         for (period, cuts) in monthCuts ?? [:] {
             guard !cuts.isEmpty else { throw FinanceError.corrupt }
             _ = try view.months(period, cuts: cuts, book: journal.bookID)

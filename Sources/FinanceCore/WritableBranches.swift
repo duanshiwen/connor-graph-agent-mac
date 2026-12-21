@@ -143,8 +143,7 @@ actor WritableBranches {
         defer { busy = false }
         let copy = try service(entry)
         defer { copy.session.revoke() }
-        _ = try await copy.verifyBranch(entry.documents)
-        let projection = try audit.projection(await copy.snapshot())
+        guard let projection=try await copy.verifiedBranchSnapshot(entry.documents).view else { throw FinanceError.corrupt }
         let sources = try (projection.verifiedImports?.groups ?? []).flatMap { group -> [String] in
             let key = try SourceRevision.entity(group.source)
             return group.disputed.map { "\(key)=\($0.operation) · \($0.day) · \($0.amount) 分" }
@@ -190,8 +189,7 @@ actor WritableBranches {
         defer { busy = false }
         let copy = try service(entry)
         defer { copy.session.revoke() }
-        _ = try await copy.verifyBranch(entry.documents)
-        let view = try audit.projection(await copy.snapshot())
+        guard let view=try await copy.verifiedBranchSnapshot(entry.documents).view else { throw FinanceError.corrupt }
         let result = try view.months(period, cuts: audit.monthCuts?[period] ?? [], book: book)
         try session.authorized {}
         return result
@@ -207,9 +205,8 @@ actor WritableBranches {
         let prior = try Self.digest(folder(entry))
         let copy = try service(entry)
         defer { copy.session.revoke() }
-        let summary = try await copy.verifyBranch(entry.documents)
-        let journal = try await copy.snapshot()
-        let view = try audit.projection(journal)
+        let (summary,journal,verified)=try await copy.verifiedBranchSnapshot(entry.documents)
+        guard let view=verified else { throw FinanceError.corrupt }
         let month = try view.month(period)
         var cuts = audit.monthCuts?[period] ?? []
         guard cuts.last != month.operations else { throw FinanceError.duplicate }
@@ -246,13 +243,13 @@ actor WritableBranches {
 
     func verifyLocalProof(_ id:String,document:String) async throws {
         try check()
-        guard let entry=head?.current,let audit=entry.frozen?.audit else { throw FinanceError.denied }
+        guard let entry=head?.current,entry.frozen?.audit != nil else { throw FinanceError.denied }
         busy=true
         defer { busy=false }
         let copy=try service(entry)
         defer { copy.session.revoke() }
-        _=try await copy.verifyBranch(entry.documents)
-        let ledger=try EntityLedger(audit.projection(await copy.snapshot()))
+        guard let verified=try await copy.verifiedBranchSnapshot(entry.documents).view else { throw FinanceError.corrupt }
+        let ledger=try EntityLedger(verified)
         let bytes=try await copy.readOriginal(document)
         try checkAfterRead(ledger.proofs[id]?.matches(bytes)==true)
     }
@@ -300,9 +297,8 @@ actor WritableBranches {
         let prior = try Self.digest(folder(entry))
         let copy = try service(entry)
         defer { copy.session.revoke() }
-        let summary = try await copy.verifyBranch(entry.documents)
-        let journal = try await copy.snapshot()
-        let before = try audit.projection(journal)
+        let (summary,journal,verified)=try await copy.verifiedBranchSnapshot(entry.documents)
+        guard let before=verified else { throw FinanceError.corrupt }
         let edit: EntityStream.Edit
         if let (target,document)=attachment {
             var bytes:Data?
@@ -442,7 +438,6 @@ actor WritableBranches {
         let copy=try service(entry)
         defer { copy.session.revoke() }
         _=try await copy.verifyBranch(entry.documents)
-        _=try audit.projection(await copy.snapshot())
 
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
         let history=try audit.portableHistory()
