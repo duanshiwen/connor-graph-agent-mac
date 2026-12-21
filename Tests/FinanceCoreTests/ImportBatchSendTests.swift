@@ -2398,6 +2398,23 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 XCTAssertThrowsError(try disputed.combine([ids[0]:winner.op_id],book:seed.bookID))
                 XCTAssertThrowsError(try disputed.combine([ids[0]:winner.op_id,ids[1]:other.op_id],book:seed.bookID))
                 let selected=Dictionary(uniqueKeysWithValues:ids.map { ($0,winner.op_id) })
+                let environment=ProcessInfo.processInfo.environment
+                if let destination=environment["CONNOR_PAIR_VOTE_OUTPUT"] {
+                    let author=try XCTUnwrap(environment["CONNOR_PAIR_VOTE_AUTHOR"])
+                    let own=votes[try XCTUnwrap(names.firstIndex(of:author))]
+                    let rotated=ImportSendAccess(session:end.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                        enabled:true,version:2,keys:["1":key,"2":SymmetricKey(data:Data(repeating:31,count:32))])
+                    let same=Dictionary(uniqueKeysWithValues:ids.map { ($0,own.op_id) })
+                    let current=try await end.inspectEntities(rotated)
+                    let review=try await end.prepareCombined(same,displayed:current,access:rotated)
+                    let record=try await end.confirmEntity(review.ticket,access:rotated)
+                    let updated=try await end.inspectEntities(rotated)
+                    XCTAssertTrue(updated.conflicts.isEmpty)
+                    for row in own.body.changes { XCTAssertEqual(updated.values[row[0]]?.value,row[3]) }
+                    try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+                    print("Paired six-way vote saved")
+                    return
+                }
                 let backup=try await end.beginReviewedBackup(includingOriginals:false,access:grant)
                 let bytes=try await end.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
                 let folder=root.appendingPathComponent(financeID())
