@@ -2016,6 +2016,73 @@ actor FinanceService {
         fileprivate init(book: String) { self.book = book }
     }
 
+    final class NativeReadGrant:Sendable {
+        fileprivate let source:NativeRead
+        fileprivate let summary:SummaryGrant
+        fileprivate let revision:Int
+        fileprivate let expiry:ContinuousClock.Instant
+        fileprivate init(_ source:NativeRead,_ summary:SummaryGrant,_ revision:Int,_ expiry:ContinuousClock.Instant) {
+            self.source=source
+            self.summary=summary
+            self.revision=revision
+            self.expiry=expiry
+        }
+    }
+    private struct ReadState {
+        var grant:NativeReadGrant
+        var consumed=false
+        var card:String?
+        var result:NativeRead.Result?
+        var cursor:String?
+        var offset=0
+        var filter:Data?
+    }
+    private var nativeRead:ReadState?
+
+    func authorizeReadFromNativeView(_ source:NativeRead,grant:SummaryGrant,revision:Int) throws -> NativeReadGrant {
+        let journal=try snapshot()
+        guard grant===summaryGrant,grant.book==journal.bookID,revision==journal.history.count else { throw FinanceError.stale }
+        try source.validate(journal)
+        let token=NativeReadGrant(source,grant,revision,now().advanced(by:.seconds(300)))
+        nativeRead=ReadState(grant:token)
+        return token
+    }
+    private func checkRead(_ grant:NativeReadGrant) throws {
+        try session.authorized {
+            guard !Task.isCancelled,nativeRead?.grant===grant,grant.summary===summaryGrant,grant.expiry>now(),
+                  grant.summary.book==state?.bookID,grant.revision==state?.history.count else { throw FinanceError.stale }
+        }
+    }
+    func requestNativeRead(_ raw:Data,grant:NativeReadGrant) -> BookingStatus {
+        guard var item=nativeRead,item.grant===grant,!item.consumed else { return BookingStatus() }
+        do {
+            try checkRead(grant)
+            item.consumed=true
+            item.result=try grant.source.render(raw,snapshot(),cursor:item.cursor,offset:item.offset,filter:&item.filter)
+            try checkRead(grant)
+            item.card=financeID()
+            nativeRead=item
+            return BookingStatus(ref:item.card,selectedTool:grant.source.tool)
+        } catch { nativeRead=nil;return BookingStatus() }
+    }
+    func openNativeRead(_ ref:String,grant:NativeReadGrant) throws -> NativeRead.Result {
+        try checkRead(grant)
+        guard var item=nativeRead,item.card==ref,let result=item.result else { throw FinanceError.denied }
+        _=try snapshot()
+        try checkRead(grant)
+        item.card=nil
+        item.result=nil
+        item.cursor=result.next
+        item.offset+=max(0,result.lines.count-1)
+        nativeRead=result.next==nil ? nil:item
+        return result
+    }
+    func authorizeNextRead(_ cursor:String,grant:NativeReadGrant) throws {
+        try checkRead(grant)
+        guard nativeRead?.cursor==cursor,nativeRead?.card==nil,nativeRead?.consumed==true else { throw FinanceError.denied }
+        nativeRead?.consumed=false
+    }
+
     private struct SummaryCard {
         let revision: Int
         let expires: ContinuousClock.Instant
@@ -2048,6 +2115,7 @@ actor FinanceService {
     }
 
     func revokeSummaryAccess() {
+        nativeRead=nil
         #if FINANCE_ISOLATED_TESTS
         revokeInference()
         #endif
@@ -2290,6 +2358,7 @@ actor FinanceService {
     }
 
     func cancel() {
+        nativeRead=nil
         selectedReference=nil
         selectedGrant=nil
         #if FINANCE_ISOLATED_TESTS

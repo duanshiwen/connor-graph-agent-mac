@@ -15,9 +15,9 @@ struct PostingDigests: Sendable {
     }
 
     // Validate before JSONSerialization can coalesce repeated (including escaped) keys.
-    static func checkStringObject(_ bytes: Data, rulePriority:Bool=false) throws {
+    static func checkStringObject(_ bytes: Data, rulePriority:Bool=false,pageLimit:Bool=false) throws {
         guard bytes.count <= 32 * 1024, String(data: bytes, encoding: .utf8) != nil else { throw FinanceError.invalid }
-        var reader = Reader(bytes: Array(bytes), rulePriority:rulePriority)
+        var reader = Reader(bytes: Array(bytes), rulePriority:rulePriority,pageLimit:pageLimit)
         guard case .object = try reader.value(depth: 0) else { throw FinanceError.invalid }
         reader.space()
         guard reader.index == bytes.count else { throw FinanceError.invalid }
@@ -111,6 +111,7 @@ struct PostingDigests: Sendable {
     private struct Reader {
         let bytes: [UInt8]
         var rulePriority=false
+        var pageLimit=false
         var index = 0
 
         mutating func space() {
@@ -147,7 +148,7 @@ struct PostingDigests: Sendable {
                 repeat {
                     let key = try string()
                     guard fields[key] == nil, take(58) else { throw FinanceError.invalid }
-                    if rulePriority && depth==3 && key=="priority" {
+                    if (rulePriority && depth==3 && key=="priority") || (pageLimit && depth==1 && key=="limit") {
                         space()
                         let start=index
                         guard index<bytes.count,(49...57).contains(bytes[index]) else { throw FinanceError.invalid }

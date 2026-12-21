@@ -32,6 +32,63 @@ final class ApprovalTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testNativeQueryStaysPrivateAcrossAuthorizedPages() async throws {
+        let file=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at:file) }
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"private":.expense],liquid:["bank"])
+        for n:Int64 in [123,456] {
+            let entry=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("private",n),Entry("bank",-n)])
+            let mutation=Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+                                  changes:[Revision(txID:entry.id,parent:nil,replacement:entry)])
+            _=try journal.apply(mutation,sync:false)
+        }
+        let scope=FinanceSession.Scope(owner:"42",device:"d",session:"s",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let service=FinanceService(isolated:journal,file:file,session:session)
+        let grant=try await service.authorizeSummaryFromNativeView(scope:scope,book:journal.bookID)
+        func source(_ tool:String) -> NativeRead {
+            NativeRead(tool:"finance."+tool,alias:"bk",from:"2024-02-29",until:"2024-03-01",accounts:["a":"bank"],
+                       categories:["c":"private"],preference:"category",metrics:["expense","cash_flow"])
+        }
+        let raw=#"{"tool":"finance.transactions","arguments":{"book_id":"bk","limit":1,"filters":{"from":"2024-02-29","to_exclusive":"2024-03-01","category_ids":["c"]}}}"#
+        for bad in [raw.replacingOccurrences(of:":1,",with:":51,"),raw.replacingOccurrences(of:":1,",with:":1.0,"),
+                    raw.replacingOccurrences(of:"\"c\"",with:"\"private\""),raw.replacingOccurrences(of:"\"bk\"",with:"\"bk\",\"book_id\":\"bk\"")] {
+            let token=try await service.authorizeReadFromNativeView(source("transactions"),grant:grant,revision:2)
+            let status=await service.requestNativeRead(Data(bad.utf8),grant:token)
+            XCTAssertEqual(status.status,"DENIED")
+        }
+        let token=try await service.authorizeReadFromNativeView(source("transactions"),grant:grant,revision:2)
+        let card=await service.requestNativeRead(Data(raw.utf8),grant:token)
+        let page=try await service.openNativeRead(XCTUnwrap(card.card_ref),grant:token)
+        let cursor=try XCTUnwrap(page.next)
+        let next=Data(raw.replacingOccurrences(of:"\"limit\"",with:"\"cursor\":\""+cursor+"\",\"limit\"").utf8)
+        let denied=await service.requestNativeRead(next,grant:token)
+        XCTAssertEqual(denied.status,"DENIED")
+        try await service.authorizeNextRead(cursor,grant:token)
+        let tail=await service.requestNativeRead(next,grant:token)
+        let last=try await service.openNativeRead(XCTUnwrap(tail.card_ref),grant:token)
+        XCTAssertNil(last.next)
+        XCTAssertEqual(page.lines.count,2)
+        XCTAssertEqual(last.lines.count,2)
+        for (name,arguments,line) in [
+            ("context","{}","分类 c"),
+            ("preference.list",#"{"scope":"category"}"#,"c"),
+            ("summary",#"{"book_id":"bk","from":"2024-02-29","to_exclusive":"2024-03-01","metrics":["expense","cash_flow"],"group_by":"none","filters":{}}"#,"费用 579")
+        ] {
+            let key=try await service.authorizeReadFromNativeView(source(name),grant:grant,revision:2)
+            let body=Data("{\"tool\":\"finance.\(name)\",\"arguments\":\(arguments)}".utf8)
+            let reply=await service.requestNativeRead(body,grant:key)
+            let json=try JSONSerialization.jsonObject(with:JSONEncoder().encode(reply)) as? [String:String]
+            XCTAssertEqual(json?.count,3)
+            let result=try await service.openNativeRead(XCTUnwrap(reply.card_ref),grant:key)
+            XCTAssertTrue(result.lines.contains(line))
+        }
+        let pending=try await service.authorizeReadFromNativeView(source("transactions"),grant:grant,revision:2)
+        let reply=await service.requestNativeRead(Data(raw.utf8),grant:pending)
+        await service.revokeSummaryAccess()
+        do { _=try await service.openNativeRead(XCTUnwrap(reply.card_ref),grant:pending);XCTFail() } catch {}
+    }
+
     func testProtectedSummaryChannel() async throws {
         let marker = "PRIVATE_finance_123456"
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
