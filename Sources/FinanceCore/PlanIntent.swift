@@ -10,6 +10,8 @@ struct PlanAuthority: Sendable {
         let statement, account, name: String
         let parent: Int?
     }
+    struct Principal:Sendable { let statement,account,funding:String }
+    var liability:Principal?
     var goal: Goal?
     struct RulePermission:Sendable { let funding:String; let parent:String? }
     var rule:RulePermission?
@@ -35,7 +37,7 @@ struct PlanIntent: Sendable {
         let currency=journal.ledger.currency
         if let permission=grant.rule {
             guard args["kind"] as? String=="rule",grant.device==device,!grant.budgets,grant.expense==nil,
-                  grant.through==nil,grant.goal==nil,grant.reference==nil,permission.funding != "*",
+                  grant.through==nil,grant.goal==nil,grant.reference==nil,grant.liability==nil,permission.funding != "*",
                   names.funding.values.contains(permission.funding),journal.preferenceHistory.first?.id==permission.parent,
                   Set(object.keys)==["book_id","rule"],let row=object["rule"] as? [String:Any],
                   Set(row.keys)==["merchant","category_id","priority"],let merchant=row["merchant"] as? String,
@@ -52,6 +54,36 @@ struct PlanIntent: Sendable {
         }
         guard let fields=object as? [String:String] else { throw FinanceError.invalid }
         let keys=Set(fields.keys)
+        if let debt=grant.liability {
+            guard args["kind"] as? String=="liability",keys==["book_id","account_id","principal_minor","due_date"],
+                  grant.device==device,!grant.budgets,grant.expense==nil,grant.through==nil,grant.goal==nil,grant.reference==nil,
+                  let account=fields["account_id"],BookingIntent.validID(account),names.funding[account]==debt.account,
+                  journal.ledger.accounts[debt.account] == .liability,journal.ledger.accounts[debt.funding] == .asset,
+                  !journal.archived.contains(debt.account),!journal.archived.contains(debt.funding),
+                  let check=journal.history[debt.statement]?.command.reconciliation,check.account==debt.account,check.matches(journal),
+                  let due=fields["due_date"],validDate(due),due>=check.through,
+                  let raw=fields["principal_minor"],let amount=Int64(raw),amount>0,String(amount)==raw
+            else { throw FinanceError.invalid }
+            let verified=try BalanceComparison(journal,account:debt.account,through:check.through,balance:check.balance)
+            let latest=try BalanceComparison(journal,account:debt.account,through:"9999-12-31",balance:"0")
+            var reserved=Decimal.zero
+            for id in (journal.scheduleRequests ?? [:]).keys {
+                guard let review=try journal.scheduleReview(id),review.stale.isEmpty else { throw FinanceError.stale }
+                guard review.schedule.plan.target==debt.account else { continue }
+                for payment in review.schedule.occurrences where payment.unpaid {
+                    guard payment.due != due else { throw FinanceError.duplicate }
+                    reserved+=Decimal(review.schedule.plan.minor)
+                }
+            }
+            guard verified.difference==0,Decimal(amount)+reserved<=Decimal(min(verified.book,latest.book)) else { throw FinanceError.invalid }
+            let plan=MonthlyPlan(id:"待还本金 "+financeID(),version:"1",anchor:due,through:due,currency:currency,
+                                 minor:amount,funding:debt.funding,target:debt.account,reminderDevice:device,leadDays:0,recurrence:"once")
+            let revision=try journal.scheduleRevision(PaymentSchedule(plan))
+            mutation=try Mutation(requestID:financeID(),bookID:journal.bookID,currency:currency,changes:[],schedule:revision)
+            detail="单次本金计划 · \(debt.funding) → \(debt.account) · 到期 \(due) · \(amount) \(currency.rawValue) 最小单位\n" +
+                "截至 \(check.through) 已核对欠款 \(verified.book) · 当前欠款 \(latest.book) · 其他待付 \(reserved)。仅本机提醒，不付款、不记账。"
+            return
+        }
         if let reference=grant.reference {
             guard grant.goal==nil,!grant.budgets,grant.expense==nil,grant.through==nil,grant.device==device
             else { throw FinanceError.denied }

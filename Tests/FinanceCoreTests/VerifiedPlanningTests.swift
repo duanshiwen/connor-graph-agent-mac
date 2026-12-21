@@ -24,6 +24,38 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
                      target: 50000, allocated: reserve, due: "2027-02-28")]
     }
 
+    func testPrincipalCeilingTracksRepaymentAndReservations() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"card":.liability,"food":.expense],liquid:["bank"])
+        let aliases=BookingIntent.Aliases(book:"b1",revision:"r17",funding:["loan":"card"],categories:[:])
+        let device=financeID()
+        let grant=PlanAuthority(budgets:false,device:device,liability:.init(statement:"checked",account:"card",funding:"bank"))
+        let raw=#"{"tool":"finance.plan.prepare","arguments":{"expected_revision":"r17","kind":"liability","fields":{"book_id":"b1","account_id":"loan","principal_minor":"600","due_date":"2027-02-01"}}}"#
+        func preview(_ text:String) throws -> PlanIntent {
+            try PlanIntent(Data(text.utf8),names:aliases,grant:grant,device:device,journal:journal)
+        }
+        func post(_ day:String,_ rows:[Entry]) throws {
+            let tx=try Posting(id:financeID(),business_date:day,entries:rows)
+            let command=try Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+                                     changes:[Revision(txID:tx.id,parent:nil,replacement:tx)])
+            _=try journal.apply(command,sync:false)
+        }
+        try post("2026-12-01",[Entry("food",1000),Entry("card",-1000)])
+        XCTAssertThrowsError(try preview(raw))
+        let check=try Reconciliation(journal,account:"card",through:"2026-12-31",balance:"10.00")
+        let checked=try Mutation(requestID:"checked",bookID:journal.bookID,currency:.CNY,changes:[],reconciliation:check)
+        _=try journal.apply(checked,sync:false)
+        let first=try preview(raw)
+        _=try journal.apply(first.mutation,sync:false)
+        XCTAssertThrowsError(try preview(raw.replacingOccurrences(of:"600",with:"100")))
+        try post("2027-01-02",[Entry("card",100),Entry("bank",-100)])
+        let later=raw.replacingOccurrences(of:"02-01",with:"03-01")
+        XCTAssertThrowsError(try preview(later.replacingOccurrences(of:"600",with:"400")))
+        let last=try preview(later.replacingOccurrences(of:"600",with:"300"))
+        _=try journal.apply(last.mutation,sync:false)
+        XCTAssertEqual(journal.ledger.transactions.count,2)
+        XCTAssertEqual(journal.scheduleRequests?.count,2)
+    }
+
     func testRulePriorityIsAnIntegerAndFundingComesFromTheHost() throws {
         var journal=try reconciled(100000)
         let aliases=BookingIntent.Aliases(book:"b1",revision:"r17",funding:["bank1":"bank"],categories:["food":"video"])
