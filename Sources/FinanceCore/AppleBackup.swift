@@ -47,6 +47,7 @@ struct BackupSummary: Sendable, Equatable {
     let missingDocuments: [String]
     let originalIDs: [String]?
     let missingSourceKey, missingMappings: Bool
+    let mappings: [Journal.SavedMapping]
     let netAssets: Int64?
     // Recomputed after replay, never accepted as transport permissions or a live queue.
     let sources: [String: [String]]
@@ -62,9 +63,8 @@ struct BackupSummary: Sendable, Equatable {
         postingCount = journal.ledger.transactions.count
         pendingCount = journal.pendingSeal.count
         missingSourceKey = !sourceAvailable
-        // The current journal persists mapping digests and document IDs,
-        // not recoverable mappings or full original files.
-        missingMappings = journal.history.values.contains { $0.command.walletImport != nil }
+        mappings = journal.savedMappings
+        missingMappings = journal.importBatches.contains { $0.command.walletImport?.savedMapping == nil }
         let claims = journal.claimRevisionID.flatMap { journal.history[$0]?.command.claims?.claims } ?? []
         missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).subtracting(originalIDs ?? []).sorted()
         var index = [String: [String]](), postings = [String: Posting]()
@@ -143,6 +143,13 @@ struct AppleBackup: Codable {
               let current = Int64(scope.epoch), archived <= current,
               sourceKey == nil || sourceKey?.count == 32 else { throw FinanceError.denied }
         let rebuilt = try journal.verifiedReplay()
+        for operation in rebuilt.importBatches {
+            guard let receipt = operation.command.walletImport, let map = receipt.savedMapping else { continue }
+            guard map.valid(in: rebuilt) else { throw FinanceError.corrupt }
+            if let sourceKey, try map.digest(using: SymmetricKey(data: sourceKey)) != receipt.mapping {
+                throw FinanceError.corrupt
+            }
+        }
         let summary = try BackupSummary(journal: rebuilt, sourceAvailable: sourceKey != nil,
                                         epoch: epoch, olderEpoch: archived < current)
         let expected: [String]

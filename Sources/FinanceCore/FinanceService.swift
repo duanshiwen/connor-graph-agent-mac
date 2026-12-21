@@ -1379,16 +1379,15 @@ actor FinanceService {
         let journal = try snapshot()
         let rows = try StatementCSV.walletPreview(bytes, sourceAccount: mapping.sourceAccount, channels: mapping.channels,
                                                   expense: mapping.expense, journal: journal, sourceKey: sourceKey)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let digest = Data(HMAC<SHA256>.authenticationCode(for: try encoder.encode(mapping), using: sourceKey))
+        guard mapping.valid(in: journal) else { throw FinanceError.invalid }
+        let digest = try mapping.digest(using: sourceKey)
         let previous = journal.history.values.first {
             $0.command.walletImport?.fileHash == rows.preview.fileHash && $0.command.walletImport?.mapping == digest
         }?.id
         var command = rows.preview.command
         command.bankEvidence = rows.evidence.isEmpty ? nil : rows.evidence
         command.walletImport = WalletReceipt(fileHash: rows.preview.fileHash, version: selection.wallet.version,
-                                            mapping: digest, revision: journal.history.count, added: rows.added)
+                                            mapping: digest, revision: journal.history.count, added: rows.added, savedMapping: mapping)
         let approval = try rows.added.isEmpty && command.bankEvidence == nil ? nil : prepare(command)
         try session.authorized(writing: true) {}
         walletFile = nil
@@ -1831,6 +1830,10 @@ actor FinanceService {
         }
         if let receipt = draft.command.walletImport {
             guard canImportWallet(), receipt.revision == current.history.count else { throw FinanceError.stale }
+            if let mapped = receipt.savedMapping {
+                guard let sourceKey, mapped.valid(in: current), try mapped.digest(using: sourceKey) == receipt.mapping
+                else { throw FinanceError.corrupt }
+            }
             #if FINANCE_ISOLATED_TESTS
             if let batch = receipt.importBatch {
                 guard let approvedBatch, approvedBatch.preview == preview.id, approvedBatch.stamp == inboxStamp

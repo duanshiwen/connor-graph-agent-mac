@@ -72,6 +72,19 @@ struct WalletImportView: View {
                 }
                 if let selection = model.walletSelection {
                     Section(selection.wallet.version) {
+                        let suggestions = journal.suggestedMappings(selection)
+                        if !suggestions.isEmpty {
+                            Menu("复用已确认的渠道设置") {
+                                ForEach(suggestions) { row in
+                                    Button(row.value.sourceAccount + " · " + row.value.expense + " · " + String(row.id.prefix(8))) {
+                                        source = row.value.sourceAccount
+                                        expense = row.value.expense
+                                        mappings = row.value.channels
+                                    }
+                                }
+                            }.frame(minHeight: 48)
+                        }
+                        Text("确认导入时，渠道设置随本机加密日志保存。请核对来源和扣款账户。")
                         if selection.wallet == .bank {
                              Text("仅支持合成模板。请使用原钱包标识。渠道订单只与已有分录核对，未匹配的订单不会入账。")
                          }

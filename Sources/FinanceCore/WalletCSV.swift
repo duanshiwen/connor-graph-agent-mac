@@ -30,7 +30,7 @@ extension StatementCSV {
         var total: Int { preview.total + excluded.count }
     }
 
-    private static func identifier(_ value: String) -> Bool {
+    fileprivate static func identifier(_ value: String) -> Bool {
         (1...128).contains(value.utf8.count) && value.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
         }
@@ -179,6 +179,7 @@ struct WalletReceipt: Codable, Sendable, Equatable {
     let mapping: Data
     let revision: Int
     let added: [Int]
+    var savedMapping: WalletMapping? = nil
     #if FINANCE_ISOLATED_TESTS
     var importBatch: String? = nil
     var sendBinding: ImportBatchOutbox.Binding? = nil
@@ -200,9 +201,54 @@ struct WalletSelection: Sendable {
     let channels: [String]
 }
 
-struct WalletMapping: Codable, Sendable {
+struct WalletMapping: Codable, Sendable, Equatable {
     let sourceAccount, expense: String
     let channels: [String: String]
+}
+
+extension WalletMapping {
+    func digest(using sourceKey: SymmetricKey) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return Data(HMAC<SHA256>.authenticationCode(for: try encoder.encode(self), using: sourceKey))
+    }
+
+    func valid(in journal: Journal) -> Bool {
+        StatementCSV.identifier(sourceAccount) && journal.ledger.accounts[expense] == .expense &&
+            channels.count <= 1024 && channels.allSatisfy { method, account in
+                !method.isEmpty && method.utf8.count <= 1024 && method.rangeOfCharacter(from: .controlCharacters) == nil &&
+                (journal.ledger.accounts[account] == .asset || journal.ledger.accounts[account] == .liability)
+            }
+    }
+}
+
+extension Journal {
+    struct SavedMapping: Equatable, Sendable, Identifiable {
+        let id, version: String
+        let digest: Data
+        let value: WalletMapping
+    }
+
+    var savedMappings: [SavedMapping] {
+        let removed = Set(history.values.compactMap { $0.command.withdrawal?.batch })
+        return importBatches.compactMap { op in
+            guard !removed.contains(op.id), let receipt = op.command.walletImport,
+                  let map = receipt.savedMapping else { return nil }
+            return SavedMapping(id: op.id, version: receipt.version, digest: receipt.mapping, value: map)
+        }
+    }
+
+    func suggestedMappings(_ selection: WalletSelection) -> [SavedMapping] {
+        var seen = Set<Data>()
+        return savedMappings.filter { item in
+            let map = item.value
+            guard item.version == selection.wallet.version, map.valid(in: self),
+                  !archived.contains(map.expense), archived.isDisjoint(with: map.channels.values),
+                  !map.channels.isEmpty, Set(map.channels.keys).isSubset(of: selection.channels)
+            else { return false }
+            return seen.insert(item.digest).inserted
+        }
+    }
 }
 
 struct WalletReview: Sendable {

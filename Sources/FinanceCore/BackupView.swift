@@ -202,7 +202,15 @@ struct BackupView: View {
             }
         }
         if value.missingSourceKey { Text("缺少来源身份密钥。") }
-        if value.missingMappings { Text("仅有渠道映射摘要，重新导入时需重新指定。") }
+        if value.missingMappings { Text("部分历史导入只有摘要，缺失的渠道需重新指定。") }
+        ForEach(value.mappings) { entry in
+            DisclosureGroup(entry.version + " · " + entry.value.sourceAccount) {
+                Text("费用分类 " + entry.value.expense)
+                ForEach(entry.value.channels.keys.sorted(), id: \.self) { channel in
+                    Text(channel + " → " + (entry.value.channels[channel] ?? ""))
+                }
+            }
+        }
         ForEach(value.missingDocuments, id: \.self) { Text("缺少原件 · " + $0) }
     }
 
