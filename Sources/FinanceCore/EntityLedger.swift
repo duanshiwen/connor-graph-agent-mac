@@ -63,6 +63,8 @@ struct EntityLedger: Sendable {
     }
 
     private(set) var positions=[String:EntityPosition]()
+    private(set) var savings=[String:EntitySaving]()
+    var savingSummary:String { savings.keys.sorted().compactMap { savings[$0]?.summary }.joined(separator:"\n") }
     private(set) var dues=[String:EntityDue]()
     let ledger: Ledger
     let totals: Statement
@@ -148,7 +150,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -282,6 +284,11 @@ struct EntityLedger: Sendable {
                     claimLinks[id] = amounts.map { $0.transaction }
                 } catch { suspended.insert(id) }
             }
+        }
+        for (id,cell) in view.values where cell.kind=="saving" {
+            var item=try EntitySaving(view.bookID,id,cell.value)
+            item.suspended=item.reserved>0 && (!blocked.isEmpty || !item.matches(view,self))
+            savings[item.fields[0]]=item
         }
         if blocked.isEmpty {
             for (id, cell) in view.values where cell.kind == "budget" {

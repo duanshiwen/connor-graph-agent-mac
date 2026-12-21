@@ -382,13 +382,18 @@ struct EntityStream: Equatable, Sendable {
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
             guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
-                  ["account","category","mapping","rule","preference","posting","source","budget","claim","due","position"].contains(row[1]),
+                  ["account","category","mapping","rule","preference","posting","source","budget","claim","due","position","saving"].contains(row[1]),
                   !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
             if row[1] == "source" {
                 guard e.affected_ids.count == 1, e.dependencies.isEmpty else { throw FinanceError.invalid }
                 _ = try SourceRevision(row[3], id: row[0])
+            }
+            if row[1]=="saving" {
+                let saving=try EntitySaving(book,row[0],row[3])
+                guard e.affected_ids.count==1,!e.parents.isEmpty || saving.reserved>0,
+                      e.dependencies==(e.kind=="entity.resolve" ? [] : saving.basis) else { throw FinanceError.invalid }
             }
             if row[1]=="position" {
                 guard e.affected_ids.count==1,e.kind=="entity.resolve" ? e.dependencies.isEmpty : (1...2).contains(e.dependencies.count)
@@ -516,6 +521,16 @@ struct EntityStream: Equatable, Sendable {
                     for p in ps {
                         guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
                         else { throw FinanceError.invalid }
+                    }
+                    if row[1]=="saving" {
+                        if ops[id]!.kind=="entity.resolve" {
+                            guard ps.contains(where:{ ops[$0]?.body.changes.first?[3]==row[3] }) else { throw FinanceError.invalid }
+                        } else {
+                            let item=try EntitySaving(book,row[0],row[3])
+                            let refs=ops[id]!.dependencies.map(root)
+                            guard Set(refs).count==refs.count else { throw FinanceError.invalid }
+                            try item.validate(refs.map { ops[$0]! })
+                        }
                     }
                     if row[1]=="position" {
                         if ops[id]!.kind=="entity.resolve" {

@@ -505,6 +505,48 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testSharedSavings() throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let folder=env["CONNOR_SAVING_PATH"],let month=env["CONNOR_MONTH_INTEROP"] else { return }
+        let key=SymmetricKey(data:Data(repeating:10,count:32))
+        func load(_ root:String,_ name:String) throws -> [Data] {
+            let file=URL(fileURLWithPath:root).appendingPathComponent(name+".json")
+            let records=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+            return try records.map { try $0.open(owner:"42",epoch:"1",key:key) }
+        }
+        var rows=try load(month,"windows")+load(month,"android")
+        func view() throws -> EntityStream { try EntityStream.replay(rows,book:seed.bookID) }
+        let origin=try view()
+        XCTAssertThrowsError(try EntitySaving.revise(origin,"bank","329",["reserve","100"]))
+        XCTAssertThrowsError(try EntitySaving.revise(origin,"bank","330",["reserve","331"]))
+        XCTAssertThrowsError(try EntitySaving.revise(origin,"bank","0",[]))
+        let amount=env["CONNOR_SAVING_WRITER"]=="ios" ? "150" : "140"
+        let edit=try EntitySaving.revise(origin,"bank","330",["reserve",amount])
+        let own=try JSONEncoder().encode(edit)
+        if let output=env["CONNOR_SAVING_EXPORT"] {
+            rows.append(own)
+            let updated=try EntityLedger(view())
+            XCTAssertEqual(updated.savings["bank"]?.reserved,Int64(amount))
+            XCTAssertEqual(updated.totals.knownAssets,380)
+            let record=try FinanceRecord.seal(own,owner:"42",epoch:"1",version:"1",key:key)
+            try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        } else {
+            for name in ["windows","android","linux","harmony","mac","ios"] { rows += try load(folder,name) }
+            let mixed=try view()
+            let winner=try EntityStream.parse(rows[7],book:seed.bookID)
+            let id=winner.affected_ids[0]
+            XCTAssertEqual(mixed.heads[id]?.count,6)
+            rows.append(try JSONEncoder().encode(mixed.combine([id:winner.op_id],book:seed.bookID)))
+            XCTAssertTrue(try EntityLedger(view()).savingSummary.contains("可分配 230"))
+            let pay=EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"8")
+            rows.append(try JSONEncoder().encode(pay.edit(view(),journal:seed)))
+            XCTAssertEqual(try EntityLedger(view()).savings["bank"]?.suspended,true)
+        }
+        rows.append(try JSONEncoder().encode(EntitySaving.revise(view(),"bank","0",[])))
+        XCTAssertEqual(try EntityLedger(view()).savings["bank"]?.reserved,0)
+        print("Accepted shared saving")
+    }
+
     func testHistoricalDeliveryArchive() async throws {
         let env=ProcessInfo.processInfo.environment
         guard let folder=env["CONNOR_FROZEN_PATH"],let cuts=env["CONNOR_CUTS_PATH"],let monthly=env["CONNOR_MONTH_INTEROP"] else { return }
