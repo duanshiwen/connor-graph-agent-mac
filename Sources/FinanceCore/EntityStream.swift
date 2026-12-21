@@ -16,6 +16,22 @@ struct EntityStream: Equatable, Sendable {
         let operations: [String]
         let totals: Statement
         let rows: [String:Cell]
+        enum Metric: String, CaseIterable, Sendable {
+            case income = "当月收入", expense = "当月费用", surplus = "当月结余", net = "期末净资产"
+        }
+        struct Contribution: Equatable, Sendable {
+            let id, day, operation: String
+            let amount: Int64
+        }
+        let contributions: [Metric:[Contribution]]
+        func amount(_ metric: Metric) -> Int64 {
+            switch metric {
+            case .income: totals.income
+            case .expense: totals.expense
+            case .surplus: totals.surplus
+            case .net: totals.knownAssets
+            }
+        }
         func changes(from previous: Month?) -> [String] {
             let old = previous?.rows ?? [:]
             return Set(old.keys).union(rows.keys).filter { old[$0] != rows[$0] }.sorted()
@@ -28,9 +44,31 @@ struct EntityStream: Equatable, Sendable {
         let end = String(format: "%04d-%02d-01", y + (m == 12 ? 1 : 0), m % 12 + 1)
         let ledger = try EntityLedger(self).ledger
         let keys = Set(ledger.transactions.filter { $0.business_date >= period+"-01" && $0.business_date < end }.map(\.id))
-        return Month(period: period, operations: history.keys.sorted(),
+        var evidence = [Month.Metric:[Month.Contribution]]()
+        for tx in ledger.transactions where tx.business_date < end {
+            guard let op = values[tx.id]?.operation else { throw FinanceError.corrupt }
+            var income = Decimal.zero, expense = Decimal.zero, net = Decimal.zero
+            for line in tx.entries {
+                switch ledger.accounts[line.account] {
+                case .asset, .liability: net += Decimal(line.amount)
+                case .expense where keys.contains(tx.id): expense += Decimal(line.amount)
+                case .income where keys.contains(tx.id): income -= Decimal(line.amount)
+                default: break
+                }
+            }
+            let parts: [Month.Metric:Decimal] = [.income: income, .expense: expense, .surplus: income-expense, .net: net]
+            for (metric, value) in parts where value != 0 {
+                evidence[metric, default: []].append(.init(id: tx.id, day: tx.business_date, operation: op, amount: try checked(value)))
+            }
+        }
+        let report = Month(period: period, operations: history.keys.sorted(),
             totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
-            rows: values.filter { keys.contains($0.key) })
+            rows: values.filter { keys.contains($0.key) }, contributions: evidence)
+        for metric in Month.Metric.allCases {
+            let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
+            guard sum == Decimal(report.amount(metric)) else { throw FinanceError.corrupt }
+        }
+        return report
     }
 
     func months(_ period: String, cuts: [[String]], book: String) throws -> [Month] {

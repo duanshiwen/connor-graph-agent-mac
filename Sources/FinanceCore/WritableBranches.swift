@@ -136,6 +136,51 @@ actor WritableBranches {
             ledger.names.keys.sorted().joined(separator: "、") + "\n" + rows.joined(separator: "\n")
     }
 
+    func localMonths(_ period: String) async throws -> [EntityStream.Month] {
+        try check()
+        guard let entry = head?.current, let audit = entry.frozen?.audit else { throw FinanceError.denied }
+        busy = true
+        defer { busy = false }
+        let copy = try service(entry)
+        defer { copy.session.revoke() }
+        _ = try await copy.verifyBranch(entry.documents)
+        let view = try audit.projection(await copy.snapshot())
+        let result = try view.months(period, cuts: audit.monthCuts?[period] ?? [], book: book)
+        try session.authorized {}
+        return result
+    }
+
+    func prepareLocalMonth(_ period: String) async throws -> LocalPreview {
+        try check()
+        draft = nil
+        localDraft = nil
+        guard let entry = head?.current, let frozen = entry.frozen, var audit = frozen.audit else { throw FinanceError.denied }
+        busy = true
+        defer { busy = false }
+        let prior = try Self.digest(folder(entry))
+        let copy = try service(entry)
+        defer { copy.session.revoke() }
+        let summary = try await copy.verifyBranch(entry.documents)
+        let journal = try await copy.snapshot()
+        let view = try audit.projection(journal)
+        let month = try view.month(period)
+        var cuts = audit.monthCuts?[period] ?? []
+        guard cuts.last != month.operations else { throw FinanceError.duplicate }
+        cuts.append(month.operations)
+        if audit.monthCuts == nil { audit.monthCuts = [:] }
+        audit.monthCuts?[period] = cuts
+        try audit.verify(journal)
+        let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit)
+        try updated.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
+        let next = Entry(id: entry.id, source: entry.source, proof: entry.proof,
+                         documents: summary.originalIDs ?? entry.documents, frozen: updated)
+        let detail = "\(period) · 第 \(cuts.count) 版 · 收入 \(month.totals.income) · 费用 \(month.totals.expense) · 结余 \(month.totals.surplus)（最小单位）。仅在本分支留存。"
+        try session.authorized(writing: true) {}
+        let result = LocalPreview(token: financeID(), detail: detail)
+        localDraft = (result, next, prior, .now.advanced(by: .seconds(300)))
+        return result
+    }
+
     func prepareLocal(_ input: EntityEntry) async throws -> LocalPreview {
         try check()
         draft = nil

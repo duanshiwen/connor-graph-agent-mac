@@ -96,6 +96,8 @@ private struct BranchEntryPage: View {
     @State private var input = EntityEntry()
     @State private var detail = ""
     @State private var issue = ""
+    @State private var month = ""
+    @State private var reports = [EntityStream.Month]()
     @State private var draft: WritableBranches.LocalPreview?
     @State private var busy = false
     @State private var generation = 0
@@ -104,9 +106,34 @@ private struct BranchEntryPage: View {
         generation += 1
         if let draft { Task { await branches.cancelLocal(draft.token) } }
         input = EntityEntry()
+        reports = []
+        month = ""
         draft = nil
         detail = ""
         issue = ""
+    }
+
+    private func monthAction(save: Bool) async {
+        guard !busy, phase == .active else { return }
+        let token = generation
+        busy = true
+        reports = []
+        issue = ""
+        defer { busy = false }
+        do {
+            if save {
+                let result = try await branches.prepareLocalMonth(month)
+                guard token == generation else { await branches.cancelLocal(result.token); return }
+                draft = result
+            } else {
+                let result = try await branches.localMonths(month)
+                guard token == generation else { return }
+                reports = result
+                if result.isEmpty { issue = "该月尚无留存版本。" }
+            }
+        } catch {
+            if token == generation { issue = "请核对月份、解锁状态或是否已经留存本版。" }
+        }
     }
 
     private func run(_ entry: EntityEntry? = nil, confirm: String? = nil) async {
@@ -145,10 +172,25 @@ private struct BranchEntryPage: View {
             if !issue.isEmpty { Text(issue) }
             if let draft {
                 Text(draft.detail)
-                Button("确认续记") { Task { await run(confirm: draft.token) } }.frame(minHeight: 48)
+                Button("确认保存") { Task { await run(confirm: draft.token) } }.frame(minHeight: 48)
                 Button("取消") { reset(); Task { await run() } }.frame(minHeight: 48)
             } else if !detail.isEmpty {
                 Text(detail).textSelection(.enabled)
+                Section("本分支月报 · 最小单位") {
+                    TextField("YYYY-MM", text: $month).onChange(of: month) { _, _ in reports = [] }
+                    Button("查看历史") { Task { await monthAction(save: false) } }.frame(minHeight: 48)
+                    Button("预览留存本版") { Task { await monthAction(save: true) } }.frame(minHeight: 48)
+                    ForEach(reports.indices, id: \.self) { i in
+                        let report = reports[i]
+                        let previous = i == 0 ? nil : reports[i-1]
+                        DisclosureGroup("第 \(i+1) 版 · 收入 \(report.totals.income) · 费用 \(report.totals.expense)") {
+                            EntityMonthAmounts(report: report)
+                            ForEach(report.changes(from: previous), id: \.self) { key in
+                                Text(key + "\n" + (previous?.rows[key]?.value ?? "无") + " → " + (report.rows[key]?.value ?? "已移出"))
+                            }
+                        }
+                    }
+                }
                 Picker("操作", selection: $input.kind) {
                     ForEach(EntityEntry.Kind.allCases.filter { !$0.maintenance && $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
                 }.onChange(of: input.kind) { _, new in input = EntityEntry(kind: new) }

@@ -1,6 +1,94 @@
 #if FINANCE_ISOLATED_TESTS && canImport(SwiftUI)
 import SwiftUI
 
+struct EntityMonthAmounts: View {
+    let report: EntityStream.Month
+    var body: some View {
+        ForEach(EntityStream.Month.Metric.allCases, id: \.self) { metric in
+            DisclosureGroup("\(metric.rawValue) \(report.amount(metric))") {
+                let rows = report.contributions[metric] ?? []
+                if rows.isEmpty { Text("没有非零分录") }
+                ForEach(rows, id: \.id) { row in
+                    Text("\(row.day) · \(row.amount)\n流水 \(row.id)\n操作 \(row.operation)")
+                }
+            }
+        }
+    }
+}
+
+private struct EntityMonthPanel: View {
+    let service: FinanceService
+    let access: ImportSendAccess
+    @State private var period = ""
+    @State private var versions = [EntityStream.Month]()
+    @State private var draft: FinanceService.MonthPreview?
+    @State private var errorText = ""
+    @State private var busy = false
+    @State private var generation = 0
+
+    private func refresh(preview: Bool = false, ticket: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let token = generation, key = period
+        versions = []
+        errorText = ""
+        if ticket == nil, let draft { await service.cancelMonth(draft.ticket) }
+        draft = nil
+        do {
+            if let ticket { try await service.confirmMonth(ticket, access: access) }
+            let history = try await service.monthHistory(key, access: access)
+            guard generation == token else { return }
+            versions = history
+            if preview {
+                let next = try await service.prepareMonth(key, access: access)
+                guard generation == token else { await service.cancelMonth(next.ticket); return }
+                draft = next
+            }
+        } catch {
+            if generation == token { errorText = "无法生成新版，请核对月份、权限、重复版本和未决变更。" }
+        }
+    }
+
+    private func summary(_ item: EntityStream.Month, version: Int) -> String {
+        "第 \(version) 版 · 收入 \(item.totals.income) · 费用 \(item.totals.expense) · 结余 \(item.totals.surplus)"
+    }
+
+    var body: some View {
+        Section("隔离月报 · 金额按最小单位") {
+            TextField("年-月（YYYY-MM）", text: $period).disabled(busy || draft != nil)
+                .onChange(of: period) { _ in versions = []; errorText = "" }
+            if !errorText.isEmpty { Text(errorText) }
+            if let draft {
+                Text(summary(draft.month, version: draft.version))
+                Button("确认留存本版") { Task { await refresh(ticket: draft.ticket) } }.frame(minHeight: 48)
+                Button("取消留存") { Task { await refresh() } }.frame(minHeight: 48)
+            } else {
+                Button("读取历史版本") { Task { await refresh() } }.frame(minHeight: 48)
+                Button("预览新版本") { Task { await refresh(preview: true) } }.frame(minHeight: 48)
+            }
+            ForEach(versions.indices, id: \.self) { index in
+                let item = versions[index]
+                let old = index == 0 ? nil : versions[index - 1]
+                DisclosureGroup(summary(item, version: index + 1)) {
+                    EntityMonthAmounts(report: item)
+                    ForEach(item.changes(from: old), id: \.self) { key in
+                        Text(key + "\n" + (old?.rows[key]?.value ?? "无") + " → " + (item.rows[key]?.value ?? "已移出"))
+                        if let operation = item.rows[key]?.operation { Text(operation).font(.caption) }
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+        .onDisappear {
+            generation += 1
+            if let draft { Task { await service.cancelMonth(draft.ticket) } }
+            draft = nil
+            versions = []
+        }
+    }
+}
+
 struct EntityReviewPage: View {
     let service: FinanceService
     let access: ImportSendAccess
@@ -110,6 +198,7 @@ struct EntityReviewPage: View {
                 Button("确认整组选择") { Task { await perform(ticket: preview.ticket) } }.frame(minHeight: 48)
                 Button("取消") { Task { await perform() } }.frame(minHeight: 48)
             } else if let view {
+                EntityMonthPanel(service: service, access: access)
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
                 if view.waiting.isEmpty && view.conflicts.isEmpty {
                     Section("独立录入") {

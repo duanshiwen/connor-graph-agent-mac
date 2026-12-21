@@ -70,6 +70,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await lab.confirmLocal(cancelled.token); XCTFail() } catch {}
         let transaction = try await lab.prepareLocal(input)
         try await lab.confirmLocal(transaction.token)
+        let period = try await lab.prepareLocalMonth("2024-02")
+        try await lab.confirmLocal(period.token)
+        do { _ = try await lab.prepareLocalMonth("2024-02"); XCTFail() } catch {}
         do { _ = try await old.snapshot(); XCTFail() } catch {}
         do { try await lab.confirmLocal(transaction.token); XCTFail() } catch {}
         let other = try await lab.prepare(archive, material: draft.material)
@@ -87,6 +90,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let reopened = try WritableBranches(session: host.session, root: path, master: master, book: seed.bookID)
         let summary = try await reopened.localSummary()
         XCTAssertTrue(summary.contains("费用 123"))
+        let reports = try await reopened.localMonths("2024-02")
+        XCTAssertEqual(reports.map { $0.totals.expense }, [123])
         let final = try await reopened.current()
         let local = try await final.beginLocalBackup()
         let package = try await final.confirmLocalBackup(id: local.id, reentered: local.material)
@@ -221,6 +226,61 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let final = try EntityLedger(await local.inspectEntities(access))
         XCTAssertTrue(final.ledger.transactions.isEmpty)
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
+    }
+
+    func testMonthlyPeerEvidence() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CONNOR_MONTH_INTEROP"] else { return }
+        let key = SymmetricKey(data: Data(repeating: 10, count: 32))
+        var offset = 0
+        let period = "2024-02"
+        for writer in ["windows","android"] {
+            let host = try service()
+            let access = ImportSendAccess(session: host.session, book: seed.bookID, signingKey: signer.publicKey.rawRepresentation,
+                                          enabled: true, version: 1, keys: ["1":key])
+            let data = try Data(contentsOf: URL(fileURLWithPath: path).appendingPathComponent(writer + ".json"))
+            let frames = try JSONDecoder().decode([FinanceRecord].self, from: data)
+            XCTAssertEqual(frames.count, offset == 0 ? 5 : 2)
+            let peer = financeID()
+            let deliveries = frames.reversed().enumerated().map { i, record in
+                FinanceInbox.Delivery(cursor: String(offset+i+1), deviceId: peer, recordId: record.recordId, envelope: record.envelope)
+            }
+            let count = String(offset+frames.count)
+            let page = FinanceInbox.Page(records: deliveries, nextCursor: count, highWater: count, hasMore: false)
+            try await host.receivePage(scope: host.session.scope, after: String(offset), data: JSONEncoder().encode(page))
+            offset += frames.count
+            let next = try await host.prepareMonth(period, access: access)
+            try await host.confirmMonth(next.ticket, access: access)
+            let history = try await host.monthHistory(period, access: access)
+            XCTAssertEqual(history.first?.totals.expense, 60)
+            XCTAssertEqual(history.first?.totals.netAssets, 440)
+            if offset == 7 {
+                XCTAssertEqual(history.count, 2)
+                XCTAssertEqual(history.last?.totals.expense, 120)
+                XCTAssertEqual(history.last?.totals.netAssets, 380)
+                XCTAssertEqual(history.last?.changes(from: history.first).count, 2)
+                XCTAssertEqual(history[0].contributions[.expense]?.map(\.amount).sorted(), [-40,100])
+                XCTAssertEqual(history[1].contributions[.expense]?.map(\.amount), [120])
+                XCTAssertEqual(history[1].contributions[.net]?.map(\.amount).sorted(), [-120,500])
+                let draft = try await host.beginReviewedBackup(includingOriginals: true, access: access)
+                let archive = try await host.confirmLocalBackup(id: draft.id, reentered: draft.material)
+                let lab = try WritableBranches(session: host.session, root: root.appendingPathComponent("recovery"),
+                                               master: master, book: seed.bookID)
+                let stage = try await lab.prepare(archive, material: draft.material)
+                try await lab.confirm(stage.token)
+                let active = try await lab.current()
+                let copy = try await active.beginLocalBackup()
+                let bytes = try await active.confirmLocalBackup(id: copy.id, reentered: copy.material)
+                let payload = try JSONDecoder().decode(AppleBackup.self, from: BackupContainer.open(bytes, material: copy.material))
+                let audit = try XCTUnwrap(payload.frozen?.audit)
+                let view = try audit.projection(seed)
+                let cuts = try XCTUnwrap(audit.monthCuts?[period])
+                XCTAssertEqual(try view.months(period, cuts: cuts, book: seed.bookID), history)
+                XCTAssertThrowsError(try view.months(period, cuts: [cuts[1],cuts[0]], book: seed.bookID))
+                try await lab.close()
+                print("Accepted monthly peer evidence")
+            }
+            await host.lock()
+        }
     }
 
     func testIndependentNaturalKeyExchange() async throws {
