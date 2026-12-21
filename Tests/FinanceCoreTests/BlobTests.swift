@@ -386,6 +386,8 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         let key:Curve25519.Signing.PublicKey
         var seen=Set<Int>()
         var paths=[String]()
+        var stopSecond=false
+        func interruptSecond() { stopSecond=true }
         var mismatch=false
         var cancel:SyntheticPartAccess?
         var purpose=""
@@ -411,6 +413,7 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
             paths.append(req.method+index)
             if req.method=="GET" {
                 XCTAssertTrue(req.body.isEmpty)
+                if stopSecond && index=="1" { stopSecond=false; throw CancellationError() }
                 cancel?.revoke()
                 return try ok(["envelope":JSONSerialization.jsonObject(with:JSONEncoder().encode(parts[Int(index)!].envelope))])
             }
@@ -547,10 +550,21 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
             await host.cancelPartReview()
             do { try await host.confirmPartTransfer(first.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
             let next=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host))
-            try await host.confirmPartTransfer(next.ticket,transport:client)
-            do { _=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host)); XCTFail() }
-            catch FinanceError.duplicate {}
+            await server.interruptSecond()
+            do { try await host.confirmPartTransfer(next.ticket,transport:client); XCTFail() } catch is CancellationError {}
+            let hidden=try await host.originalIDs()
+            XCTAssertTrue(hidden.isEmpty)
             await host.lock()
+            let retry=try open()
+            let resumed=try await retry.prepareManifestDownload(record,activeDeviceKey:pub,access:access(retry))
+            XCTAssertEqual(resumed.missing,[1])
+            let start=await server.paths.count
+            try await retry.confirmPartTransfer(resumed.ticket,transport:client)
+            let resumedCalls=await server.paths
+            XCTAssertEqual(Array(resumedCalls.dropFirst(start)),["GET1"])
+            do { _=try await retry.prepareManifestDownload(record,activeDeviceKey:pub,access:access(retry)); XCTFail() }
+            catch FinanceError.duplicate {}
+            await retry.lock()
             let reopened=try open()
             let verified=try await reopened.readOriginal(id)
             XCTAssertEqual(verified,v.plaintext)

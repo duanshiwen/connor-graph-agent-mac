@@ -2394,13 +2394,43 @@ actor FinanceService {
         }
     }
 
+    private func partialSlot(_ record:FinanceRecord,_ index:String,store:OriginalStore) throws -> URL {
+        let fields=["finance-original-slot-v1",record.recordId,record.envelope.keyVersion,record.envelope.nonce,record.envelope.ciphertext,index]
+        let digest=HMAC<SHA256>.authenticationCode(for:try JSONEncoder().encode(fields),using:store.contentKey)
+        let name=digest.map { String(format:"%02x",$0) }.joined()
+        return store.root.appendingPathComponent(".partial-"+name)
+    }
+
+    private func checkpointPart(_ part:FinanceBlob.Part,record:FinanceRecord,permission:SyntheticPartAccess,
+                                access:ImportSendAccess,expiry:ContinuousClock.Instant) throws {
+        guard permission===partTransfer,expiry>now(),let book=state?.bookID else { throw FinanceError.stale }
+        try access.check(session,book:book)
+        try session.authorized(writing:true) {
+            try access.whileEnabled {
+                try Task.checkCancellation()
+                let store=try originals()
+                try FileManager.default.createDirectory(at:store.root,withIntermediateDirectories:true,
+                                                        attributes:[.posixPermissions:0o700])
+                let url=try partialSlot(record,part.index,store:store)
+                try JSONEncoder().encode(part).write(to:url,options:.atomic)
+            }
+        }
+    }
+
     private func remoteOriginal(_ record:FinanceRecord,_ access:ImportSendAccess) throws -> FinanceBlob.Receiver {
         guard let book=state?.bookID,let key=access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
         try access.check(session,book:book)
         let scope=try FinanceBlob.Scope(owner:session.scope.owner,epoch:session.scope.epoch,version:record.envelope.keyVersion)
-        let remote=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
+        var remote=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
         let folder=try originals().directory(remote.transferID)
         guard !FileManager.default.fileExists(atPath:folder.path) else { throw FinanceError.duplicate }
+        let store=try originals()
+        for i in remote.missing {
+            let url=try partialSlot(record,String(i),store:store)
+            guard let raw=try? store.readFile(url,limit:1<<20),
+                  let part=try? JSONDecoder().decode(FinanceBlob.Part.self,from:raw),part.index==String(i) else { continue }
+            try? remote.receive(part)
+        }
         return remote
     }
 
@@ -2434,18 +2464,23 @@ actor FinanceService {
         try await transport.transfer(&file,upload:review.upload,permission:grant,activeVersion:{
             try access.check(owner,book:book,transport:transport)
             return String(access.version)
+        },checkpoint:{ part in
+            if let remote { try await self.checkpointPart(part,record:remote,permission:grant,access:access,expiry:expiry) }
         })
         try Task.checkCancellation()
         try grant.check(transport,id,review.upload)
         guard expiry>now() else { throw FinanceError.stale }
         let store=try originals()
-        if remote != nil {
+        if let remote {
             let package=try file.localCopy(store.contentKey)
             try session.authorized(writing:true) {
                 try access.whileEnabled {
                     try Task.checkCancellation()
                     guard expiry>now() else { throw FinanceError.stale }
                     try store.save(package)
+                    for part in package.parts {
+                        if let url=try? partialSlot(remote,part.index,store:store) { try? FileManager.default.removeItem(at:url) }
+                    }
                 }
             }
             return

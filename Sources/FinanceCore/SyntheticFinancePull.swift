@@ -131,7 +131,8 @@ struct SyntheticFinancePull: Sendable {
 
     @discardableResult
     func transfer(_ file: inout FinanceBlob.Receiver, upload: Bool, permission: SyntheticPartAccess,
-                  activeVersion:(@Sendable () throws -> String)?=nil,manifest:ManifestRequest?=nil) async throws -> FinanceRecord? {
+                  activeVersion:(@Sendable () throws -> String)?=nil,manifest:ManifestRequest?=nil,
+                  checkpoint:(@Sendable (FinanceBlob.Part) async throws -> Void)?=nil) async throws -> FinanceRecord? {
         guard upload ? !file.downloadOnly : manifest==nil else { throw FinanceError.denied }
         let version=try activeVersion?() ?? file.transferScope.version
         guard let number=Int64(version),String(number)==version,let fileNumber=Int64(file.transferScope.version),
@@ -204,7 +205,10 @@ struct SyntheticFinancePull: Sendable {
                 else { throw FinanceError.corrupt }
                 let part=try JSONDecoder().decode(FinanceRecord.Envelope.self,from:JSONSerialization.data(withJSONObject:raw))
                 try check()
-                try file.receive(.init(index:String(i),envelope:part))
+                let received=FinanceBlob.Part(index:String(i),envelope:part)
+                try file.receive(received)
+                try check()
+                try await checkpoint?(received)
             }
             _=try file.read()
         }
