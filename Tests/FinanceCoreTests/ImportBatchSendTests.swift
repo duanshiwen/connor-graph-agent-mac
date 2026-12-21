@@ -330,6 +330,13 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let previous = try await resumed.reviewImportBatch(id, scope: resumed.session.scope)
             XCTAssertNil(previous.approval)
             XCTAssertEqual(previous.previous, receipt)
+            if ProcessInfo.processInfo.environment["CONNOR_VERIFY_IMPORT_SOURCES"] == "1" {
+                let input = try await resumed.syntheticWallet(rows(501))
+                let duplicate = try await resumed.reviewWallet(id: input.id, mapping: mapping)
+                XCTAssertTrue(duplicate.rows.added.isEmpty, name)
+                XCTAssertEqual(duplicate.rows.preview.duplicates.count, 501, name)
+                XCTAssertNil(duplicate.approval, name)
+            }
             let (plan, removal) = try await resumed.reviewWithdrawal(receipt, revision: 1)
             XCTAssertTrue(plan.review.isEmpty)
             let undo = try XCTUnwrap(removal)
