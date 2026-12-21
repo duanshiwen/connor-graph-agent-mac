@@ -263,6 +263,123 @@ actor FinanceService {
      #if FINANCE_ISOLATED_TESTS
      func limitRestoreSpace(_ bytes: Int) { restoreCapacity = bytes }
      #endif
+    enum SelectedSource: Sendable {
+        case wallet(file:String,mapping:String,account:String,localAccount:String,channels:WalletMapping,read:@Sendable () throws -> Data)
+        case document(file:String,read:@Sendable () throws -> Data)
+        case mail(ref:String,item:FinanceSelectedMail)
+
+        func contract(alias:String) throws -> (String,[String:String]) {
+            var args=["book_id":alias]
+            var tool="finance.document.prepare"
+            switch self {
+            case let .wallet(file,mapping,account,localAccount,channels,_):
+                guard !channels.channels.isEmpty,Set(channels.channels.values)==[localAccount] else { throw FinanceError.denied }
+                tool="finance.import.preview"
+                args["file_ref"]=file
+                args["mapping_id"]=mapping
+                args["account_id"]=account
+            case let .document(file,_): args["file_ref"]=file
+            case let .mail(ref,_): args["mail_selection_ref"]=ref
+            }
+            guard args.values.allSatisfy(BookingIntent.validID) else { throw FinanceError.invalid }
+            return (tool,args)
+        }
+    }
+
+    enum SelectedReview: Sendable {
+        case wallet(WalletReview)
+        case original(OriginalPreview)
+    }
+
+    final class SelectionGrant: Sendable {
+        fileprivate let source:SelectedSource
+        fileprivate let book,alias:String
+        fileprivate let revision:Int
+        fileprivate let expires:ContinuousClock.Instant
+        fileprivate init(_ source:SelectedSource,_ book:String,_ alias:String,_ revision:Int,_ expires:ContinuousClock.Instant) {
+            self.source=source
+            self.book=book
+            self.alias=alias
+            self.revision=revision
+            self.expires=expires
+        }
+    }
+    private var selectedGrant:SelectionGrant?
+    private var selectedReference:String?
+    private var selectionUsed=false
+
+    private func checkSelection(_ grant:SelectionGrant) throws {
+        guard selectedGrant===grant,session.reviewDraftEnabled,grant.expires>now(),
+              state?.bookID==grant.book,state?.history.count==grant.revision,!Task.isCancelled
+        else { throw FinanceError.stale }
+    }
+    func authorizeSelection(scope:FinanceSession.Scope,book:String,alias:String,revision:Int,source:SelectedSource) throws -> SelectionGrant {
+        try session.authorized(writing:true) {}
+        guard session.reviewDraftEnabled,session.scope==scope,state?.bookID==book,state?.history.count==revision
+        else { throw FinanceError.denied }
+        _=try source.contract(alias:alias)
+        if case let .mail(_,mail)=source, !acceptsMail(mail) { throw FinanceError.denied }
+        cancel()
+        let grant=SelectionGrant(source,book,alias,revision,now().advanced(by:.seconds(300)))
+        selectedGrant=grant
+        selectionUsed=false
+        return grant
+    }
+
+    func revokeSelection(_ grant:SelectionGrant) {
+        if selectedGrant===grant { cancel() }
+    }
+
+    func requestSelection(_ raw:Data,grant:SelectionGrant) -> BookingStatus {
+        guard selectedGrant===grant,!selectionUsed else { return BookingStatus() }
+        selectionUsed=true
+        do {
+            try session.authorized(writing:true) {}
+            try checkSelection(grant)
+            guard (1...32768).contains(raw.count) else { throw FinanceError.invalid }
+            try PostingDigests.checkStringObject(raw)
+            let (tool,args)=try grant.source.contract(alias:grant.alias)
+            guard let root=try JSONSerialization.jsonObject(with:raw) as? [String:Any],
+                  Set(root.keys)==["tool","arguments"],root["tool"] as? String==tool,
+                  root["arguments"] as? [String:String]==args else { throw FinanceError.invalid }
+            let ref=financeID()
+            selectedReference=ref
+            return BookingStatus(ref:ref,selectedTool:tool)
+        } catch { cancel(); return BookingStatus() }
+    }
+
+    // Invoked only after the host displays the selected source and obtains one-time read consent.
+    func readSelectionOnce(_ ref:String,grant:SelectionGrant) async throws -> SelectedReview {
+        try checkSelection(grant)
+        guard selectedReference==ref else { throw FinanceError.denied }
+        selectedReference=nil
+        try session.authorized(writing:true) {}
+        do {
+            let result:SelectedReview
+            switch grant.source {
+            case let .wallet(_,_,_,_,map,read):
+                var bytes=try read()
+                defer { bytes.resetBytes(in:bytes.indices) }
+                let file=try selectWallet(bytes)
+                let review=try reviewWallet(id:file.id,mapping:map)
+                selectedGrant=grant
+                result = .wallet(review)
+            case let .document(_,read):
+                var bytes=try read()
+                defer { bytes.resetBytes(in:bytes.indices) }
+                result = .original(try prepareOriginal(bytes))
+                selectedGrant=grant
+            case let .mail(_,mail):
+                result = .original(try await authorizeSelectedMail(mail,selection:grant))
+            }
+            try checkSelection(grant)
+            return result
+        } catch {
+            if selectedGrant===grant || selectedGrant==nil { cancel() }
+            throw error
+        }
+    }
+
     private var selectedMail: FinanceSelectedMail?
     private var originalExport: OriginalExport?
     private var originalDraft: (preview: OriginalPreview, package: FinanceBlob.Package, evidence: FrozenEntityEvidence?, expires: ContinuousClock.Instant)?
@@ -424,6 +541,8 @@ actor FinanceService {
     }
 
     func lock() {
+        selectedReference=nil
+        selectedGrant=nil
         #if FINANCE_ISOLATED_TESTS
         originalGrant=nil
         cancelPartReview()
@@ -2171,6 +2290,8 @@ actor FinanceService {
     }
 
     func cancel() {
+        selectedReference=nil
+        selectedGrant=nil
         #if FINANCE_ISOLATED_TESTS
         cancelPartReview()
         originalGrant=nil
@@ -2373,8 +2494,13 @@ actor FinanceService {
     }
 
     func authorizeSelectedMail(_ mail: FinanceSelectedMail) async throws -> OriginalPreview {
+        try await authorizeSelectedMail(mail,selection:nil)
+    }
+
+    private func authorizeSelectedMail(_ mail:FinanceSelectedMail,selection:SelectionGrant?) async throws -> OriginalPreview {
         guard acceptsMail(mail), selectedMail == nil else { throw FinanceError.denied }
         cancel()
+        selectedGrant=selection
         selectedMail = mail
         do {
             let read = try mail.takeReader()
@@ -2407,6 +2533,7 @@ actor FinanceService {
         guard selectedMail === mail else { throw FinanceError.denied }
         defer { revokeSelectedMail(mail) }
         try session.authorized(writing: true) {
+            if let selectedGrant { try checkSelection(selectedGrant) }
             try mail.commit(id) { try originals().commit($0, reuse: $1) }
         }
     }
@@ -2459,6 +2586,7 @@ actor FinanceService {
 
     private func commitOriginal(_ id:String,proofRestore:Bool) throws {
         try session.authorized(writing: true) {
+            if let selectedGrant { try checkSelection(selectedGrant) }
             guard let draft = originalDraft, draft.preview.id == id, draft.expires > now(),
                   (draft.evidence != nil) == proofRestore else {
                 throw FinanceError.stale
@@ -3422,6 +3550,7 @@ actor FinanceService {
             try session.authorized(writing: true) {
                 try checkCurrentFile()
                 guard draft.expires > now() else { throw FinanceError.stale }
+                if draft.command.walletImport != nil, let selectedGrant { try checkSelection(selectedGrant) }
                 #if FINANCE_ISOLATED_TESTS
                 if draft.command.walletImport?.importBatch != nil {
                     try Task.checkCancellation()
@@ -3510,9 +3639,9 @@ extension FinanceService {
     struct BookingStatus: Encodable, Sendable {
         let status: String
         let action, card_ref: String?
-        fileprivate init(ref: String? = nil, plan:Bool=false,investment:Bool=false,review:LocalReviewPermission?=nil) {
+        fileprivate init(ref: String? = nil, plan:Bool=false,investment:Bool=false,review:LocalReviewPermission?=nil,selectedTool:String?=nil) {
             status = ref == nil ? "DENIED" : "READY"
-            action = ref == nil ? nil : review?.tool ?? (investment ? "finance.portfolio.prepare" : plan ? "finance.plan.prepare" : "finance.prepare")
+            action = ref == nil ? nil : selectedTool ?? review?.tool ?? (investment ? "finance.portfolio.prepare" : plan ? "finance.plan.prepare" : "finance.prepare")
             card_ref = ref
         }
     }

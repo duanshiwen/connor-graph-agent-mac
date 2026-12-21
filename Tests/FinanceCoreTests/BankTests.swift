@@ -45,6 +45,39 @@ final class BankTests: XCTestCase, @unchecked Sendable {
     }
 
     #if FINANCE_ISOLATED_TESTS
+    func testSelectedSourcesStayPrivateUntilReadAndConfirmation() async throws {
+        let bytes=try fixture("bank-v1")
+        let file=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at:file) }
+        let sample=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let scope=FinanceSession.Scope(owner:"42",device:"d",session:"s",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true,reviewDraftEnabled:true)
+        let service=FinanceService(isolated:sample,file:file,session:session,sourceKey:SymmetricKey(size:.bits256),testKey:SymmetricKey(size:.bits256))
+        let map=WalletMapping(sourceAccount:"wallet01",expense:"food",channels:["银行":"bank"])
+        let source=FinanceService.SelectedSource.wallet(file:"pick",mapping:"map",account:"fund",localAccount:"bank",channels:map,read:{ bytes })
+        let raw=#"{"tool":"finance.import.preview","arguments":{"book_id":"book","file_ref":"pick","mapping_id":"map","account_id":"fund"}}"#
+        for bad in [raw.replacingOccurrences(of:"fund",with:"other"),raw.replacingOccurrences(of:"\"pick\"",with:"\"pick\",\"file_ref\":\"pick\"")] {
+            let grant=try await service.authorizeSelection(scope:scope,book:sample.bookID,alias:"book",revision:0,source:source)
+            let result=await service.requestSelection(Data(bad.utf8),grant:grant)
+            XCTAssertEqual(result.status,"DENIED")
+        }
+        let document=try await service.authorizeSelection(scope:scope,book:sample.bookID,alias:"book",revision:0,source:.document(file:"pick",read:{ bytes }))
+        let req=Data(#"{"tool":"finance.document.prepare","arguments":{"book_id":"book","file_ref":"pick"}}"#.utf8)
+        let card=await service.requestSelection(req,grant:document)
+        guard case let .original(preview)=try await service.readSelectionOnce(XCTUnwrap(card.card_ref),grant:document) else { return XCTFail() }
+        await service.revokeSelection(document)
+        do { try await service.confirmOriginal(preview.id); XCTFail() } catch {}
+        let grant=try await service.authorizeSelection(scope:scope,book:sample.bookID,alias:"book",revision:0,source:source)
+        let result=await service.requestSelection(Data(raw.utf8),grant:grant)
+        let retry=await service.requestSelection(Data(raw.utf8),grant:grant)
+        XCTAssertEqual(retry.status,"DENIED")
+        guard case let .wallet(review)=try await service.readSelectionOnce(XCTUnwrap(result.card_ref),grant:grant) else { return XCTFail() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath:file.path))
+        _=try await service.confirmFromNativeView(XCTUnwrap(review.approval))
+        let state=try await service.snapshot()
+        XCTAssertEqual(try state.summary().expense,1600)
+    }
+
     func testBankReceipt() async throws {
         let bytes = try fixture("bank-v1")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
