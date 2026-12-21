@@ -1876,6 +1876,65 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ledger.totals.debt,490)
         XCTAssertEqual(ledger.totals.balances["bank"],748)
         XCTAssertEqual(ledger.claims.values.first?.outstanding,30000)
+        let scenarioEnv=ProcessInfo.processInfo.environment
+        if scenarioEnv["CONNOR_SCENARIO_AUTHOR"] != nil || scenarioEnv["CONNOR_SCENARIO_READ"] != nil {
+            let author=scenarioEnv["CONNOR_SCENARIO_AUTHOR"] ?? "windows"
+            var fields=["trip","trip-"+author,"CNY","500","confirmed","3",
+                "1","00000000-0000-4000-8000-000000000001","income","100","open",
+                "1","00000000-0000-4000-8000-000000000002","transfer","200","open",
+                "2","00000000-0000-4000-8000-000000000003","expense","650","open",
+                "2","00000000-0000-4000-8000-000000000004","repayment","50","settled",
+                "3","00000000-0000-4000-8000-000000000005","allocation","90","open"]
+            let auth=access(end)
+            for (i,value) in [(0,"Trip"),(1," "),(2,"USD"),(3,"-0"),(4,""),(5,"121"),(6,"2"),(7,fields[12]),(8,"salary"),(9,"0"),(10,"paid"),(26,"4")] {
+                var bad=fields
+                bad[i]=value
+                XCTAssertThrowsError(try EntityScenario.revise(view,bad))
+            }
+            if let output=scenarioEnv["CONNOR_SCENARIO_OUTPUT"] {
+                let edit=try EntityScenario.revise(view,fields)
+                let draft=try await end.prepareEntity(JSONEncoder().encode(edit),access:auth)
+                let record=try await end.confirmEntity(draft.ticket,access:auth)
+                let latest=try await end.inspectEntities(auth)
+                let result=try XCTUnwrap(EntityLedger(latest).scenarios.values.first).project()
+                XCTAssertEqual(result.balances,[600,-50,-50])
+                XCTAssertEqual(result.firstShortfall,2)
+                XCTAssertThrowsError(try EntityScenario.revise(latest,fields))
+                try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+                print("scenario author "+author)
+                return
+            }
+            let folder=try XCTUnwrap(scenarioEnv["CONNOR_SCENARIO_READ"])
+            var selected=""
+            for (i,name) in names.enumerated() {
+                let url=URL(fileURLWithPath:folder).appendingPathComponent(name+".json")
+                let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:url))
+                XCTAssertEqual(batch.count,1)
+                let record=try XCTUnwrap(batch.first)
+                if name=="windows" { selected=try EntityStream.parse(record.open(owner:"42",epoch:"1",key:key),book:seed.bookID).op_id }
+                rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:record.recordId,envelope:record.envelope))
+            }
+            try await receive(end,156,162,162)
+            let decision=try await end.prepareEntityChoice(selected,access:auth)
+            XCTAssertEqual(decision.before.heads[decision.before.conflicts.first ?? ""]?.count,6)
+            _=try await end.confirmEntity(decision.ticket,access:auth)
+            let agreed=try await end.inspectEntities(auth)
+            let initial=try XCTUnwrap(EntityLedger(agreed).scenarios.values.first).project()
+            XCTAssertEqual(initial.balances,[600,-50,-50])
+            fields[19]="550"
+            let edit=try EntityScenario.revise(agreed,fields)
+            let draft=try await end.prepareEntity(JSONEncoder().encode(edit),access:auth)
+            _=try await end.confirmEntity(draft.ticket,access:auth)
+            let result=try EntityLedger(await end.inspectEntities(auth))
+            let revised=try XCTUnwrap(result.scenarios.values.first).project()
+            XCTAssertEqual(revised.balances,[600,50,50])
+            XCTAssertNil(revised.firstShortfall)
+            XCTAssertEqual(result.totals.knownAssets,308)
+            XCTAssertEqual(result.totals.balances["bank"],748)
+            XCTAssertEqual(result.totals.debt,490)
+            print("scenario decision after six heads")
+            return
+        }
         let watchEnv=ProcessInfo.processInfo.environment
         if let author=watchEnv["CONNOR_WATCH_AUTHOR"],let output=watchEnv["CONNOR_WATCH_OUTPUT"] {
             var fields=["XNAS","DEMO","USD","on","note-"+author,"2024-03-02","1234",author]

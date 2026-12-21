@@ -81,6 +81,7 @@ enum EntityWatch {
 }
 
 struct EntityLedger: Sendable {
+    private(set) var scenarios=[String:CashScenario]()
     private(set) var watches=[String:WatchSnapshot]()
     var watchSummary:String {
         watches.keys.sorted().compactMap { id in
@@ -208,7 +209,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" && cell.kind != "proof" && cell.kind != "watch" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" && cell.kind != "saving" && cell.kind != "proof" && cell.kind != "watch" && cell.kind != "scenario" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -288,6 +289,11 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
+        for (id,cell) in view.values where cell.kind=="scenario" {
+            let input=try EntityScenario.read(view.bookID,id,cell.value)
+            guard input.currency==currency else { throw FinanceError.invalid }
+            scenarios[id]=input
+        }
         for (id,cell) in view.values where cell.kind=="watch" {
             watches[id]=try EntityWatch.read(view.bookID,id,cell.value)
         }
