@@ -1843,12 +1843,24 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let parts=["2024-03","2024-03-01","bank","loan",String(principal),"interest","15","fees","1"]
         let first=FinanceRecord(recordId:rows[0].recordId,envelope:rows[0].envelope)
         let header=try ImportBatchEvent(first.open(owner:"42",epoch:"1",key:key)).header
+        let inputs=try rows.map { row in
+            let record=FinanceRecord(recordId:row.recordId,envelope:row.envelope)
+            return FrozenEntityEvidence.Audit.Input(record:row.recordId,body:try record.open(owner:"42",epoch:"1",key:key))
+        }
+        let baseline=FrozenEntityEvidence.Audit(inputs:inputs,reviewed:100)
+        _=try baseline.projection(seed)
         for (field,value) in [("command_id",header.command),("op_id",header.operation)] {
             let normal=try EntityEntry.repayment(view,parts,correcting:true)
             var object=try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(normal)) as? [String:Any])
             object[field]=value
             let body=try JSONSerialization.data(withJSONObject:object)
             do { _=try await end.prepareEntity(body,access:grant); XCTFail() } catch FinanceError.duplicate {}
+            var local=baseline
+            local.localChanges=[body]
+            let combined=FrozenEntityEvidence.Audit(inputs:inputs+[.init(record:financeID(),body:body)],reviewed:100)
+            for archive in [local,combined] {
+                do { _=try archive.projection(seed); XCTFail() } catch FinanceError.duplicate {}
+            }
         }
         let unchanged=try await end.inboxSnapshot()
         XCTAssertTrue((unchanged.pendingEntities?[seed.bookID] ?? []).isEmpty)

@@ -101,6 +101,16 @@ extension FrozenEntityEvidence.Audit {
                 batches[event.header.batch, default: []].append((event,item.record))
             }
         }
+        if !batches.isEmpty {
+            let headers = batches.values.flatMap { $0.map { $0.0.header } }
+            let reservedOps = Set(headers.map { $0.operation })
+            let reservedCommands = Set(headers.map { $0.command })
+            for raw in edits + (localChanges ?? []) {
+                let change = try EntityStream.parse(raw, book: journal.bookID)
+                guard !reservedOps.contains(change.op_id), !reservedCommands.contains(change.command_id)
+                else { throw FinanceError.duplicate }
+            }
+        }
         var localSources = [SourceRevision]()
         var checkLedger=false
         if let localChanges {
