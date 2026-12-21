@@ -563,17 +563,40 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
             func access(_ service:FinanceService)->ImportSendAccess {
                 ImportSendAccess(session:service.session,book:book,signingKey:pub,enabled:true,version:2,keys:["2":content])
             }
-            let first=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host))
+            try FileManager.default.createDirectory(at:path,withIntermediateDirectories:true)
+            let page=FinanceInbox.Page(records:[.init(cursor:"1",deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)],nextCursor:"1",highWater:"1",hasMore:false)
+            try await host.receivePage(scope:session.scope,after:"0",data:JSONEncoder().encode(page))
+            let displayed=try await host.inspectEntities(access(host))
+            let first=try await host.prepareNotice(record,displayed:displayed,access:access(host))
+            await host.cancelPartReview(ticket:first.ticket)
+            let interrupted=try await host.prepareNotice(record,displayed:displayed,access:access(host))
+            await host.cancelPartReview(ticket:first.ticket)
+            let copy=try FinanceRecord.seal(record.open(owner:"42",epoch:"1",key:content),owner:"42",epoch:"1",version:"2",key:content)
+            let later=FinanceInbox.Page(records:[.init(cursor:"2",deviceId:financeID(),recordId:copy.recordId,envelope:copy.envelope)],nextCursor:"2",highWater:"2",hasMore:false)
+            let bytes=try JSONEncoder().encode(later)
+            let transport=SyntheticFinancePull(scope:session.scope,signer:signer) { req in
+                let response=try await server.call(req)
+                if req.method=="GET" { try await host.receivePage(scope:host.session.scope,after:"1",data:bytes) }
+                return response
+            }
+            let at=await server.paths.count
+            do { try await host.confirmPartTransfer(interrupted.ticket,transport:transport); XCTFail() } catch FinanceError.stale {}
+            let stopped=await server.paths
+            XCTAssertEqual(Array(stopped.dropFirst(at)),["GET0"])
+            let refreshed=try await host.inspectEntities(access(host))
+            let current=try XCTUnwrap(refreshed.originalOffers.values.first)
             await host.cancelPartReview()
             do { try await host.confirmPartTransfer(first.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
-            let next=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host))
+            let next=try await host.prepareNotice(current,displayed:refreshed,access:access(host))
+            XCTAssertEqual(next.missing,[0,1])
             await server.interruptSecond()
             do { try await host.confirmPartTransfer(next.ticket,transport:client); XCTFail() } catch is CancellationError {}
             let hidden=try await host.originalIDs()
             XCTAssertTrue(hidden.isEmpty)
             await host.lock()
             let retry=try open()
-            let resumed=try await retry.prepareManifestDownload(record,activeDeviceKey:pub,access:access(retry))
+            let restored=try await retry.inspectEntities(access(retry))
+            let resumed=try await retry.prepareNotice(current,displayed:restored,access:access(retry))
             XCTAssertEqual(resumed.missing,[1])
             let start=await server.paths.count
             try await retry.confirmPartTransfer(resumed.ticket,transport:client)

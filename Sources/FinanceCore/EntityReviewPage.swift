@@ -404,6 +404,46 @@ private struct SharedBudgetEditor: View {
 }
 
 struct EntityReviewPage: View {
+    var transport: SyntheticFinancePull? = nil
+    @State private var notice:FinanceService.PartReview?
+    @State private var transfer:Task<Void,Never>?
+
+    private func previewNotice(_ packet:FinanceRecord,_ displayed:EntityStream) async {
+        guard !busy,notice==nil,transfer==nil,transport != nil else { return }
+        busy=true
+        let token=generation
+        defer { busy=false }
+        do {
+            let draft=try await service.prepareNotice(packet,displayed:displayed,access:access)
+            guard generation==token else { await service.cancelPartReview(ticket:draft.ticket);return }
+            status=""
+            notice=draft
+        } catch { if generation==token { status="公告或会话已变化，请重新核验。" } }
+    }
+
+    private func cancelNotice() {
+        transfer?.cancel()
+        transfer=nil
+        if let notice { Task { await service.cancelPartReview(ticket:notice.ticket) } }
+        notice=nil
+    }
+
+    private func download(_ review:FinanceService.PartReview) {
+        guard let transport,transfer==nil,notice?.ticket==review.ticket else { return }
+        transfer=Task {
+            do {
+                try Task.checkCancellation()
+                try await service.confirmPartTransfer(review.ticket,transport:transport)
+                guard !Task.isCancelled,notice?.ticket==review.ticket else { return }
+                status="原件已完整核验并保存在本机。"
+            } catch {
+                guard !Task.isCancelled,notice?.ticket==review.ticket else { return }
+                status="补取未完成。请重新核验后复查缺块。"
+            }
+            transfer=nil
+            notice=nil
+        }
+    }
     let service: FinanceService
     let access: ImportSendAccess
     @State private var view: EntityStream?
@@ -554,7 +594,12 @@ struct EntityReviewPage: View {
             Text("独立核对，不修改当前账本。")
             if !status.isEmpty { Text(status) }
             if preview==nil && view==nil { EntityMonthPanel(service:service,access:access) }
-            if let preview {
+            if let notice {
+                Text("原件 \(notice.document) · 共 \(notice.total) 块，需补 \(notice.missing.count) 块。")
+                Text("仅请求缺少的密文块，完整核验后保存在本机。取消后保留已验证的密文进度。")
+                Button("确认补取") { download(notice) }.disabled(transfer != nil).frame(minHeight:48)
+                Button("取消补取") { cancelNotice() }.frame(minHeight:48)
+            } else if let preview {
                 if let subtotal = try? EntityLedger(preview.after,isolatedSubtotal:true), !subtotal.excluded.isEmpty {
                     Text("仍有超额退款，费用小计 \(subtotal.totals.expense)，暂不生成完整月报。")
                     ForEach(subtotal.excluded.keys.sorted(),id:\.self) { id in
@@ -602,6 +647,9 @@ struct EntityReviewPage: View {
                     DisclosureGroup("已核验原件公告 \(view.originalOffers.count) 件 · 不自动下载") {
                         ForEach(view.originalOffers.keys.sorted(),id:\.self) { id in
                             Text("原件 "+id).textSelection(.enabled)
+                            if transport != nil,let packet=view.originalOffers[id] {
+                                Button("预览补取原件") { Task { await previewNotice(packet,view) } }.frame(minHeight:48)
+                            }
                         }
                     }
                 }
@@ -705,8 +753,9 @@ struct EntityReviewPage: View {
                 }
                 groupedOptions(view)
             }
-            Button("重新核验") { Task { await perform() } }.frame(minHeight: 48)
+            if notice==nil { Button("重新核验") { Task { await perform() } }.frame(minHeight: 48) }
         }.disabled(busy).task { await perform() }.onDisappear {
+            cancelNotice()
             generation += 1
             selected.removeAll()
             input = EntityEntry()

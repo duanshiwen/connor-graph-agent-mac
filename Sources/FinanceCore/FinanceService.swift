@@ -2421,6 +2421,12 @@ actor FinanceService {
     }
     private var noticeStamp:NoticeStamp?
 
+    func cancelPartReview(ticket:String) {
+        guard partReview?.0.ticket==ticket || transferTicket==ticket else { return }
+        cancelPartReview()
+    }
+
+    private var transferTicket:String?
     func cancelPartReview() {
         noticeStamp=nil
         partReview?.1.revoke()
@@ -2518,10 +2524,11 @@ actor FinanceService {
         partReview=nil
         let origin=noticeStamp
         noticeStamp=nil
-        defer { grant.revoke(); partTransfer=nil }
+        defer { grant.revoke(); partTransfer=nil; transferTicket=nil }
         try origin?.check()
         guard review.ticket==ticket,expiry>now(),partTransfer==nil,!recoveredLocalOnly else { throw FinanceError.stale }
         partTransfer=grant
+        transferTicket=ticket
         let id=review.document
         var file=try session.authorized(writing:true) {
             if let remote { return try remoteOriginal(remote,access) }
