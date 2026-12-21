@@ -297,6 +297,70 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testRepeatedNativeBudgetDecisions() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let votes = env["CONNOR_BUDGET_VOTES"] else { return }
+        let path = try XCTUnwrap(env["CONNOR_MONTH_INTEROP"])
+        let folder = try XCTUnwrap(env["CONNOR_BUDGET_INTEROP"])
+        let writer = try XCTUnwrap(env["CONNOR_BUDGET_WRITER"])
+        let key = SymmetricKey(data: Data(repeating: 10, count: 32))
+        let writers = ["windows","android","mac","ios","linux","harmony"]
+        func read(_ path: String, _ name: String) throws -> [FinanceRecord] {
+            let file = URL(fileURLWithPath: path).appendingPathComponent(name+".json")
+            return try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file))
+        }
+        func edit(_ packet: FinanceRecord) throws -> EntityStream.Edit {
+            try EntityStream.parse(packet.open(owner: "42",epoch: "1",key: key),book: seed.bookID)
+        }
+        func access(_ host: FinanceService) -> ImportSendAccess {
+            ImportSendAccess(session: host.session, book: seed.bookID, signingKey: signer.publicKey.rawRepresentation,
+                             enabled: true, version: 1, keys: ["1":key])
+        }
+        func receive(_ host: FinanceService, _ frames: [FinanceRecord], offset: Int) async throws {
+            let deliveries = frames.enumerated().map { i, record in
+                FinanceInbox.Delivery(cursor: String(offset+i+1), deviceId: financeID(), recordId: record.recordId, envelope: record.envelope)
+            }
+            let count = String(offset+frames.count)
+            let page = FinanceInbox.Page(records: deliveries, nextCursor: count, highWater: count, hasMore: false)
+            try await host.receivePage(scope: host.session.scope, after: String(offset), data: JSONEncoder().encode(page))
+        }
+        let host = try service()
+        let permission = access(host)
+        let plans = try writers.flatMap { try read(folder,$0) }
+        XCTAssertEqual(plans.count,6)
+        let entries = try read(path,"windows") + read(path,"android")
+        try await receive(host, plans + Array(entries.reversed()), offset: 0)
+        let mine = try edit(XCTUnwrap(read(folder,writer).first))
+        let id = mine.affected_ids[0]
+        let preview = try await host.prepareEntityChoice(mine.op_id,access: permission)
+        XCTAssertEqual(preview.before.options[id]?.count,6)
+        if let output = env["CONNOR_VOTE_EXPORT"] {
+            let packet = try await host.confirmEntity(preview.ticket,access: permission)
+            XCTAssertEqual(try edit(packet).parents.count,6)
+            try JSONEncoder().encode([packet]).write(to: URL(fileURLWithPath: output), options: .withoutOverwriting)
+            print("Accepted native decision export")
+            return
+        }
+        let decisions = try writers.flatMap { try read(votes,$0) }
+        XCTAssertEqual(decisions.count,6)
+        try await receive(host, Array(decisions.reversed()),offset:13)
+        do { _ = try await host.confirmEntity(preview.ticket,access: permission); XCTFail() } catch {}
+        await host.lock()
+        let next = try service()
+        let grant = access(next)
+        let state = try await next.inspectEntities(grant)
+        XCTAssertEqual(state.options[id]?.count,6)
+        XCTAssertThrowsError(try EntityLedger(state))
+        let choice = try await next.prepareEntityChoice(edit(decisions[0]).op_id,access: grant)
+        let selected = try await next.confirmEntity(choice.ticket,access: grant)
+        XCTAssertEqual(try edit(selected).parents.count,6)
+        await next.lock()
+        let last = try service()
+        let final = try await last.inspectEntities(access(last))
+        XCTAssertEqual(try EntityLedger(final).budgets["food"]?.first?.remaining,-20)
+        print("Accepted six native decisions")
+    }
+
     func testBudgetPeerExchange() throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["CONNOR_MONTH_INTEROP"] else { return }
