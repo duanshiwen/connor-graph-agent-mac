@@ -665,17 +665,22 @@ actor FinanceService {
 
     func prepareEntityChoice(_ operation: String, access: ImportSendAccess) throws -> EntityPreview {
         let view = try inspectEntities(access)
-        let book = try snapshot().bookID
-        let grouped = view.heads.filter { view.conflicts.contains($0.key) && $0.value.contains(operation) }
-        guard !grouped.isEmpty else { throw FinanceError.stale }
-        let changes = try grouped.keys.sorted().map { id -> [String] in
-            guard let item = view.options[id]?[operation], let parents = grouped[id] else { throw FinanceError.stale }
-            return [id, item.kind, parents.joined(separator: ","), item.value]
-        }
-        let edit = EntityStream.Edit(schema_version: "1", rules_version: "1", book_id: book,
-            op_id: financeID(), command_id: financeID(), kind: "entity.resolve", affected_ids: grouped.keys.sorted(),
-            parents: Set(grouped.values.flatMap { $0 }).sorted(), dependencies: [], body: .init(changes: changes))
-        return try prepareEntity(JSONEncoder().encode(edit), access: access)
+        let choices = view.heads.filter { view.conflicts.contains($0.key) && $0.value.contains(operation) }
+        return try prepareCombined(choices.mapValues { _ in operation }, displayed: view, access: access)
+    }
+
+    func prepareCombined(_ choices: [String:String], displayed: EntityStream, access: ImportSendAccess) throws -> EntityPreview {
+        entityDraft = nil
+        let edit = try displayed.combine(choices, book: snapshot().bookID)
+        let preview = try prepareEntity(JSONEncoder().encode(edit), access: access)
+        do {
+            guard preview.before == displayed else { throw FinanceError.stale }
+            if choices.count > 1, preview.after.conflicts.isEmpty, preview.after.waiting.isEmpty,
+               preview.after.values.values.contains(where: { $0.kind == "preference" }) {
+                _ = try EntityLedger(preview.after, isolatedSubtotal: true)
+            }
+            return preview
+        } catch { entityDraft = nil; throw error }
     }
 
     func prepareEntity(_ body: Data, access: ImportSendAccess) throws -> EntityPreview {

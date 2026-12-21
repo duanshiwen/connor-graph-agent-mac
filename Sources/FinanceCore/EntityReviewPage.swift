@@ -8,12 +8,13 @@ struct EntityReviewPage: View {
     @State private var preview: FinanceService.EntityPreview?
     @State private var status = ""
     @State private var correction = ""
+    @State private var selected = [String:String]()
     @State private var input = EntityEntry()
     @State private var busy = false
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -43,6 +44,11 @@ struct EntityReviewPage: View {
                 let amount = try imports.reviewedTotal(result.after)
                 preview = result
                 status = "确认后导入复核额 \(amount) 分。不会计入当前账本。"
+            } else if let choices, let view {
+                let result = try await service.prepareCombined(choices, displayed: view, access: access)
+                guard token == generation else { await service.cancelEntity(result.ticket); return }
+                preview = result
+                status = "请核对关联项目的全部版本。确认后将一并保存。"
             } else if let operation {
                 let result = try await service.prepareEntityChoice(operation, access: access)
                 guard token == generation else { return }
@@ -51,12 +57,42 @@ struct EntityReviewPage: View {
             } else {
                 let result = try await service.inspectEntities(access)
                 guard token == generation else { return }
+                self.selected.removeAll()
                 view = result
                 status = ticket == nil ? "" : "选择已保存，未覆盖当前账本。"
             }
         } catch {
             view = nil
             status = "授权失效或版本变化，请重新核对。"
+        }
+    }
+
+    @ViewBuilder
+    private func groupedOptions(_ view: EntityStream) -> some View {
+        ForEach(view.conflicts.sorted(), id: \.self) { id in
+            let linked = view.linked(id)
+            Section("对象 " + id.suffix(8)) {
+                ForEach(view.heads[id] ?? [], id: \.self) { op in
+                    if let item = view.options[id]?[op] {
+                        Text(item.value)
+                        Button((selected[id] == op ? "已选 " : "选择此项 ") + op.suffix(8)) {
+                            selected[id] = op
+                        }.frame(minHeight: 48)
+                        if linked.allSatisfy({ view.options[$0]?[op] != nil }) {
+                            Button("预览整组 " + op.suffix(8)) {
+                                let choice = Dictionary(uniqueKeysWithValues: linked.map { ($0,op) })
+                                Task { await perform(choices: choice) }
+                            }.frame(minHeight: 48)
+                        }
+                    }
+                }
+                if id == linked.sorted().last && linked.count > 1 {
+                    Button("一起预览所选的 \(linked.count) 项") {
+                        let choice = selected.filter { linked.contains($0.key) }
+                        Task { await perform(choices: choice) }
+                    }.disabled(!linked.isSubset(of: Set(selected.keys))).frame(minHeight: 48)
+                }
+            }
         }
     }
 
@@ -153,20 +189,12 @@ struct EntityReviewPage: View {
                     Text("\(unit.rawValue) · 收入 \(unit.display(totals.income)) · 费用 \(unit.display(totals.expense))")
                     if let net = totals.netAssets { Text("净资产 \(unit.display(net))") }
                 }
-                ForEach(view.conflicts.sorted(), id: \.self) { id in
-                    Section("对象 " + id.suffix(8)) {
-                        ForEach(view.heads[id] ?? [], id: \.self) { op in
-                            if let item = view.options[id]?[op] {
-                                Text(item.value)
-                                Button("预览选择整组 " + op.suffix(8)) { Task { await perform(op) } }.frame(minHeight: 48)
-                            }
-                        }
-                    }
-                }
+                groupedOptions(view)
             }
             Button("重新核验") { Task { await perform() } }.frame(minHeight: 48)
         }.disabled(busy).task { await perform() }.onDisappear {
             generation += 1
+            selected.removeAll()
             input = EntityEntry()
             if let preview { Task { await service.cancelEntity(preview.ticket) } }
             correction = ""

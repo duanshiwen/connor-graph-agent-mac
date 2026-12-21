@@ -19,6 +19,36 @@ struct EntityStream: Equatable, Sendable {
     var aliases = [String:String]()
     var verifiedImports: ImportSourceReview?
 
+    func linked(_ id: String) -> Set<String> {
+        guard conflicts.contains(id) else { return [] }
+        var members = [String:[String]]()
+        for key in conflicts {
+            for op in heads[key] ?? [] { members[op, default: []].append(key) }
+        }
+        var seen: Set<String> = [id], pending = [id]
+        while let next = pending.popLast() {
+            for op in heads[next] ?? [] {
+                for key in members[op] ?? [] where seen.insert(key).inserted { pending.append(key) }
+            }
+        }
+        return seen
+    }
+
+    func combine(_ selected: [String:String], book: String) throws -> Edit {
+        guard let first = selected.keys.first, selected.count <= 64,
+              linked(first) == Set(selected.keys) else { throw FinanceError.stale }
+        var parents = Set<String>(), changes = [[String]]()
+        for key in selected.keys.sorted() {
+            guard let op = selected[key], let item = options[key]?[op], let ids = heads[key],
+                  ids.contains(op) else { throw FinanceError.stale }
+            parents.formUnion(ids)
+            changes.append([key,item.kind,ids.joined(separator: ","),item.value])
+        }
+        return Edit(schema_version: "1", rules_version: "1", book_id: book, op_id: financeID(),
+            command_id: financeID(), kind: "entity.resolve", affected_ids: selected.keys.sorted(),
+            parents: parents.sorted(), dependencies: [], body: .init(changes: changes))
+    }
+
     static func parents(_ row: [String]) -> [String] {
         row[2].isEmpty ? [] : row[2].components(separatedBy: ",")
     }
@@ -106,6 +136,7 @@ struct EntityStream: Equatable, Sendable {
         var graph = [String:[String:[String]]]()
         // Preserve the original binding through edits, voids and conflict decisions.
         var origins = [String:String]()
+        var natural = [String:[String]]()
         var sources = [String:String]()
         for (id,refs) in edges {
             degrees[id] = refs.filter { ops[$0] != nil }.count
@@ -119,6 +150,21 @@ struct EntityStream: Equatable, Sendable {
                 view.waiting.insert(id)
             } else {
                 for row in ops[id]!.body.changes {
+                    if ["account","category","mapping","rule","preference"].contains(row[1]) {
+                        var binding = [String]()
+                        if row[3].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") {
+                            let raw = Data(row[3].utf8)
+                            let fields = try JSONDecoder().decode([String].self, from: raw)
+                            guard fields.count == (["account","category"].contains(row[1]) ? 4 : 2),
+                                  try PostingDigests.entityCanonical(raw) == row[3],
+                                  fields.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                    $0.rangeOfCharacter(from: .controlCharacters) == nil &&
+                                    $0.utf8.elementsEqual($0.precomposedStringWithCanonicalMapping.utf8) })
+                            else { throw FinanceError.invalid }
+                            binding = Array(fields.prefix(["mapping","rule"].contains(row[1]) ? 1 : 2))
+                        }
+                        if let old = natural.updateValue(binding, forKey: row[0]), old != binding { throw FinanceError.invalid }
+                    }
                     if row[1] == "source" {
                         let key = try SourceRevision(row[3], id: row[0]).source
                         if let old = sources.updateValue(key, forKey: row[0]), old != key { throw FinanceError.invalid }
