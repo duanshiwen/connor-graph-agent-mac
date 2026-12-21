@@ -25,6 +25,9 @@ public struct AppSessionAttachmentStore: Sendable {
     ) throws -> AgentAttachmentManifest {
         let fileManager = FileManager.default
         let importPolicy = policy ?? AttachmentImportPolicy()
+        guard FinanceAttachmentBoundary.allows(sourceURL) else {
+            throw AppSessionAttachmentImportError.rejected(filename:"附件",reason:.unsupportedExecutableOrBinary)
+        }
         let originalFilename = sourceURL.lastPathComponent
         let validation = importPolicy.validate(url: sourceURL, fileManager: fileManager)
         let kind: AgentAttachmentKind
@@ -56,6 +59,10 @@ public struct AppSessionAttachmentStore: Sendable {
             try fileManager.removeItem(at: originalURL)
         }
         try fileManager.copyItem(at: sourceURL, to: originalURL)
+        guard FinanceAttachmentBoundary.allows(originalURL) else {
+            try? fileManager.removeItem(at:attachmentDirectory)
+            throw AppSessionAttachmentImportError.rejected(filename:"附件",reason:.unsupportedExecutableOrBinary)
+        }
 
         let byteCount = try Self.byteCount(forItemAt: originalURL)
         let digest = try Self.sha256Hex(forItemAt: originalURL)

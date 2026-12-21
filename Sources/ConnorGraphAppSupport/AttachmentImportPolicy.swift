@@ -109,6 +109,9 @@ public struct AttachmentImportPolicy: Sendable {
             return .rejected(Self.rejectionReason(forExtension: ext))
         }
 
+        if fileManager.fileExists(atPath:url.path), !FinanceAttachmentBoundary.allows(url) {
+            return .rejected(.unsupportedExecutableOrBinary)
+        }
         let byteLimit = byteLimit(for: kind)
         if let byteCount = try? byteCount(url: url, fileManager: fileManager), byteCount > byteLimit {
             return .rejected(.fileTooLarge(byteLimit))
