@@ -269,12 +269,17 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
     }
 
     private func verifySingleDivergence(_ prefix:[FinanceInbox.Delivery],_ initial:EntityStream,
-                                        _ pair:EntityStream.Edit,_ first:String,_ key:SymmetricKey) async throws {
+                                        _ pair:EntityStream.Edit,_ first:String,_ key:SymmetricKey,third:String?=nil) async throws {
         let local=try service(at:root.appendingPathComponent(financeID()))
         let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
                                     enabled:true,version:1,keys:["1":key])
         let second=try XCTUnwrap(pair.affected_ids.first { $0 != first })
-        let edit=try EntityEntry(kind:.amend,other:"fees=8,food=30",minor:"38",original:first).edit(initial,journal:seed)
+        let changed=EntityEntry(kind:.amend,other:"fees=8,food=30",minor:"38",original:third == nil ? first : second)
+        let edit:EntityStream.Edit
+        if let third {
+            edit=try EntityEntry.amendTogether([changed,
+                EntityEntry(kind:.amend,other:"fees=8,food=34",minor:"42",original:third)],in:initial,journal:seed)
+        } else { edit=try changed.edit(initial,journal:seed) }
         let packet=try FinanceRecord.seal(JSONEncoder().encode(edit),owner:"42",epoch:"1",version:"1",key:key)
         var batch=prefix
         batch.append(.init(cursor:"170",deviceId:financeID(),recordId:packet.recordId,envelope:packet.envelope))
@@ -283,11 +288,14 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             try await local.receivePage(scope:local.session.scope,after:String(from),data:JSONEncoder().encode(page))
         }
         let view=try await local.inspectEntities(access)
-        XCTAssertEqual(view.conflicts,[first])
-        XCTAssertEqual(view.linked(first),[first,second])
-        XCTAssertEqual(view.heads[second],[pair.op_id])
+        XCTAssertEqual(view.conflicts,[third == nil ? first : second])
+        var selection=[first:edit.op_id,second:pair.op_id]
+        if let third {
+            XCTAssertThrowsError(try view.combine([first:pair.op_id,second:pair.op_id],book:seed.bookID))
+            selection=[first:pair.op_id,second:edit.op_id,third:edit.op_id]
+        } else { XCTAssertEqual(view.heads[second],[pair.op_id]) }
+        XCTAssertEqual(view.linked(first),Set(selection.keys))
         XCTAssertThrowsError(try view.combine([first:edit.op_id],book:seed.bookID))
-        let selection=[first:edit.op_id,second:pair.op_id]
         let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
         let bytes=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
         let lab=try WritableBranches(session:local.session,root:root.appendingPathComponent(financeID()),master:master,book:seed.bookID)
@@ -303,8 +311,15 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         _=try await local.confirmEntity(review.ticket,access:access)
         let result=try await local.inspectEntities(access)
         XCTAssertTrue(result.conflicts.isEmpty)
-        XCTAssertEqual(try EntityLedger(result).totals.knownAssets,71)
-        print("Single divergence passed")
+        XCTAssertEqual(try EntityLedger(result).totals.knownAssets,third == nil ? 71 : 67)
+        for (id,operation) in selection {
+            let chosen=try XCTUnwrap(view.options[id]?[operation])
+            XCTAssertEqual(post.view.values[id]?.value,chosen.value)
+            XCTAssertEqual(result.values[id]?.value,chosen.value)
+        }
+        let outbox=try await local.inboxSnapshot()
+        XCTAssertEqual(outbox.pendingEntities?[seed.bookID]?.count,1)
+        print(third == nil ? "Single divergence passed" : "Transitive divergence passed")
     }
 
     func testMixedRecoveryWithTwoMonthsPendingImportAndOriginal() async throws {
@@ -2560,6 +2575,10 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 var partialRows=Array(rows.prefix(168))
                 partialRows.append(.init(cursor:"169",deviceId:existing.deviceId,recordId:existing.recordId,envelope:existing.envelope))
                 try await verifySingleDivergence(partialRows,ready,winner,XCTUnwrap(original.affected_ids.first),key)
+                let linux=try XCTUnwrap(names.firstIndex(of:"linux"))
+                let third=try EntityStream.parse(pairs[linux][1].open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+                try await verifySingleDivergence(partialRows,ready,winner,XCTUnwrap(original.affected_ids.first),key,
+                                                 third:XCTUnwrap(third.affected_ids.first))
                 let ids=winner.affected_ids
                 let inputs=ids.map { EntityEntry(kind:.amend,other:"fees=8,food=32",minor:"40",original:$0) }
                 let stale=try await end.prepareSharedCorrections(inputs,access:grant,displayed:ready)

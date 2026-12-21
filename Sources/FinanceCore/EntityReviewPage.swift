@@ -653,15 +653,15 @@ struct EntityReviewPage: View {
     private func groupedOptions(_ view: EntityStream) -> some View {
         ForEach(view.options.keys.sorted(), id: \.self) { id in
             let linked = view.linked(id)
-            Section("对象 " + id.suffix(8)) {
+            Section("对象 " + id) {
                 ForEach(view.heads[id] ?? [], id: \.self) { op in
                     if let item = view.options[id]?[op] {
                         Text(item.value)
-                        Button((selected[id] == op ? "已选 " : "选择此项 ") + op.suffix(8)) {
+                        Button((selected[id] == op ? "已选 " : "选择此项 ") + op) {
                             selected[id] = op
                         }.frame(minHeight: 48)
                         if linked.allSatisfy({ view.options[$0]?[op] != nil }) {
-                            Button("预览整组 " + op.suffix(8)) {
+                            Button("预览整组 " + op) {
                                 let choice = Dictionary(uniqueKeysWithValues: linked.map { ($0,op) })
                                 Task { await perform(choices: choice) }
                             }.frame(minHeight: 48)
@@ -726,7 +726,7 @@ struct EntityReviewPage: View {
                 ForEach(preview.after.values.keys.sorted(), id: \.self) { id in
                     if let item = preview.after.values[id], item != preview.before.values[id] {
                         if let previous = preview.before.values[id] { Text(id + " · 原版本 " + previous.operation); Text("原值 " + previous.value) }
-                        Text("\(id.suffix(8)) · \(item.kind)\n\(item.value)")
+                        Text("\(id) · \(item.kind)\n\(item.value)")
                     }
                 }
                 Button("确认整组选择") { Task { await perform(ticket: preview.ticket) } }.frame(minHeight: 48)
