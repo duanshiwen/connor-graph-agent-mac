@@ -37,7 +37,7 @@ final class SyntheticPartAccess: @unchecked Sendable {
         self.upload=upload
     }
     func revoke() { mutex.withLock { active=false } }
-    fileprivate func check(_ transport:SyntheticFinancePull,_ id:String,_ direction:Bool) throws {
+    func check(_ transport:SyntheticFinancePull,_ id:String,_ direction:Bool) throws {
         guard mutex.withLock({ active }),session.scope==transport.scope,id==file,direction==upload,
               key==transport.signer.publicKey.rawRepresentation else { throw FinanceError.denied }
         try session.authorized(writing:upload) {}

@@ -391,6 +391,9 @@ actor FinanceService {
 
     func lock() {
         #if FINANCE_ISOLATED_TESTS
+        cancelPartReview()
+        #endif
+        #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
         entityBatch = nil
         monthDraft = nil
@@ -1965,6 +1968,9 @@ actor FinanceService {
     }
 
     func cancel() {
+        #if FINANCE_ISOLATED_TESTS
+        cancelPartReview()
+        #endif
         fxQuestion = nil
         localQuestion = nil
         #if FINANCE_ISOLATED_TESTS
@@ -2310,6 +2316,70 @@ actor FinanceService {
                 .filter { UUID(uuidString: $0)?.uuidString.lowercased() == $0 }.sorted()
         }
     }
+
+    #if FINANCE_ISOLATED_TESTS
+    struct PartReview: Sendable {
+        let ticket, document:String
+        let upload:Bool
+        let total:Int
+        let missing:[Int]
+    }
+    private var partReview:(PartReview,SyntheticPartAccess,ContinuousClock.Instant)?
+    private var partTransfer:SyntheticPartAccess?
+
+    func cancelPartReview() {
+        partReview?.1.revoke()
+        partReview=nil
+        partTransfer?.revoke()
+    }
+
+    func preparePartTransfer(_ id:String,upload:Bool,activeDeviceKey:Data) throws -> PartReview {
+        guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
+        cancelPartReview()
+        return try session.authorized(writing:true) {
+            let store=try originals()
+            let file=try store.receiver(store.directory(id),id:id)
+            if upload { _=try file.read() }
+            else if file.missing.isEmpty { throw FinanceError.stale }
+            let review=PartReview(ticket:financeID(),document:id,upload:upload,total:file.transferCount,missing:file.missing)
+            let grant=SyntheticPartAccess(session,activeDeviceKey:activeDeviceKey,blobID:id,upload:upload)
+            partReview=(review,grant,now().advanced(by:.seconds(300)))
+            return review
+        }
+    }
+
+    func confirmPartTransfer(_ ticket:String,transport:SyntheticFinancePull) async throws {
+        guard let (review,grant,expiry)=partReview else { throw FinanceError.stale }
+        partReview=nil
+        defer { grant.revoke(); partTransfer=nil }
+        guard review.ticket==ticket,expiry>now(),partTransfer==nil,!recoveredLocalOnly else { throw FinanceError.stale }
+        partTransfer=grant
+        let id=review.document
+        var file=try session.authorized(writing:true) {
+            let store=try originals()
+            return try store.receiver(store.directory(id),id:id)
+        }
+        guard file.missing==review.missing,file.transferCount==review.total else { throw FinanceError.stale }
+        try await transport.transfer(&file,upload:review.upload,permission:grant)
+        try Task.checkCancellation()
+        try grant.check(transport,id,review.upload)
+        guard expiry>now() else { throw FinanceError.stale }
+        let store=try originals()
+        var current=try store.receiver(store.directory(id),id:id)
+        guard current.missing==review.missing,current.transferCount==review.total else { throw FinanceError.stale }
+        for index in review.missing { try current.receive(file.verifiedPart(index)) }
+        for index in 0..<review.total {
+            guard try current.verifiedPart(index)==file.verifiedPart(index) else { throw FinanceError.stale }
+        }
+        _=try current.read()
+        for index in review.missing {
+            try Task.checkCancellation()
+            try grant.check(transport,id,false)
+            try repairOriginal(id,part:file.verifiedPart(index))
+        }
+        try session.authorized(writing:true) {}
+    }
+    #endif
 
     func missingOriginalParts(_ id: String) throws -> [Int] {
         try session.authorized {

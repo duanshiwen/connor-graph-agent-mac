@@ -437,6 +437,48 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testApprovedPartRepairSurvivesLocalRestart() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        let manager=FileManager.default
+        try manager.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? manager.removeItem(at:root) }
+        let key=SymmetricKey(size:.bits256)
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:financeID(),epoch:"1",generation:1)
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        func open() throws -> FinanceService {
+            let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+            return FinanceService(isolated:journal,file:root.appendingPathComponent("book"),session:session,testKey:key)
+        }
+        let host=try open()
+        let bytes=Data(repeating:45,count:300000)
+        let original=try await host.prepareOriginal(bytes)
+        try await host.confirmOriginal(original.id)
+        let parent=try XCTUnwrap(manager.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).first { $0.lastPathComponent.hasPrefix("originals-") })
+        let path=parent.appendingPathComponent(original.id)
+        let parts=try ["0","1"].map { try JSONDecoder().decode(Blob.Part.self,from:Data(contentsOf:path.appendingPathComponent($0))) }
+        let signer=Curve25519.Signing.PrivateKey()
+        let server=PartServer(parts,signer.publicKey)
+        let client=SyntheticFinancePull(scope:scope,signer:signer) { try await server.call($0) }
+        let pub=signer.publicKey.rawRepresentation
+        let offer=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub)
+        do { try await host.confirmPartTransfer(offer.ticket,transport:client); XCTFail() } catch is CancellationError {}
+        let retry=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub)
+        try await host.confirmPartTransfer(retry.ticket,transport:client)
+        try manager.removeItem(at:path.appendingPathComponent("1"))
+        let repair=try await host.preparePartTransfer(original.id,upload:false,activeDeviceKey:pub)
+        XCTAssertEqual(repair.missing,[1])
+        await host.cancel()
+        do { try await host.confirmPartTransfer(repair.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
+        let fresh=try await host.preparePartTransfer(original.id,upload:false,activeDeviceKey:pub)
+        try await host.confirmPartTransfer(fresh.ticket,transport:client)
+        do { try await host.confirmPartTransfer(fresh.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
+        await host.lock()
+        let recovered=try await open().readOriginal(original.id)
+        XCTAssertEqual(recovered,bytes)
+        let calls=await server.paths
+        XCTAssertEqual(calls,["POSTlookup","PUT0","POSTlookup","PUT1","POSTlookup","GET1"])
+    }
+
     func testSignedPartRetryUsesOnlyMissingCiphertext() async throws {
         let data=try Data(contentsOf:XCTUnwrap(Bundle.module.url(forResource:"blob-v1",withExtension:"json")))
         let v=try JSONDecoder().decode(Vector.self,from:data)
