@@ -7,6 +7,15 @@ struct EntityLedger: Sendable {
     let names, mappings, rules: [String:String]
     let archived: Set<String>
 
+    private(set) var budgets = [String:[BudgetPlan.Row]]()
+    var budgetSummary: String {
+        budgets.keys.sorted().flatMap { key in
+            budgets[key, default: []].map { row in
+                "\(key) · \(row.month) 可用 \(row.available)，已用 \(row.spent)，剩余 \(row.remaining)，贡献 \(row.ids.count) 笔" +
+                    (row.hit ? " · 达到阈值" : "")
+            }
+        }.joined(separator: "\n")
+    }
     let excluded: [String:Int64]
 
     static func correct(_ view: EntityStream, book: String, id: String, parent: String,
@@ -36,7 +45,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -109,6 +118,13 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
+        if blocked.isEmpty {
+            for (id, cell) in view.values where cell.kind == "budget" {
+                let plan = try EntityEntry.readBudget(cell.value, id: id, book: view.bookID)
+                guard !archived.contains(plan.category), budgets[plan.category] == nil else { throw FinanceError.invalid }
+                budgets[plan.category] = try plan.rows(in: ledger)
+            }
+        }
     }
 }
 #endif

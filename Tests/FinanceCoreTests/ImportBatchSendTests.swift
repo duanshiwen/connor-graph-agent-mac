@@ -228,6 +228,60 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testBudgetPeerExchange() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["CONNOR_MONTH_INTEROP"] else { return }
+        let key = SymmetricKey(data: Data(repeating: 10, count: 32))
+        func load(_ folder: String, _ name: String) throws -> [Data] {
+            let file = URL(fileURLWithPath: folder).appendingPathComponent(name+".json")
+            let frames = try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file))
+            return try frames.map { try $0.open(owner: "42", epoch: "1", key: key) }
+        }
+        let first = try load(path,"windows")
+        let next = try load(path,"android")
+        let book = seed.bookID
+        let view = try EntityStream.replay(first, book: book)
+        func create(_ amount: String) throws -> Data {
+            try JSONEncoder().encode(EntityEntry.budget(view, book: book, fields: ["food","2024-02","positive","80",amount,"100"]))
+        }
+        let own = try create(env["CONNOR_BUDGET_WRITER"] == "ios" ? "150" : "140")
+        guard let folder = env["CONNOR_BUDGET_INTEROP"] else { return }
+        let original = try XCTUnwrap(load(folder,"windows").first)
+        let selected = try EntityStream.parse(original,book: book)
+        let baseline = try EntityStream.replay(first+[original],book: book)
+        let budgets = try XCTUnwrap(EntityLedger(baseline).budgets["food"])
+        XCTAssertEqual(budgets[0].remaining,40)
+        XCTAssertEqual(budgets[1].available,140)
+        let update = try EntityEntry.budget(baseline, book: book, fields: ["food","2024-02","none","90","200"])
+        XCTAssertEqual(update.parents,[selected.op_id])
+        let after = try EntityStream.replay(first+[original,JSONEncoder().encode(update)],book: book)
+        XCTAssertEqual(try EntityLedger(after).budgets["food"]?.first?.remaining,140)
+        var inputs = [original]
+        if let output = env["CONNOR_BUDGET_EXPORT"] {
+            let record = try FinanceRecord.seal(own,owner: "42",epoch: "1",version: "1",key: key)
+            try JSONEncoder().encode([record]).write(to: URL(fileURLWithPath: output),options: .withoutOverwriting)
+            inputs.append(own)
+        } else {
+            for writer in ["mac","ios","linux","harmony","android"] {
+                inputs += try load(folder,writer)
+            }
+            XCTAssertEqual(inputs.count,6)
+        }
+        let all = inputs + next + first
+        let disputed = try EntityStream.replay(all,book: book)
+        XCTAssertEqual(disputed.conflicts.count,1)
+        XCTAssertThrowsError(try EntityLedger(disputed))
+        let id = selected.affected_ids[0]
+        XCTAssertEqual(disputed.options[id]?.count,inputs.count)
+        let chosen = try disputed.combine([id:selected.op_id],book: book)
+        let resolved = try EntityStream.replay([JSONEncoder().encode(chosen)]+all,book: book)
+        let rows = try XCTUnwrap(EntityLedger(resolved).budgets["food"])
+        XCTAssertEqual(rows[0].remaining,-20)
+        XCTAssertTrue(rows[0].hit)
+        XCTAssertEqual(rows[1].available,100)
+        print("Accepted budget writers",inputs.count)
+    }
+
     func testMonthlyPeerEvidence() async throws {
         guard let path = ProcessInfo.processInfo.environment["CONNOR_MONTH_INTEROP"] else { return }
         let key = SymmetricKey(data: Data(repeating: 10, count: 32))

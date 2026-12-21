@@ -85,6 +85,7 @@ struct EntityStream: Equatable, Sendable {
         }
     }
 
+    private(set) var bookID = ""
     private var history = [String:Edit]()
     var values = [String:Cell]()
     var heads = [String:[String]]()
@@ -131,13 +132,19 @@ struct EntityStream: Equatable, Sendable {
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
             guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
-                  ["account","category","mapping","rule","preference","posting","source"].contains(row[1]),
+                  ["account","category","mapping","rule","preference","posting","source","budget"].contains(row[1]),
                   !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
             if row[1] == "source" {
                 guard e.affected_ids.count == 1, e.dependencies.isEmpty else { throw FinanceError.invalid }
                 _ = try SourceRevision(row[3], id: row[0])
+            }
+            if row[1] == "budget" {
+                guard e.affected_ids.count == 1,
+                      e.kind == "entity.resolve" ? e.dependencies.isEmpty : (1...2).contains(e.dependencies.count)
+                else { throw FinanceError.invalid }
+                _ = try EntityEntry.readBudget(row[3], id: row[0], book: book)
             }
             if row[1] != "posting" { continue }
             if row[3] == #"["void"]"# {
@@ -238,6 +245,22 @@ struct EntityStream: Equatable, Sendable {
                         guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
                         else { throw FinanceError.invalid }
                     }
+                    if row[1] == "budget" {
+                        let plan = try EntityEntry.readBudget(row[3], id: row[0], book: book)
+                        if ops[id]!.kind == "entity.resolve" {
+                            guard ps.contains(where: { ops[$0]?.body.changes.first?[3] == row[3] })
+                            else { throw FinanceError.invalid }
+                        } else {
+                            var types = [String]()
+                            for ref in ops[id]!.dependencies.map(root) {
+                                let matches = ops[ref]!.body.changes.filter { EntityEntry.budgetRef($0[1],$0[3],scope: plan.category) }
+                                guard !matches.isEmpty else { throw FinanceError.invalid }
+                                types += matches.map { $0[1] }
+                            }
+                            guard types.sorted() == (plan.category == "*" ? ["preference"] : ["category","preference"])
+                            else { throw FinanceError.invalid }
+                        }
+                    }
                     if row[1] == "posting", row[3] != #"["void"]"# {
                         guard let body = try JSONSerialization.jsonObject(with: Data(row[3].utf8)) as? [Any]
                         else { throw FinanceError.invalid }
@@ -333,6 +356,7 @@ struct EntityStream: Equatable, Sendable {
                 }
             }
         }
+        view.bookID = book
         view.history = all
         return view
     }

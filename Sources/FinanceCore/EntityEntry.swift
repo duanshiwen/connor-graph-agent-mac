@@ -25,7 +25,7 @@ struct EntityEntry: Sendable {
     var archived = false
 
     static func identity(_ book: String, _ type: String, _ key: String) throws -> String {
-        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule"].contains(type),
+        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule","budget"].contains(type),
               !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               key.utf8.elementsEqual(key.precomposedStringWithCanonicalMapping.utf8),
               key.rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
@@ -36,6 +36,42 @@ struct EntityEntry: Sendable {
         return [0..<4,4..<6,6..<8,8..<10,10..<16].map { range in
             bytes[range].map { String(format: "%02x", $0) }.joined()
         }.joined(separator: "-")
+    }
+
+    static func readBudget(_ value: String, id: String, book: String) throws -> BudgetPlan {
+        let raw = Data(value.utf8)
+        let fields = try JSONDecoder().decode([String].self, from: raw)
+        guard (5...124).contains(fields.count), try PostingDigests.entityCanonical(raw) == value,
+              fields[0] == "*" || fields[0].range(of: "^[a-z][a-z0-9]{0,31}$", options: .regularExpression) != nil,
+              try identity(book, "budget", fields[0]) == id, ["positive","none"].contains(fields[2]),
+              let percent = Int(fields[3]), String(percent) == fields[3] else { throw FinanceError.invalid }
+        let plan = BudgetPlan(id: id, category: fields[0], from: fields[1]+"-01", limits: Array(fields.dropFirst(4)),
+                              carry: fields[2] == "positive", threshold: percent)
+        _ = try plan.budget()
+        return plan
+    }
+
+    static func budgetRef(_ type: String, _ value: String, scope: String) -> Bool {
+        if type == "preference" { return true }
+        guard scope != "*", type == "category",
+              let fields = try? JSONDecoder().decode([String].self, from: Data(value.utf8)) else { return false }
+        return fields.count == 4 && fields[0] == scope && fields[1] == "expense" && fields[3] == "open"
+    }
+
+    static func budget(_ view: EntityStream, book: String, fields: [String]) throws -> EntityStream.Edit {
+        let ledger = try EntityLedger(view)
+        guard let scope = fields.first, !ledger.archived.contains(scope) else { throw FinanceError.invalid }
+        let id = try identity(book,"budget",scope)
+        let value = try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
+        let plan = try readBudget(value, id: id, book: book)
+        _ = try plan.rows(in: ledger.ledger)
+        let old = view.values[id]
+        guard old == nil || (old?.kind == "budget" && old?.value != value) else { throw FinanceError.duplicate }
+        let refs = Set(view.values.values.filter { budgetRef($0.kind,$0.value,scope: scope) }.map(\.operation))
+        return .init(schema_version: "1", rules_version: "1", book_id: book, op_id: financeID(),
+                     command_id: financeID(), kind: "entity.write", affected_ids: [id],
+                     parents: old.map { [$0.operation] } ?? [], dependencies: refs.sorted(),
+                     body: .init(changes: [[id,"budget",old?.operation ?? "",value]]))
     }
 
     private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
