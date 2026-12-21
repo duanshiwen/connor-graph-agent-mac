@@ -885,6 +885,13 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let original = try XCTUnwrap(load(folder,"windows").first)
         let selected = try EntityStream.parse(original,book: book)
         let baseline = try EntityStream.replay(first+[original],book: book)
+        let rename = try EntityEntry(kind:.expenseClass,funding:"food",other:"用餐").edit(baseline,journal:seed)
+        let renamedRows = first + [original,try JSONEncoder().encode(rename)]
+        let renamed = try EntityStream.replay(renamedRows,book:book)
+        let amended = try EntityEntry.budget(renamed,book:book,fields:["food","2024-02","none","90","200"])
+        XCTAssertEqual(amended.dependencies.count,2)
+        let refreshed = try EntityStream.replay(renamedRows+[JSONEncoder().encode(amended)],book:book)
+        XCTAssertEqual(try EntityLedger(refreshed).budgets["food"]?.first?.remaining,140)
         let budgets = try XCTUnwrap(EntityLedger(baseline).budgets["food"])
         XCTAssertEqual(budgets[0].remaining,40)
         XCTAssertEqual(budgets[1].available,140)

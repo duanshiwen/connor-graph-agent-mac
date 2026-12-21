@@ -10,6 +10,11 @@ struct WritableBranchPage: View {
     @State private var message = ""
     @State private var picking = false
     @State private var pickingGraphs = false
+    @State private var generated = ""
+    @State private var expires = ContinuousClock.now
+    @State private var saving = false
+    @State private var archive: EncryptedJournalFile?
+    @Environment(\.scenePhase) private var scene
     @State private var copies = [String]()
     @State private var selectedCopy = ""
     @State private var continuing = false
@@ -35,6 +40,9 @@ struct WritableBranchPage: View {
 
     private func clear() {
         generation += 1
+        generated = ""
+        saving = false
+        archive = nil
         key = ""
         preview = nil
         message = ""
@@ -62,6 +70,28 @@ struct WritableBranchPage: View {
                 Button("取消") { clear() }.frame(minHeight: 48)
             } else {
                 SecureField("恢复码", text: $key).frame(minHeight: 48)
+                if !generated.isEmpty {
+                    Text("仅导出当前共享分支的操作、导入复核证据及冻结月报。普通账、原件和待发状态不在包内。请单独保管新恢复码，五分钟内重新输入。")
+                    Text(generated).textSelection(.enabled)
+                    Button("确认导出共享历史") {
+                        let expected = generated
+                        generated = ""
+                        perform {
+                            guard key == expected, ContinuousClock.now < expires else { throw FinanceError.denied }
+                            let token = generation
+                            let bytes = try await branches.exportGraphs(material:expected)
+                            guard generation == token, ContinuousClock.now < expires, scene == .active else { throw FinanceError.denied }
+                            archive = EncryptedJournalFile(bytes)
+                            saving = true
+                        }
+                    }.disabled(key.isEmpty).frame(minHeight:48)
+                    Button("取消导出") { clear() }.frame(minHeight:48)
+                } else {
+                Button("为当前共享历史分支生成新导出码") {
+                    clear()
+                    generated = BackupContainer.newRecoveryMaterial()
+                    expires = ContinuousClock.now.advanced(by:.seconds(300))
+                }.frame(minHeight:48)
                 Button("读取本账的补件副本列表") {
                     perform { copies = try await service.readOnlyCopies() }
                 }.frame(minHeight:48)
@@ -103,9 +133,16 @@ struct WritableBranchPage: View {
                     }
                 }.frame(minHeight: 48)
             }
+            }
             if !message.isEmpty { Text(message) }
         }
         .disabled(busy)
+        .onChange(of: scene) { _, phase in if phase == .background { clear() } }
+        .fileExporter(isPresented:$saving,document:archive,contentType:.data,defaultFilename:"ConnorHistory.cnfb") { result in
+            guard archive != nil else { return }
+            archive = nil
+            message = (try? result.get()) == nil ? "未保存共享历史。" : "共享历史已保存，请分开保管恢复码。"
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
             guard let url = try? result.get() else { key = ""; return }
             perform {

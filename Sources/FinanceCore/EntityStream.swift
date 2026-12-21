@@ -548,7 +548,9 @@ struct EntityStream: Equatable, Sendable {
                                 guard !matches.isEmpty else { throw FinanceError.invalid }
                                 types += matches.map { $0[1] }
                             }
-                            guard types.sorted() == (plan.category == "*" ? ["preference"] : ["category","preference"])
+                            let refs = ops[id]!.dependencies.map(root)
+                            guard refs.count <= (plan.category == "*" ? 1 : 2), Set(refs).count == refs.count,
+                                  Set(types).sorted() == (plan.category == "*" ? ["preference"] : ["category","preference"])
                             else { throw FinanceError.invalid }
                         }
                     }
