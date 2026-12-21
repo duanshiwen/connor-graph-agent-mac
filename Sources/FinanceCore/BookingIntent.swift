@@ -7,6 +7,7 @@ struct BookingIntent: Sendable {
     struct Aliases: Sendable {
         let book, revision: String
         let funding, categories: [String: String]
+        var originals: [String: String] = [:]
     }
 
     private static func validID(_ value: String) -> Bool {
@@ -17,25 +18,68 @@ struct BookingIntent: Sendable {
 
     init(_ data: Data, aliases: Aliases, currency: Currency) throws {
         try PostingDigests.checkStringObject(data)
-        let required: Set<String> = ["kind", "business_date", "amount_minor", "currency", "account_id", "category_id"]
+        func id(_ fields: [String: Any], _ key: String) throws -> String {
+            guard let value = fields[key] as? String, Self.validID(value) else { throw FinanceError.invalid }
+            return value
+        }
+        func amount(_ fields: [String: Any]) throws -> Int64 {
+            guard let raw = fields["amount_minor"] as? String, let result = Int64(raw),
+                  result > 0, String(result) == raw else { throw FinanceError.invalid }
+            return result
+        }
         guard let request = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(request.keys) == ["tool", "arguments"], request["tool"] as? String == "finance.prepare",
               let arguments = request["arguments"] as? [String: Any],
               Set(arguments.keys) == ["book_id", "action", "expected_revision", "fields"],
-              arguments["action"] as? String == "create",
-              let book = arguments["book_id"] as? String, Self.validID(book), book == aliases.book,
-              let revision = arguments["expected_revision"] as? String, Self.validID(revision), revision == aliases.revision,
-              let fields = arguments["fields"] as? [String: String],
-              Set(fields.keys) == required || Set(fields.keys) == required.union(["channel"]),
-              fields["channel"].map(Self.validID) ?? true,
-              let kind = fields["kind"], kind == "expense" || kind == "income",
-              fields["currency"] == currency.rawValue, let date = fields["business_date"], validDate(date),
-              let amount = fields["amount_minor"], let n = Int64(amount), n > 0, String(n) == amount,
-              let account = fields["account_id"], Self.validID(account), let funding = aliases.funding[account],
-              let category = fields["category_id"], Self.validID(category), let target = aliases.categories[category]
+              try id(arguments, "book_id") == aliases.book, try id(arguments, "expected_revision") == aliases.revision,
+              let action = arguments["action"] as? String,
+              let fields = arguments["fields"] as? [String: Any],
+              fields["currency"] as? String == currency.rawValue,
+              let date = fields["business_date"] as? String, validDate(date),
+              let funding = aliases.funding[try id(fields, "account_id")]
         else { throw FinanceError.invalid }
-        manual = ManualPosting(kind: kind == "expense" ? .expense : .income, funding: funding, date: date,
-                               lines: [.init(account: target, minor: amount)])
-        channel = fields["channel"]
+        channel = fields["channel"] == nil ? nil : try id(fields, "channel")
+        let keys = Set(fields.keys).subtracting(["business_date", "amount_minor", "currency", "account_id", "channel"])
+        let total = try amount(fields)
+        let kind: Booking.Kind
+        var original = ""
+        switch action {
+        case "transfer":
+            guard keys == ["target_account_id"], let target = aliases.funding[try id(fields, "target_account_id")],
+                  target != funding else { throw FinanceError.invalid }
+            manual = ManualPosting(kind: .transfer, funding: funding, date: date,
+                                   lines: [.init(account: target, minor: String(total))])
+            return
+        case "create":
+            guard let type = fields["kind"] as? String, type == "income" || type == "expense" else { throw FinanceError.invalid }
+            kind = type == "income" ? .income : .expense
+            if keys == ["kind", "category_id"], let target = aliases.categories[try id(fields, "category_id")] {
+                manual = ManualPosting(kind: kind, funding: funding, date: date,
+                                       lines: [.init(account: target, minor: String(total))])
+                return
+            }
+            guard keys == ["kind", "splits"] else { throw FinanceError.invalid }
+        case "refund":
+            guard keys == ["original_tx_id", "splits"], let source = aliases.originals[try id(fields, "original_tx_id")]
+            else { throw FinanceError.invalid }
+            original = source
+            kind = .refund
+        default: throw FinanceError.invalid
+        }
+        guard let parts = fields["splits"] as? [[String: Any]], (1...100).contains(parts.count)
+        else { throw FinanceError.invalid }
+        var remaining = total
+        var seen = Set<String>()
+        var lines = [ManualPosting.Line]()
+        for part in parts {
+            let n = try amount(part)
+            guard Set(part.keys) == ["category_id", "amount_minor"], n <= remaining,
+                  let target = aliases.categories[try id(part, "category_id")], seen.insert(target).inserted
+            else { throw FinanceError.invalid }
+            remaining -= n
+            lines.append(.init(account: target, minor: String(n)))
+        }
+        guard remaining == 0 else { throw FinanceError.invalid }
+        manual = ManualPosting(kind: kind, funding: funding, date: date, lines: lines, original: original)
     }
 }

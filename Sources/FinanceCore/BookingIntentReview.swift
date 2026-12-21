@@ -24,6 +24,9 @@ struct BookingIntentReview: View {
                 List {
                     Section("核对记账草稿 · 金额为最小货币单位") {
                         Text(details.posting.business_date)
+                        if let original = details.posting.original_tx_id {
+                            LabeledContent("退款原流水", value: original)
+                        }
                         if let channel = details.channel {
                             Text("渠道仅为输入提示，来源未经核验。")
                             Text(verbatim: channel)

@@ -12,7 +12,7 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
     }
     private let clock = Clock()
     private let journal = Journal(currency: .CNY, timezone: "Asia/Shanghai",
-                                  accounts: ["bank": .asset, "food": .expense, "salary": .income], liquid: ["bank"])
+                                  accounts: ["bank": .asset, "food": .expense, "salary": .income, "fees": .expense, "cash": .asset], liquid: ["bank"])
     private let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
     private let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
     private let aliases = BookingIntent.Aliases(book: "b1", revision: "r17", funding: ["bank1": "bank"],
@@ -40,6 +40,52 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
         XCTAssertNotNil(UUID(uuidString: ref))
         XCTAssertEqual(result, ["action": "finance.prepare", "status": "READY", "card_ref": ref])
         return ref
+    }
+
+    func testSplitRefundAndTransfer() async throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct Cases: Decodable { let split, transfer, refund: String; let invalid: [String] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "booking-actions-v1", withExtension: "json"))
+        let samples = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: url))
+        let service = try open()
+        func authorize(_ revision: Int, _ originals: [String: String]) async throws -> FinanceService.BookingGrant {
+            let names = BookingIntent.Aliases(book: "b1", revision: "r17",
+                funding: ["bank1": "bank", "samebank": "bank", "cash1": "cash"],
+                categories: ["food": "food", "foodcopy": "food", "fees": "fees"], originals: originals)
+            return try await service.authorizeBookingFromNativeView(scope: scope, book: journal.bookID,
+                                                                    revision: revision, aliases: names)
+        }
+        func confirm(_ text: String, _ access: FinanceService.BookingGrant, _ expected: String? = nil) async throws -> String {
+            let status = await service.requestBooking(Data(text.utf8), scope: scope, grant: access)
+            let ref = try XCTUnwrap(status.card_ref)
+            let card = try await service.bookingForNativeView(ref, scope: scope, grant: access)
+            XCTAssertEqual(card.posting.original_tx_id, expected)
+            try await service.confirmBookingFromNativeView(ref, scope: scope, grant: access)
+            do { try await service.confirmBookingFromNativeView(ref, scope: scope, grant: access); XCTFail() }
+            catch FinanceError.denied {}
+            return card.posting.id
+        }
+        let first = try await authorize(0, [:])
+        let source = try await confirm(samples.split, first)
+        let second = try await authorize(1, ["original1": source])
+        XCTAssertEqual(samples.invalid.count, 16)
+        for text in samples.invalid {
+            let status = await service.requestBooking(Data(text.utf8), scope: scope, grant: second)
+            XCTAssertNil(status.card_ref, text)
+        }
+        let saved = try await service.snapshot()
+        XCTAssertEqual(try saved.summary().expense, 3800)
+        _ = try await confirm(samples.refund, second, source)
+        let third = try await authorize(2, ["original1": source])
+        let repeated = await service.requestBooking(Data(samples.refund.utf8), scope: scope, grant: third)
+        XCTAssertNil(repeated.card_ref)
+        _ = try await confirm(samples.transfer, third)
+        let final = try await service.snapshot()
+        XCTAssertEqual(final.history.count, 3)
+        XCTAssertEqual(try final.summary().expense, 0)
+        XCTAssertEqual(try final.summary().income, 0)
+        XCTAssertEqual(try final.summary().balances["cash"], 3800)
+        XCTAssertEqual(try final.summary().balances["bank"], -3800)
     }
 
     func testStrictInputsAndIndependentConfirmation() async throws {
