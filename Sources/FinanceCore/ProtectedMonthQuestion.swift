@@ -18,7 +18,7 @@ actor ProtectedMonthQuestion {
         }
     }
     enum Metric:String,CaseIterable,Sendable {
-        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留",receivable="期末待收"
+        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留",receivable="期末待收",unpaid="本期订阅未付金额（含延期）"
     }
     private struct Request {
         let identity:UUID?
@@ -58,6 +58,27 @@ actor ProtectedMonthQuestion {
         generation+=1
         current=nil
     }
+    static func unpaidAmount(_ report:EntityStream.Month,page:Int) throws -> String {
+        guard (0...100000).contains(page) else { throw FinanceError.invalid }
+        let plans=report.dues.values.filter { $0.fields[1]==report.period }.sorted { $0.fields[0]<$1.fields[0] }
+        let start=max(0,page-1)*20
+        var total:Int64=0, rows=[String]()
+        for (index,plan) in plans.enumerated() {
+            guard !plan.suspended else { throw FinanceError.stale }
+            let f=plan.fields
+            let value:Int64=(f[4]=="open" || f[4]=="delay") ? plan.amount : 0
+            let (sum,overflow)=total.addingReportingOverflow(value)
+            guard !overflow else { throw FinanceError.invalid }
+            total=sum
+            if page>0 && (start..<start+20).contains(index) {
+                let payment=f[4]=="paid" ? "\n实付 \(f[5]) · 版本 \(f[6])" : ""
+                rows.append("\(f[0]) · \(f[1]) · \(f[4]) · 到期 \(plan.date) · 原额 \(plan.amount) · 未付 \(value)"+payment)
+            }
+        }
+        if page==0 { return "\n\(total)" }
+        guard !rows.isEmpty || page==1 else { throw FinanceError.invalid }
+        return " · 第 \(page) 页\n"+(rows.isEmpty ? "本期无订阅" : rows.joined(separator:"\n"))
+    }
     static func savingAmount(_ report:EntityStream.Month,page:Int) throws -> String {
         let all=report.savings.keys.sorted().compactMap { report.savings[$0] }
         let active=all.filter { $0.reserved>0 }
@@ -91,7 +112,9 @@ actor ProtectedMonthQuestion {
         let report=request.report, metric=request.metric
         let prefix="\(report.period) · 第 \(request.version) 版 · \(metric.rawValue) · \(report.currency.rawValue) 最小单位"
         let result:String
-        if metric == .receivable {
+        if metric == .unpaid {
+            result=prefix+(try Self.unpaidAmount(report,page:request.page))
+        } else if metric == .receivable {
             guard let total=report.receivable else { throw FinanceError.stale }
             if request.page==0 {
                 result=prefix+"\n期末待收 \(total)，垫付款扣除本版已收款，不重复计入净资产。"

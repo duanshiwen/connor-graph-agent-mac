@@ -1736,6 +1736,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(try due().suspended)
         try append(EntityEntry(kind:.amend,other:"food=29,fees=9",minor:"38",original:id).edit(view(),journal:seed))
         XCTAssertTrue(try due().suspended)
+        let stale=try view().month("2024-03")
+        XCTAssertThrowsError(try ProtectedMonthQuestion.unpaidAmount(stale,page:0))
         try append(EntityDue.revise(view(),fields+["paid",id]))
         XCTAssertFalse(try due().suspended)
         try append(EntityEntry(kind:.amend,other:"food=31,fees=9",minor:"40",original:id).edit(view(),journal:seed))
