@@ -25,7 +25,21 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
     }
 
     func testSavingsApprovalReplayReleaseAndInvalidation() async throws {
-        let j = try reconciled(100000)
+        struct Fixture: Decodable {
+            let balance, released, oversubscribed, availableAfterRelease: String
+            let goals: [[String:String]]
+            let expected: [String:String]
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "savings-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let j = try reconciled(XCTUnwrap(Int64(sample.balance)))
+        let actual = try sample.goals.map { row in
+            SavingsGoal(id: try XCTUnwrap(row["id"]), name: try XCTUnwrap(row["name"]),
+                        target: try XCTUnwrap(row["target"].flatMap(Int64.init)),
+                        allocated: try XCTUnwrap(row["allocated"].flatMap(Int64.init)), due: try XCTUnwrap(row["due"]))
+        }
+        let result = try j.savingsMutation(statement: "statement", goals: actual)
+        XCTAssertEqual(result.savings?.available, sample.expected["available"].flatMap(Int64.init))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: file) }
         let key = SymmetricKey(size: .bits256)
@@ -59,7 +73,10 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
     }
 
     func testVerifiedScheduleAndIntermediateOverflow() throws {
-        var j = try reconciled(1000000)
+        struct Fixture: Decodable { let opening, income, extra: String; let expected, skipFebruary: [String] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "verified-forecast-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        var j = try reconciled(XCTUnwrap(Int64(sample.opening)))
         let plan = MonthlyPlan(id: "subscription", version: "1", anchor: "2027-01-31", through: "2027-06-30",
                                currency: .CNY, minor: 10000, funding: "bank", target: "video",
                                reminderDevice: "device", leadDays: 1)
@@ -70,13 +87,13 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
                                      changes: [], schedule: revision), sync: false)
         }
         func forecast() throws -> [VerifiedMonth] {
-            try j.verifiedForecast(statement: "statement", through: "2027-06-30", income: 300000, extra: 490000)
+            try j.verifiedForecast(statement: "statement", through: "2027-06-30", income: XCTUnwrap(Int64(sample.income)), extra: XCTUnwrap(Int64(sample.extra)))
         }
         try save(schedule)
-        XCTAssertEqual(try forecast().map(\.closing), [800000,600000,400000,200000,0,-200000])
+        XCTAssertEqual(try forecast().map(\.closing), try sample.expected.map { try XCTUnwrap(Int64($0)) })
         try schedule.apply(.skip, original: "2027-02-28", in: j)
         try save(schedule)
-        XCTAssertEqual(try forecast().map(\.closing), [800000,610000,410000,210000,10000,-190000])
+        XCTAssertEqual(try forecast().map(\.closing), try sample.skipFebruary.map { try XCTUnwrap(Int64($0)) })
         try schedule.apply(.postpone("2027-04-02"), original: "2027-03-31", in: j)
         try save(schedule)
         XCTAssertEqual(try forecast().map(\.unpaid), [10000,0,0,20000,10000,10000])

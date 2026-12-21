@@ -1,0 +1,14 @@
+{
+  "currency":"CNY",
+  "through":"2026-12-31",
+  "account":"bank",
+  "balance":"100000",
+  "goals":[
+    {"id":"10000000-0000-4000-8000-000000000001","name":"旅行","target":"80000","allocated":"60000","due":"2027-03-31"},
+    {"id":"10000000-0000-4000-8000-000000000002","name":"应急金","target":"50000","allocated":"30000","due":"2027-02-28"}
+  ],
+  "expected":{"allocated":"90000","available":"10000","assets":"100000","expense":"0","cashFlow":"0"},
+  "oversubscribed":"40001",
+  "released":"0",
+  "availableAfterRelease":"40000"
+}
