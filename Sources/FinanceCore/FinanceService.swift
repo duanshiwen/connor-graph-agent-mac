@@ -392,6 +392,7 @@ actor FinanceService {
     func lock() {
         #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
+        entityBatch = nil
         monthDraft = nil
         sourceTicket = nil
         deviceDraft = nil
@@ -809,7 +810,68 @@ actor FinanceService {
         return draft.record
     }
 
+    struct EntityDeliveryReview:Sendable {
+        let ticket:String
+        let records:[String]
+        let remaining:Int
+    }
+    private var entityBatch:(ticket:String,packets:[FinanceRecord],received:Int64,expires:ContinuousClock.Instant,grant:ImportSendAccess)?
+    private var deliveringEntities = false
+
+    func reviewEntityDelivery(limit:Int,access:ImportSendAccess) throws -> EntityDeliveryReview {
+        entityBatch = nil
+        guard !recoveredLocalOnly, !deliveringEntities, !sendingImport, (1...100).contains(limit) else { throw FinanceError.denied }
+        try session.authorized(writing:true) {}
+        let book = try snapshot().bookID
+        try access.check(session,book:book)
+        let box = try inboxSnapshot()
+        let pending = box.pendingEntities?[book] ?? []
+        guard !pending.isEmpty, box.received == box.highWater,
+              try projectEntities(box,book:book,access:access).waiting.isEmpty else { throw FinanceError.stale }
+        let head = Array(pending.prefix(limit))
+        let ticket = financeID()
+        entityBatch = (ticket,head,box.received,now().advanced(by:.seconds(300)),access)
+        return EntityDeliveryReview(ticket:ticket,records:head.map { $0.recordId },remaining:pending.count-head.count)
+    }
+
+    func deliverReviewed(_ id:String,access:ImportSendAccess,transport:SyntheticFinancePull) async throws -> Int {
+        let batch = entityBatch
+        entityBatch = nil
+        guard let batch, batch.ticket == id, access === batch.grant, !deliveringEntities else { throw FinanceError.stale }
+        deliveringEntities = true
+        defer { deliveringEntities = false }
+        let book = try snapshot().bookID
+        var cursor = batch.received, verified = 0
+        for (offset,packet) in batch.packets.enumerated() {
+            try Task.checkCancellation()
+            try session.authorized(writing:true) {}
+            try access.check(session,book:book,transport:transport)
+            let inbox = try inboxSnapshot()
+            guard now() < batch.expires, inbox.received == cursor, inbox.highWater == cursor,
+                  (inbox.pendingEntities?[book] ?? []).starts(with:batch.packets.dropFirst(offset)) else { throw FinanceError.stale }
+            let status = try await sendEntity(access:access,transport:transport,reviewed:packet)
+            if status == .verified { verified += 1; continue }
+            guard status == .receipt else { break }
+            try access.check(session,book:book,transport:transport)
+            guard now() < batch.expires else { throw FinanceError.stale }
+            let progress = try await pullSynthetic(scope:session.scope,transport:transport,pageBudget:1)
+            guard progress.received == progress.highWater, now() < batch.expires else { break }
+            let current = try inboxSnapshot()
+            guard let mark = current.entityReceipts?[book]?[packet.recordId],mark.cursor <= progress.received,
+                  try await sendEntity(access:access,transport:transport,reviewed:packet) == .verified else { break }
+            verified += 1
+            guard progress.received == cursor+1 else { break }
+            cursor = progress.received
+        }
+        return verified
+    }
+
     func sendEntity(access: ImportSendAccess, transport: SyntheticFinancePull) async throws -> PostingOutbox.Stage? {
+        guard !deliveringEntities else { throw FinanceError.stale }
+        return try await sendEntity(access:access,transport:transport,reviewed:nil)
+    }
+
+    private func sendEntity(access: ImportSendAccess, transport: SyntheticFinancePull, reviewed:FinanceRecord?) async throws -> PostingOutbox.Stage? {
         guard !recoveredLocalOnly else { throw FinanceError.denied }
         guard lockFD == -1, !sendingImport, !uploading else { throw FinanceError.denied }
         sendingImport = true
@@ -820,6 +882,7 @@ actor FinanceService {
         let inbox = try inboxSnapshot()
         _ = try projectEntities(inbox, book: book, access: access)
         guard let packet = inbox.pendingEntities?[book]?.first else { return nil }
+        if let reviewed, reviewed != packet { throw FinanceError.stale }
         guard let content = access.keys[packet.envelope.keyVersion] else { throw FinanceError.denied }
         let ledger = file, stamp = fileStamp
         let current = String(access.version)
@@ -1704,6 +1767,7 @@ actor FinanceService {
         localQuestion = nil
         #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
+        entityBatch = nil
         backupAccess = nil
         sourceTicket = nil
         deviceDraft = nil

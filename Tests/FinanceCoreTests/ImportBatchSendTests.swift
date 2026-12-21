@@ -860,6 +860,32 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(offered, [old])
     }
 
+    func testOneShotPrefixDoesNotOfferLaterEditsAndReconcilesLostReply() async throws {
+        let host = try service(), access = grant(host), server = Server()
+        let url = try XCTUnwrap(Bundle.module.url(forResource:"entity-stream-v1",withExtension:"json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self,from:Data(contentsOf:url))
+        func append(_ number:Int) async throws -> FinanceRecord {
+            let preview = try await host.prepareEntity(JSONEncoder().encode(sample.operations[number]),access:access)
+            return try await host.confirmEntity(preview.ticket,access:access)
+        }
+        let first = try await append(0)
+        let review = try await host.reviewEntityDelivery(limit:2,access:access)
+        let second = try await append(1)
+        let transport = SyntheticFinancePull(scope:host.session.scope,signer:signer) { try await server.transport($0) }
+        XCTAssertEqual(review.records,[first.recordId])
+        let count = try await host.deliverReviewed(review.ticket,access:access,transport:transport)
+        XCTAssertEqual(count,1)
+        do { _ = try await host.deliverReviewed(review.ticket,access:access,transport:transport); XCTFail() } catch {}
+        let tail = try await host.reviewEntityDelivery(limit:1,access:access)
+        await server.interruptAfterAccepting()
+        do { _ = try await host.deliverReviewed(tail.ticket,access:access,transport:transport); XCTFail() } catch is CancellationError {}
+        let retry = try await host.reviewEntityDelivery(limit:1,access:access)
+        let settled = try await host.deliverReviewed(retry.ticket,access:access,transport:transport)
+        XCTAssertEqual(settled,1)
+        let offered = await server.offered
+        XCTAssertEqual(offered,[first,second])
+    }
+
     func testEntityLostReceiptAndAuthenticatedEcho() async throws {
         let local = try service(), access = grant(local), server = Server()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
@@ -1152,6 +1178,14 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     return try wrap(["records": [["recordId": record.recordId, "cursor": String(i + 1), "digest": digest]]])
                 }
                 return try wrap(["records": []])
+            }
+            if request.method == "GET",request.path.contains("/pull?") {
+                let record = try XCTUnwrap(accepted.last)
+                let cursor = String(accepted.count)
+                let device = try XCTUnwrap(request.headers["X-Finance-Device"])
+                let page = FinanceInbox.Page(records:[.init(cursor:cursor,deviceId:device,recordId:record.recordId,envelope:record.envelope)],
+                                             nextCursor:cursor,highWater:cursor,hasMore:false)
+                return try wrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(page)))
             }
             XCTAssertTrue(request.path.hasSuffix("/push"))
             struct Push: Decodable { let records: [FinanceRecord] }
