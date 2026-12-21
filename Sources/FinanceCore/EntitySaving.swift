@@ -65,6 +65,10 @@ struct EntitySaving: Sendable {
             && !ledger.totals.missingOpenings.contains(account) && ledger.totals.balances[account,default:0]==verified
             && Self.current(view,account,fields[1])==basis
     }
+    static func preview(_ view:EntityStream,_ fields:[String]) throws -> EntityStream.Edit {
+        guard fields.count>=2 else { throw FinanceError.invalid }
+        return try revise(view,fields[0],fields[1],Array(fields.dropFirst(2)))
+    }
     static func revise(_ view:EntityStream,_ account:String,_ balance:String,_ goals:[String]) throws -> EntityStream.Edit {
         let ledger=try EntityLedger(view)
         let currency=ledger.ledger.currency.rawValue

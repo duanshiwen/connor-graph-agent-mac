@@ -174,7 +174,7 @@ actor WritableBranches {
         let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
         let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary + "\n" + ledger.positionSummary
+            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary + "\n" + ledger.claimSummary + "\n" + ledger.dueSummary + "\n" + ledger.positionSummary + "\n" + ledger.savingSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -238,6 +238,10 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(),fields:nil,source:(id,selected))
     }
 
+    func prepareLocalSaving(_ fields:[String]) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,saving:fields)
+    }
+
     func prepareLocalPosition(_ fields:[String]) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,position:fields)
     }
@@ -254,7 +258,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -269,7 +273,8 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if let position { edit=try EntityPosition.preview(before,position) }
+        if let saving { edit=try EntitySaving.preview(before,saving) }
+        else if let position { edit=try EntityPosition.preview(before,position) }
         else if let due { edit=try EntityDue.revise(before,due) }
         else if let (id,payments) = claim {
             edit = try EntityLedger.link(before,advance:id,repayments:payments)
@@ -321,6 +326,10 @@ actor WritableBranches {
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"
             if !before.conflicts.isEmpty && !after.claimSummary.isEmpty { detail += "\n请核对应收候选及失效关联。" }
             if claim != nil { detail += "\n原应收\n" + (try EntityLedger(before)).claimSummary }
+            if !after.savings.isEmpty {
+                if let old=try? EntityLedger(before) { detail += "\n原分配\n"+old.savingSummary }
+                detail += "\n新分配\n"+after.savingSummary
+            }
             if !after.positions.isEmpty {
                 if let old=try? EntityLedger(before) { detail += "\n原持仓\n"+old.positionSummary }
                 detail += "\n新持仓\n"+after.positionSummary

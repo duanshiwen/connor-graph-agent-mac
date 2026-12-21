@@ -588,7 +588,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(preview.summary.frozenVerified,1)
         XCTAssertEqual(preview.summary.frozenAwaiting,1)
         try await lab.confirm(preview.token)
+        let saving=try await lab.prepareLocalSaving(["bank","330","reserve","100"])
+        XCTAssertTrue(saving.detail.contains("可分配 230"))
+        try await lab.confirmLocal(saving.token)
         let edit=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"8"))
+        XCTAssertTrue(edit.detail.contains("分配暂停"))
         try await lab.confirmLocal(edit.token)
         let fresh=BackupContainer.newRecoveryMaterial()
         do {

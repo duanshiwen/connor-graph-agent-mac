@@ -142,6 +142,30 @@ private struct EntityMonthPanel: View {
     }
 }
 
+struct SharedSavingEditor:View {
+    let preview: ([String])->Void
+    @State private var account=""
+    @State private var balance=""
+    @State private var goals=""
+    @State private var release=false
+    var body:some View {
+        DisclosureGroup("储蓄分配与释放") {
+            TextField("资产账户代码",text:$account)
+            Toggle("释放该账户全部预留",isOn:$release).frame(minHeight:48)
+            if !release {
+                Text("请核对余额。按代码排序填入全部目标，预留不增加资产。")
+                TextField("已核对余额（最小单位）",text:$balance)
+                TextField("例如 home=80,reserve=100",text:$goals)
+            }
+            Button("预览储蓄分配") {
+                let entries=goals.components(separatedBy:",").map { $0.components(separatedBy:"=") }
+                guard release || entries.allSatisfy({$0.count==2}) else { preview([]);return }
+                preview(release ? [account,"0"] : [account,balance]+entries.flatMap { $0 })
+            }.frame(minHeight:48)
+        }
+    }
+}
+
 struct SharedPositionEditor:View {
     let submit:([String])->Void
     @State private var account=""
@@ -269,7 +293,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -285,6 +309,11 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let saving,let view {
+                let draft=try await service.prepareSharedSaving(saving,access:access,displayed:view)
+                guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                preview=draft
+                status="请核对整组预留。确认后仅写入隔离待发区，不转账。"
             } else if let position,let view {
                 let draft=try await service.prepareSharedPosition(position,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
@@ -386,6 +415,10 @@ struct EntityReviewPage: View {
                    old.claimSummary != updated.claimSummary {
                     Text("原应收\n" + old.claimSummary + "\n新应收\n" + updated.claimSummary)
                 }
+                if let updated=try? EntityLedger(preview.after),!updated.savings.isEmpty {
+                    if let old=try? EntityLedger(preview.before) { Text("原分配\n"+old.savingSummary) }
+                    Text("新分配\n"+updated.savingSummary)
+                }
                 if let updated=try? EntityLedger(preview.after),!updated.positions.isEmpty {
                     if let old=try? EntityLedger(preview.before) { Text("原持仓\n"+old.positionSummary) }
                     Text("新持仓\n"+updated.positionSummary)
@@ -424,6 +457,8 @@ struct EntityReviewPage: View {
                             if !ledger.claimSummary.isEmpty { Text(ledger.claimSummary) }
                             if !ledger.dues.isEmpty { Text(ledger.dueSummary).textSelection(.enabled) }
                             if !ledger.positions.isEmpty { Text(ledger.positionSummary).textSelection(.enabled) }
+                            if !ledger.savings.isEmpty { Text(ledger.savingSummary) }
+                            SharedSavingEditor { data in Task { await perform(saving:data) } }
                             SharedPositionEditor { data in Task { await perform(position:data) } }
                             SharedDueEditor { data in Task { await perform(due:data) } }
                             SharedClaimEditor { id,payments in Task { await perform(claim:(id,payments)) } }
