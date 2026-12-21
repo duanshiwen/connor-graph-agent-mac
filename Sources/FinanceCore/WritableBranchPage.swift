@@ -210,6 +210,8 @@ private struct BranchEntryPage: View {
         month = ""
         caps = ""
         picks = ""
+        available=nil
+        selected.removeAll()
         percent = "80"
         carry = false
         budgetScope = "*"
@@ -244,10 +246,12 @@ private struct BranchEntryPage: View {
     @State private var budgetScope = "*"
     @State private var caps = ""
     @State private var picks = ""
+    @State private var available:WritableBranches.DecisionList?
+    @State private var selected=[String:String]()
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Set<String>? = nil, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
@@ -308,13 +312,9 @@ private struct BranchEntryPage: View {
                 picks = ""
                 draft = next
                 issue = ""
-            } else if choose {
-                var values = [String:String]()
-                for field in picks.components(separatedBy: ",") {
-                    let pair = field.components(separatedBy: "=")
-                    guard pair.count == 2, values.updateValue(pair[1], forKey: pair[0]) == nil else { throw FinanceError.invalid }
-                }
-                let next = try await branches.prepareLocalDecision(values)
+            } else if let choose,let available {
+                let values=selected.filter { choose.contains($0.key) }
+                let next=try await branches.prepareLocalDecision(values,displayed:available)
                 guard current == generation else { await branches.cancelLocal(next.token); return }
                 picks = ""
                 draft = next
@@ -331,7 +331,10 @@ private struct BranchEntryPage: View {
                 issue = ""
             } else {
                 let text = try await branches.localSummary()
+                let list=try await branches.decisionList()
                 guard current == generation else { return }
+                available=list
+                selected.removeAll()
                 detail = text
                 issue = ""
                 draft = nil
@@ -341,6 +344,8 @@ private struct BranchEntryPage: View {
             if current == generation {
                 draft = nil
                 detail = ""
+                available=nil
+                selected.removeAll()
                 issue = "请核对联合备份的完整科目、流水和当前授权后重新读取。"
             }
         }
@@ -370,9 +375,25 @@ private struct BranchEntryPage: View {
                     try await branches.auditPage(id,page)
                 }
                 DisclosureGroup("裁决本分支争议") {
-                    TextField("实体=操作，关联组用英文逗号分隔", text: $picks)
+                    TextField("来源组=候选操作，撤回填 0", text: $picks)
                     Button("预览来源复核，填 来源组=0 撤回") { Task { await run(source:true) } }.frame(minHeight:48)
-                    Button("预览候选版本") { Task { await run(choose: true) } }.frame(minHeight: 48)
+                    if let available {
+                        let graph=available.view
+                        ForEach(graph.conflicts.sorted(),id:\.self) { id in
+                            let group=graph.linked(id)
+                            Text("对象 "+id)
+                            ForEach(graph.heads[id] ?? [],id:\.self) { op in
+                                if let cell=graph.options[id]?[op] {
+                                    Text(cell.value).textSelection(.enabled)
+                                    Button((selected[id]==op ? "已选择 ":"选择 ")+op) { selected[id]=op }.frame(minHeight:48)
+                                }
+                            }
+                            if id==group.sorted().last {
+                                Button("预览本组 \(group.count) 项") { Task { await run(choose:group) } }
+                                    .disabled(!group.isSubset(of:Set(selected.keys))).frame(minHeight:48)
+                            }
+                        }
+                    }
                 }
                 Section("本分支月报 · 最小单位") {
                     TextField("YYYY-MM", text: $month).onChange(of: month) { _, _ in reports = [] }

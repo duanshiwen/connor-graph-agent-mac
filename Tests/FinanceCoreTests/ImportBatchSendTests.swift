@@ -1767,16 +1767,17 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try view().month("2024-03").refunds.isEmpty)
     }
 
-    private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ picks:[String]) async throws {
+    private func verifyMixedRollback(_ host:FinanceService,_ access:ImportSendAccess,_ picks:[String],replicas:[Data]=[]) async throws {
         let before=try await host.inspectEntities(access)
         XCTAssertEqual(before.conflicts.count,picks.count)
         let draft=try await host.beginReviewedBackup(includingOriginals:false,access:access)
-        let key=draft.material
-        let graph=try await host.confirmSharedHistory(id:draft.id,reentered:key,includeFrozen:false)
+        let graph=try await host.confirmSharedHistory(id:draft.id,reentered:draft.material,includeFrozen:false)
+        let key=replicas.isEmpty ? draft.material:Data(repeating:32,count:32).base64EncodedString()
+        let archives=replicas.isEmpty ? [graph]:replicas
         let directory=root.appendingPathComponent(financeID())
         let lab=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
         for _ in 0..<2 {
-            let stage=try await lab.prepareGraphs([graph],material:key,template:seed)
+            let stage=try await lab.prepareGraphs(archives,material:key,template:seed)
             try await lab.confirm(stage.token)
         }
         do {
@@ -1790,15 +1791,22 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { _=try await detached.prepare(command); XCTFail() } catch FinanceError.stale {}
         for selected in picks {
             let id=try XCTUnwrap(before.conflicts.first { before.options[$0]?[selected] != nil })
-            let decision=try await lab.prepareLocalDecision([id:selected])
+            let expired=try await lab.decisionList()
+            let displayed=try await lab.decisionList()
+            do { _=try await lab.prepareLocalDecision([id:selected],displayed:expired);XCTFail() } catch FinanceError.stale {}
+            let decision=try await lab.prepareLocalDecision([id:selected],displayed:displayed)
             try await lab.confirmLocal(decision.token)
         }
         do { _=try await detached.prepare(command); XCTFail() } catch FinanceError.locked {}
         let unlocked=try await lab.current()
         _=try await unlocked.prepare(command)
         await unlocked.cancel()
-        let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2"))
+        let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:replicas.isEmpty ? "2024-04-02":"2024-04-08",funding:"bank",other:"food",minor:"2"))
         try await lab.confirmLocal(write.token)
+        if !replicas.isEmpty {
+            let month=try await lab.prepareLocalMonth("2024-04")
+            try await lab.confirmLocal(month.token)
+        }
         try await lab.close()
         let restored=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
         let back=try await restored.prepareRollback(material:key)
@@ -1809,7 +1817,18 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await restored.confirm(forward.token)
         let file=try await restored.exportGraphs(material:key)
         let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
-        let state=try codec.reconcileHistory([file],material:key).audit(seed).projection(seed)
+        let result=try codec.reconcileHistory([file],material:key)
+        if !replicas.isEmpty {
+            let merged=try codec.reconcileHistory(archives,material:key)
+            XCTAssertEqual(merged.rows.count,200)
+            XCTAssertEqual(merged.imports.count,4)
+            XCTAssertEqual(merged.imports,result.imports)
+            XCTAssertTrue(Set(merged.rows).isSubset(of:Set(result.rows)))
+            XCTAssertEqual(result.rows.count,204)
+            XCTAssertEqual(result.cuts["2024-03"]?.first?.count,152)
+            XCTAssertEqual(result.cuts["2024-04"]?.first?.count,204)
+        }
+        let state=try result.audit(seed).projection(seed)
         let totals=try EntityLedger(state).totals
         XCTAssertEqual(totals.knownAssets,70)
         XCTAssertEqual(totals.balances["bank"],500)
@@ -2323,7 +2342,24 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                                 XCTAssertTrue(Set(disputed.heads[id] ?? []).isDisjoint(with:votes))
                             }
                         }
-                        try await verifyMixedRollback(host,rotated,order)
+                        var replicas=[Data]()
+                        if let root=scenarioEnv["CONNOR_REPLICA_READ"] {
+                            let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+                            let material=Data(repeating:32,count:32).base64EncodedString()
+                            for name in names {
+                                let raw=try Data(contentsOf:URL(fileURLWithPath:root).appendingPathComponent(name+".bin"))
+                                let graph=try codec.reconcileHistory([raw],material:material)
+                                XCTAssertEqual(graph.rows.count,185)
+                                XCTAssertEqual(graph.imports.count,4)
+                                XCTAssertEqual(graph.cuts["2024-03"]?.first?.count,152)
+                                let ledger=try EntityLedger(graph.audit(seed).projection(seed))
+                                XCTAssertEqual(ledger.watches.values.first?.note,"note-"+name)
+                                XCTAssertEqual(ledger.scenarios.values.first?.name,"trip-"+name)
+                                replicas.append(raw)
+                            }
+                            if order != activeVotes { replicas.reverse() }
+                        }
+                        try await verifyMixedRollback(host,rotated,order,replicas:replicas)
                         for (i,candidate) in order.enumerated() {
                             let draft=try await host.prepareEntityChoice(candidate,access:rotated)
                             let vote=try await host.confirmEntity(draft.ticket,access:rotated)

@@ -251,6 +251,40 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(), fields: fields)
     }
 
+    struct DecisionList:Sendable {
+        let token:String
+        let view:EntityStream
+    }
+    private var decisionStamp:(token:String,stamp:Data?,prior:Data,expires:ContinuousClock.Instant)?
+
+    func decisionList() async throws -> DecisionList {
+        try check()
+        decisionStamp=nil
+        localDraft=nil
+        guard let entry=head?.current,entry.frozen != nil else { throw FinanceError.denied }
+        busy=true
+        defer { busy=false }
+        let prior=try Self.digest(folder(entry))
+        let copy=try service(entry)
+        defer { copy.session.revoke() }
+        guard let view=try await copy.verifiedBranchSnapshot(entry.documents).view,
+              try Self.digest(folder(entry))==prior,
+              try Data(contentsOf:root.appendingPathComponent("head"))==stamp else { throw FinanceError.stale }
+        try session.authorized {}
+        let result=DecisionList(token:financeID(),view:view)
+        decisionStamp=(result.token,stamp,prior,.now.advanced(by:.seconds(300)))
+        return result
+    }
+
+    func prepareLocalDecision(_ selection:[String:String],displayed:DecisionList) async throws -> LocalPreview {
+        try check()
+        guard let listed=decisionStamp,listed.token==displayed.token else { throw FinanceError.stale }
+        decisionStamp=nil
+        guard let entry=head?.current,listed.stamp==stamp,listed.expires>ContinuousClock.now,
+              try Self.digest(folder(entry))==listed.prior else { throw FinanceError.stale }
+        return try await prepareLocalChange(EntityEntry(),fields:nil,selection:selection,displayed:displayed)
+    }
+
     func prepareLocalDecision(_ selection: [String:String]) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(), fields: nil, selection: selection)
     }
@@ -312,7 +346,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, displayed:DecisionList? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -325,6 +359,7 @@ actor WritableBranches {
         defer { copy.session.revoke() }
         let (summary,journal,verified)=try await copy.verifiedBranchSnapshot(entry.documents)
         guard let before=verified else { throw FinanceError.corrupt }
+        if let displayed,displayed.view != before { throw FinanceError.stale }
         let edit: EntityStream.Edit
         if let (target,document)=attachment {
             var bytes:Data?
