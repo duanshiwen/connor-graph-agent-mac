@@ -47,6 +47,7 @@ struct EntityDue: Sendable {
 }
 
 struct EntityLedger: Sendable {
+    private(set) var positions=[String:EntityPosition]()
     private(set) var dues=[String:EntityDue]()
     let ledger: Ledger
     let totals: Statement
@@ -132,7 +133,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" && cell.kind != "due" && cell.kind != "position" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -205,6 +206,12 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
+        for (id,cell) in view.values where cell.kind=="position" {
+            var row=try EntityPosition(view.bookID,id,cell.value)
+            let account=row.fields[0]
+            row.suspended=archived.contains(account) || accounts[account] != .asset || row.value.key.currency != currency
+            positions[id]=row
+        }
         var uses=[String:Int]()
         for (id,cell) in view.values where cell.kind=="due" {
             let row=try EntityDue(view.bookID,id,cell.value)
