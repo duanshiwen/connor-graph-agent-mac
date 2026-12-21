@@ -480,6 +480,44 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 let report = try done.month("2024-02")
                 XCTAssertEqual(report.totals.expense,120)
                 XCTAssertEqual(report.totals.netAssets,380)
+                if let folder=env["CONNOR_GRAPH_PATH"] {
+                    let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+                    let material=Data(repeating:23,count:32).base64EncodedString()
+                    func loadGraph(_ name:String) throws -> [Data] {
+                        let bytes=try Data(contentsOf:URL(fileURLWithPath:folder).appendingPathComponent(name+".bin"))
+                        return try codec.open(bytes,material:material)
+                    }
+                    let rows=try loadGraph("base")
+                    XCTAssertEqual(Set(rows),Set(combined))
+                    let source=try EntityStream.replay(rows,book:seed.bookID)
+                    XCTAssertEqual(source.conflicts.count,2)
+                    let decision=try source.combine([first.affected_ids[0]:first.op_id],book:seed.bookID)
+                    let stage=rows+[try JSONEncoder().encode(decision)]
+                    let rest=try EntityStream.replay(stage,book:seed.bookID)
+                    XCTAssertEqual(rest.conflicts.count,1)
+                    let winner=try rest.combine([budgetWinner.affected_ids[0]:budgetWinner.op_id],book:seed.bookID)
+                    let result=try codec.seal(stage+[JSONEncoder().encode(winner)],material:material)
+                    XCTAssertThrowsError(try codec.seal(rows+[rows[0]],material:material))
+                    XCTAssertThrowsError(try codec.open(result,material:BackupContainer.newRecoveryMaterial()))
+                    func verifyGraph(_ items:[Data]) throws {
+                        XCTAssertEqual(items.count,33)
+                        XCTAssertTrue(Set(rows).isSubset(of:Set(items)))
+                        let view=try EntityStream.replay(items,book:seed.bookID)
+                        let cut=try view.month("2024-02")
+                        XCTAssertEqual(cut.totals.expense,120)
+                        XCTAssertEqual(cut.totals.netAssets,380)
+                        XCTAssertTrue(cut.claimSummary.contains("待收 30000"))
+                        XCTAssertTrue(cut.allocations.contains(where:{ $0.contains("剩余 -20") }))
+                    }
+                    try verifyGraph(codec.open(result,material:material))
+                    if let file=env["CONNOR_GRAPH_EXPORT"] {
+                        try verifyGraph(loadGraph("windows"))
+                        try result.write(to:URL(fileURLWithPath:file),options:.withoutOverwriting)
+                    } else {
+                        for name in ["windows","mac","ios","linux","android","harmony"] { try verifyGraph(loadGraph(name)) }
+                    }
+                    print("Accepted portable graphs")
+                }
                 XCTAssertTrue(report.claimSummary.contains("待收 30000"))
                 XCTAssertTrue(report.allocations.contains(where:{ $0.contains("剩余 -20") }))
             }

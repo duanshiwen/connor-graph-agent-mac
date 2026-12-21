@@ -1,6 +1,51 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
+// Only an explicitly selected entity history. No journal, credentials or outbox.
+struct EntityArchive {
+    let owner,epoch,book:String
+    private func header(_ count:Int) throws -> String {
+        for value in [owner,epoch] {
+            guard let n=UInt64(value), n>0, String(n)==value else { throw FinanceError.invalid }
+        }
+        guard UUID(uuidString:book)?.uuidString.lowercased()==book,(1...16384).contains(count) else { throw FinanceError.invalid }
+        return "CNFE0001\n\(owner)\n\(epoch)\n\(book)\n\(count)\n"
+    }
+    private func check(_ rows:[Data]) throws {
+        var ids=Set<String>()
+        for raw in rows {
+            let edit=try EntityStream.parse(raw,book:book)
+            guard ids.insert(edit.op_id).inserted,!edit.body.changes.contains(where: { $0[1]=="source" }) else { throw FinanceError.invalid }
+        }
+        let view=try EntityStream.replay(rows,book:book)
+        guard view.waiting.isEmpty else { throw FinanceError.invalid }
+        if view.conflicts.isEmpty { _ = try EntityLedger(view) }
+    }
+    func seal(_ rows:[Data],material:String) throws -> Data {
+        var bytes=Data(try header(rows.count).utf8)
+        defer { bytes.resetBytes(in:bytes.indices) }
+        for raw in rows {
+            guard raw.count<=16<<20,bytes.count+4*((raw.count+2)/3)+1<=16<<20 else { throw FinanceError.invalid }
+            bytes.append(raw.base64EncodedData())
+            bytes.append(10)
+        }
+        try check(rows)
+        return try BackupContainer.seal(bytes,material:material)
+    }
+    func open(_ archive:Data,material:String) throws -> [Data] {
+        var bytes=try BackupContainer.open(archive,material:material)
+        defer { bytes.resetBytes(in:bytes.indices) }
+        let lines=bytes.split(separator:10,maxSplits:16389,omittingEmptySubsequences:false)
+        guard lines.last?.isEmpty==true,try bytes.starts(with:header(lines.count-6).utf8) else { throw FinanceError.invalid }
+        let rows=try lines.dropFirst(5).dropLast().map { line -> Data in
+            guard let raw=Data(base64Encoded:Data(line)),raw.base64EncodedData().elementsEqual(line) else { throw FinanceError.invalid }
+            return raw
+        }
+        try check(rows)
+        return rows
+    }
+}
+
 struct EntityStream: Equatable, Sendable {
     struct Edit: Codable, Equatable, Sendable {
         struct Body: Codable, Equatable, Sendable { let changes: [[String]] }
