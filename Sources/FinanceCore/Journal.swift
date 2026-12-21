@@ -214,6 +214,23 @@ struct Journal: Codable, Sendable {
             history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation, reversals: [], sequence: history.count + 1)
             return operationID
         }
+        if let revision = mutation.schedule, let paid = revision.paid {
+            guard !sync, operationID == paid.operation, let row = mutation.changes.first?.replacement,
+                  try paymentMutation(plan: revision.schedule.plan.id, original: paid.original, day: row.business_date,
+                      separate: paid.separate, request: mutation.requestID, operation: operationID,
+                      transaction: row.id) == mutation else { throw FinanceError.stale }
+            var bare = mutation
+            bare.schedule = nil
+            var staged = self
+            _ = try staged.applyOperation(bare, sync: false, operationID: operationID, replaying: replaying,
+                                          validatedStatement: validatedStatement)
+            if staged.scheduleRequests == nil { staged.scheduleRequests = [:] }
+            staged.scheduleRequests?[revision.schedule.plan.id] = mutation.requestID
+            staged.history[mutation.requestID] = Operation(id: operationID, time: Date(), command: mutation,
+                                                           reversals: [], sequence: staged.history.count)
+            self = staged
+            return operationID
+        }
         if mutation.schedule != nil || mutation.budget != nil {
             guard !sync, mutation.changes.isEmpty, mutation.claims == nil, mutation.reconciliation == nil,
                   mutation.walletImport == nil, mutation.adjustment == nil else { throw FinanceError.denied }

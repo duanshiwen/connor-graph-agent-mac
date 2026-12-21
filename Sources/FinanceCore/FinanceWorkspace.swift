@@ -739,7 +739,7 @@ struct FinanceWorkspace: View {
             } else if let revision = p.command.claims {
                 ClaimConfirmation(model: model, journal: journal, claims: revision.claims, verified: Set(p.claimDocuments.keys))
             } else if let revision = p.command.schedule {
-                PaymentPlanConfirmation(model: model, journal: journal, schedule: revision.schedule)
+                PaymentPlanConfirmation(model: model, journal: journal, schedule: revision.schedule, payment: revision.paid, paymentDate: p.command.changes.first?.replacement?.business_date ?? "")
             } else if let savings = p.command.savings {
                 SavingsConfirmation(model: model, journal: journal, revision: savings)
             } else if let plan = p.command.budget?.budget.plan {

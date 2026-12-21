@@ -42,6 +42,32 @@ struct ScheduleSample: Decodable {
 }
 
 final class ScheduleTests: XCTestCase {
+    func testScheduleAndPaymentShareOneConfirmedVersion() throws {
+        let sample = try ScheduleSample.load()
+        var journal = Journal(currency: sample.currency, timezone: "Asia/Shanghai",
+                              accounts: [sample.funding: .asset, sample.expense: .expense], liquid: [sample.funding])
+        let plan = try sample.schedule()
+        let initial = try journal.scheduleRevision(plan)
+        _ = try journal.apply(Mutation(requestID: financeID(), bookID: journal.bookID, currency: sample.currency,
+                                      changes: [], schedule: initial), sync: false)
+        let input = try journal.paymentMutation(plan: sample.plan_id, original: sample.dates[0], day: sample.dates[0], separate: false)
+        let operation = try XCTUnwrap(input.schedule?.paid?.operation)
+        XCTAssertThrowsError(try journal.apply(input, sync: true, operationID: operation))
+        XCTAssertThrowsError(try journal.apply(input, sync: false))
+        XCTAssertTrue(journal.ledger.transactions.isEmpty)
+        _ = try journal.apply(input, sync: false, operationID: operation)
+        XCTAssertEqual(journal.history.count, 2)
+        XCTAssertThrowsError(try journal.paymentMutation(plan: sample.plan_id, original: sample.dates[1],
+                                                         day: sample.dates[0], separate: false))
+        let second = try journal.paymentMutation(plan: sample.plan_id, original: sample.dates[1], day: sample.dates[0], separate: true)
+        _ = try journal.apply(second, sync: false, operationID: XCTUnwrap(second.schedule?.paid?.operation))
+        let copy = try journal.verifiedReplay()
+        XCTAssertEqual(copy.ledger.transactions.count, 2)
+        let review = try XCTUnwrap(copy.scheduleReview(sample.plan_id))
+        XCTAssertEqual(review.schedule.occurrences.filter { $0.matched != nil }.count, 2)
+        XCTAssertTrue(review.stale.isEmpty)
+    }
+
     func testSharedTimeline() throws {
         let v = try ScheduleSample.load()
         let j = try v.journal()

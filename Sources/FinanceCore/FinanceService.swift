@@ -2452,7 +2452,7 @@ actor FinanceService {
         }
         var after = before
         let id = financeID()
-        var operation = financeID()
+        var operation = mutation.schedule?.paid?.operation ?? financeID()
         #if FINANCE_ISOLATED_TESTS
         approvedBatch = nil
         postingApproval = nil

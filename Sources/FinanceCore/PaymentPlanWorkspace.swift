@@ -4,13 +4,19 @@ struct PaymentPlanConfirmation: View {
     let model: FinanceViewModel
     let journal: Journal
     let schedule: PaymentSchedule
+    var payment: ScheduledPayment? = nil
+    var paymentDate = ""
 
     var body: some View {
         let plan = schedule.plan
         Section("核对付款计划") {
             Text(journal.accountLabel(plan.funding) + " → " + journal.accountLabel(plan.target))
             LabeledContent("每期", value: model.money(plan.minor))
-            Text("只保存计划，不会自动扣款、发送通知或另记流水。")
+            if let paid = payment {
+                Text("新增实际流水并匹配本期，不会发起转账。")
+                Text("原定 " + paid.original + " · 实付 " + paymentDate)
+                if paid.separate { Text("已选择另记一笔，请再次核对同日同额流水。") }
+            } else { Text("只保存计划，不会自动扣款、发送通知或另记流水。") }
             ForEach(schedule.occurrences, id: \.id) { due in
                 VStack(alignment: .leading) {
                     LabeledContent(due.due, value: due.skipped ? "已跳过" : due.unpaid ? "未付" : "已匹配")
@@ -95,6 +101,8 @@ private struct PaymentOccurrenceEditor: View {
     let due: PaymentSchedule.Due
     let review: ScheduleReview
     let prepare: (PaymentSchedule) throws -> Void
+    @State private var actual = ""
+    @State private var separate = false
     @State private var postponed = ""
     @State private var selected = ""
 
@@ -122,6 +130,18 @@ private struct PaymentOccurrenceEditor: View {
                 TextField("延期至 YYYY-MM-DD", text: $postponed)
                 Button("预览延期") { change(.postpone(postponed)) }.frame(minHeight: 48)
                 Button("预览跳过本期") { change(.skip) }.frame(minHeight: 48)
+                TextField("实付日期 YYYY-MM-DD", text: $actual)
+                    .onChange(of: actual) { _,_ in separate = false }
+                Toggle("已核对同日同额记录，确为另一笔", isOn: $separate)
+                Button("预览新增实付并匹配") {
+                    do {
+                        let command = try journal.paymentMutation(plan: review.schedule.plan.id, original: due.id.original,
+                                                                  day: actual, separate: separate)
+                        separate = false
+                        Task { await model.preparePlanning(command) }
+                    } catch FinanceError.duplicate { model.message = "有同日同额流水，请先核对是否可直接匹配。" }
+                    catch { model.message = "请核对实付日期、账户及当前计划版本。" }
+                }.frame(minHeight: 48)
                 Picker("已付流水", selection: $selected) {
                     Text("请选择").tag("")
                     ForEach(candidates) { tx in

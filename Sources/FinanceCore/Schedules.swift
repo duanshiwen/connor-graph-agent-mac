@@ -140,7 +140,14 @@ extension FinanceAnalysis {
     }
 }
 
+struct ScheduledPayment: Codable, Equatable, Sendable {
+    let original, operation: String
+    let revision: Int
+    let separate: Bool
+}
+
 struct ScheduleRevision: Codable, Equatable, Sendable {
+    var paid: ScheduledPayment? = nil
     let previous: String?
     let schedule: PaymentSchedule
     let postingHeads: [String: String]
@@ -171,6 +178,32 @@ extension Journal {
         }
         try schedule.validate(in: self)
         return ScheduleReview(schedule: schedule, stale: stale)
+    }
+
+    func paymentMutation(plan id: String, original: String, day: String, separate: Bool,
+                         request: String = financeID(), operation: String = financeID(),
+                         transaction: String = financeID()) throws -> Mutation {
+        guard let review = try scheduleReview(id), review.stale.isEmpty, validDate(day),
+              UUID(uuidString: operation)?.uuidString.lowercased() == operation,
+              UUID(uuidString: transaction)?.uuidString.lowercased() == transaction,
+              heads[transaction] == nil, history[request] == nil,
+              !history.values.contains(where: { $0.id == operation }) else { throw FinanceError.stale }
+        var schedule = review.schedule
+        let plan = schedule.plan
+        let lines = try [Entry(plan.target, plan.minor), Entry(plan.funding, -plan.minor)]
+        if !separate && ledger.transactions.contains(where: { row in
+            row.business_date == day && row.entries.count == 2 && lines.allSatisfy { row.entries.contains($0) }
+        }) { throw FinanceError.duplicate }
+        let posting = Posting(id: transaction, business_date: day, entries: lines)
+        var command = Mutation(requestID: request, bookID: bookID, currency: ledger.currency,
+                               changes: [Revision(txID: transaction, parent: nil, replacement: posting)])
+        var staged = self
+        _ = try staged.apply(command, sync: false, operationID: operation)
+        try schedule.apply(.match(transaction), original: original, in: staged)
+        var revision = try staged.scheduleRevision(schedule)
+        revision.paid = ScheduledPayment(original: original, operation: operation, revision: history.count, separate: separate)
+        command.schedule = revision
+        return command
     }
 
     func scheduleRevision(_ next: PaymentSchedule) throws -> ScheduleRevision {
