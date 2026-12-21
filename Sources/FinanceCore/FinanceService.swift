@@ -20,6 +20,16 @@ final class FinanceSession: @unchecked Sendable {
     private let mutex = NSLock()
     private var active = true
     private let host: FinanceSession?
+    #if FINANCE_ISOLATED_TESTS
+    private var isolatedEpoch: IsolatedEpoch?
+    func bind(_ epoch: IsolatedEpoch) throws {
+        try mutex.withLock {
+            guard host == nil, active, isolatedEpoch == nil, scope == epoch.scope else { throw FinanceError.denied }
+            try epoch.check()
+            isolatedEpoch = epoch
+        }
+    }
+    #endif
 
     init(scope: Scope, foreground: Bool, unlocked: Bool, writable: Bool, csvExportEnabled: Bool = false,
          bookingDraftEnabled: Bool = false) throws {
@@ -65,6 +75,9 @@ final class FinanceSession: @unchecked Sendable {
     private func checked<T>(_ writing: Bool, _ action: () throws -> T) throws -> T {
         try mutex.withLock {
             guard active else { throw FinanceError.locked }
+            #if FINANCE_ISOLATED_TESTS
+            try isolatedEpoch?.check()
+            #endif
             guard !writing || writable else { throw FinanceError.denied }
             return try action()
         }

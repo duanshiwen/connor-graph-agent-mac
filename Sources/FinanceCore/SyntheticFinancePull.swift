@@ -48,6 +48,10 @@ struct SyntheticFinancePull: Sendable {
     enum Purpose: String { case pull, lookup, push, repair }
 
     func challenge(_ purpose: Purpose = .pull) async throws -> String {
+        try await challengeFor(purpose.rawValue, next: nil).token
+    }
+
+    private func challengeFor(_ purpose: String, next: String?) async throws -> (token: String, epoch: String) {
         func valid(_ value: String) -> Bool {
             guard let uuid = UUID(uuidString: value), uuid.uuidString.lowercased() == value else { return false }
             return uuid.uuid.6 >> 4 == 4 && uuid.uuid.8 >> 6 == 2
@@ -55,11 +59,27 @@ struct SyntheticFinancePull: Sendable {
         guard valid(scope.device) else { throw FinanceError.invalid }
         let request = Request(method: "POST", path: prefix + "challenge",
                               headers: ["X-Finance-Device": scope.device, "Content-Type": "application/json"],
-                              body: try JSONEncoder().encode(["purpose": purpose.rawValue]))
+                              body: try JSONEncoder().encode(["purpose": purpose]))
         let result = try await data(request, maximum: 4096)
-        guard result["userId"] as? String == scope.owner, result["epoch"] as? String == scope.epoch,
+        guard result["userId"] as? String == scope.owner, let epoch = result["epoch"] as? String, (epoch == scope.epoch || epoch == next),
               let token = result["challenge"] as? String, valid(token) else { throw FinanceError.denied }
-        return token
+        return (token, epoch)
+    }
+
+    // Isolated transport only. A lost reply can move the challenge to the new epoch,
+    // but expectedEpoch in the body must always identify the original stream.
+    func clear(retryEpoch: String?, reauthenticate: @Sendable () throws -> String,
+               check: @Sendable () throws -> Void) async throws -> Data {
+        try check()
+        let challenge = try await challengeFor("reset", next: retryEpoch)
+        try check()
+        let password = try reauthenticate()
+        guard !password.isEmpty, password.utf8.count <= 4096 else { throw FinanceError.invalid }
+        var body = try JSONEncoder().encode(["password": password, "confirmation": "CLEAR FINANCE",
+            "publicKey": signer.publicKey.rawRepresentation.base64EncodedString(), "expectedEpoch": scope.epoch])
+        defer { body.resetBytes(in: body.indices) }
+        try check()
+        return try await signed(challenge.token, method: "POST", path: prefix+"reset", body: body, proofEpoch: challenge.epoch)
     }
 
     func request(_ token: String, after: Int64, through: Int64?, limit: Int) async throws -> Data {
@@ -73,9 +93,9 @@ struct SyntheticFinancePull: Sendable {
         return try await signed(token, method: "POST", path: prefix + purpose.rawValue, body: body)
     }
 
-    private func signed(_ token: String, method: String, path: String, body: Data) async throws -> Data {
+    private func signed(_ token: String, method: String, path: String, body: Data, proofEpoch: String? = nil) async throws -> Data {
         let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
-        let text = ["finance_v1", scope.owner, scope.epoch, scope.device, token, method, path, digest].joined(separator: "\n")
+        let text = ["finance_v1", scope.owner, proofEpoch ?? scope.epoch, scope.device, token, method, path, digest].joined(separator: "\n")
         let signature = try signer.signature(for: Data(text.utf8)).base64EncodedString()
         let request = Request(method: method, path: path, headers: [
             "Content-Type": "application/json",
