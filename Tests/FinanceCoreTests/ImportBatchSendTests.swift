@@ -239,15 +239,26 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                                    cap: 5000, carryPositive: true)
         let draft = try await local.prepareBudget(budget)
         _ = try await local.confirmFromNativeView(draft)
-        let value = try await local.oneTimeLocalAnswer(.budget, month: "2024-02", book: seed.bookID)
-        XCTAssertEqual(value, 10000)
+        func approve(_ field: LocalMetric) async throws -> String {
+            try await local.authorizeLocalQuestionFromNativeView(field, month: "2024-02", book: seed.bookID, revision: 1)
+        }
+        let approved = try await approve(.budget)
+        let value = try await local.oneTimeLocalAnswer(approved)
+        XCTAssertEqual(value.amount, 10000)
+        XCTAssertTrue(value.basis.contains("净支出"))
+        do { _ = try await local.oneTimeLocalAnswer(approved); XCTFail() } catch {}
+        let revoked = try await approve(.budget)
+        await local.revokeSummaryAccess()
+        do { _ = try await local.oneTimeLocalAnswer(revoked); XCTFail() } catch {}
         let status = await local.requestSummary(scope: local.session.scope, book: seed.bookID, grant: nil)
         XCTAssertNil(status.card_ref)
         for field in [LocalMetric.claims, .cost, .market] {
-            do { _ = try await local.oneTimeLocalAnswer(field, month: "2024-02", book: seed.bookID); XCTFail() } catch {}
+            let ticket = try await approve(field)
+            do { _ = try await local.oneTimeLocalAnswer(ticket); XCTFail() } catch {}
         }
+        let stale = try await approve(.budget)
         await local.lock()
-        do { _ = try await local.oneTimeLocalAnswer(.budget, month: "2024-02", book: seed.bookID); XCTFail() } catch {}
+        do { _ = try await local.oneTimeLocalAnswer(stale); XCTFail() } catch {}
     }
 
     func testSiblingRefundInvalidatesConfirmation() async throws {

@@ -1426,6 +1426,7 @@ actor FinanceService {
         #endif
         cards.removeAll()
         summaryGrant = nil
+        localQuestion = nil
     }
 
     #if FINANCE_ISOLATED_TESTS
@@ -1434,18 +1435,30 @@ actor FinanceService {
     func failSummaryForTesting(_ text: String) { injectedError = text }
     #endif
 
-    func oneTimeLocalAnswer(_ metric: LocalMetric, month: String, book: String) throws -> Int64 {
-        // Native button only. Do not replace an existing host grant.
-        let temporary = summaryGrant == nil
-        let grant = try summaryGrant ?? authorizeSummaryFromNativeView(scope: session.scope, book: book)
-        defer { if temporary { revokeSummaryAccess() } }
-        let reply = requestSummary(scope: session.scope, book: book, grant: grant)
-        guard let ref = reply.card_ref, let card = cards.removeValue(forKey: ref) else { throw FinanceError.denied }
+    private var localQuestion: (ticket: String, metric: LocalMetric, month: String, book: String,
+                                revision: Int, expires: ContinuousClock.Instant)?
+
+    func authorizeLocalQuestionFromNativeView(_ metric: LocalMetric, month: String, book: String, revision: Int) throws -> String {
+        localQuestion = nil
         let journal = try snapshot()
-        guard journal.bookID == book, !Task.isCancelled else { throw FinanceError.denied }
-        let value = try metric.answer(journal, month: month)
+        guard journal.bookID == book, journal.history.count == revision, !Task.isCancelled,
+              validDate(month + "-01") else { throw FinanceError.stale }
         return try session.authorized {
-            guard grant === summaryGrant, card.expires > now(), card.revision == journal.history.count, state?.history.count == journal.history.count, !Task.isCancelled else { throw FinanceError.stale }
+            let ticket = financeID()
+            localQuestion = (ticket,metric,month,book,revision,now().advanced(by: .seconds(60)))
+            return ticket
+        }
+    }
+
+    func oneTimeLocalAnswer(_ ticket: String) throws -> LocalMetric.Answer {
+        guard let request = localQuestion, request.ticket == ticket else { throw FinanceError.denied }
+        localQuestion = nil
+        let journal = try snapshot()
+        guard journal.bookID == request.book, journal.history.count == request.revision,
+              request.expires > now(), !Task.isCancelled else { throw FinanceError.stale }
+        let value = try request.metric.answer(journal, month: request.month)
+        return try session.authorized {
+            guard request.expires > now(), state?.history.count == request.revision, !Task.isCancelled else { throw FinanceError.stale }
             try checkCurrentFile()
             return value
         }
@@ -1542,6 +1555,7 @@ actor FinanceService {
     }
 
     func cancel() {
+        localQuestion = nil
         #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
         backupAccess = nil
