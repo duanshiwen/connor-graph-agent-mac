@@ -1,8 +1,49 @@
 #if FINANCE_ISOLATED_TESTS
 import XCTest
+import CryptoKit
 @testable import FinanceCore
 
 final class EntityLedgerTests: XCTestCase {
+    func testRefundExchange() throws {
+        struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit]; let expense: [String?] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let key = SymmetricKey(data: Data(repeating: 8, count: 32))
+        let local = try sample.operations.map {
+            try FinanceRecord.seal(JSONEncoder().encode($0), owner: "42", epoch: "1", version: "1", key: key)
+        }
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["CONNOR_REFUND_EXPORT"] {
+            try JSONEncoder().encode(local).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        var groups = [[Data]]()
+        for name in ["mac","ios","android","harmony","linux","windows"] {
+            let packets: [FinanceRecord]
+            if let dir = env["CONNOR_REFUND_INTEROP"] {
+                let file = URL(fileURLWithPath: dir).appendingPathComponent(name+".json")
+                packets = try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file))
+            } else { packets = local }
+            let opened = try packets.map { try $0.open(owner: "42", epoch: "1", key: key) }
+            guard opened.count == sample.operations.count else { throw FinanceError.invalid }
+            for i in opened.indices {
+                XCTAssertEqual(try EntityStream.parse(opened[i], book: sample.book), sample.operations[i])
+            }
+            groups.append(opened)
+            if env["CONNOR_REFUND_INTEROP"] == nil { break }
+        }
+        for i in sample.operations.indices {
+            let sets = groups.map { Array($0.prefix(i+1)) }
+            for set in sets + [sets.flatMap { $0 }] {
+                let view = try EntityStream.replay(Array(set.reversed()) + set, book: sample.book)
+                if i == 6 { XCTAssertEqual(view.conflicts.count, 1); continue }
+                let result = try EntityLedger(view, isolatedSubtotal: true)
+                XCTAssertEqual(String(result.totals.expense), sample.expense[i])
+                XCTAssertEqual(result.excluded.values.sorted(), i == 3 ? [80,150] : [])
+            }
+        }
+        if groups.count == 6 { print("Accepted six refund streams") }
+    }
+
     func testConcurrentRefundAndVoid() throws {
         struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit]; let expense: [String?] }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))
