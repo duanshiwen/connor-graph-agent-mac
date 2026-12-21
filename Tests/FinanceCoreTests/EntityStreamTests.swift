@@ -70,6 +70,34 @@ final class EntityStreamTests: XCTestCase {
         }
     }
 
+    func testParentCoverageAndBlockedSibling() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let first = sample.operations[1], second = sample.operations[2]
+        func edit(_ rows: [[String]], _ parents: [String], resolve: Bool = false) -> EntityStream.Edit {
+            EntityStream.Edit(schema_version: "1", rules_version: "1", book_id: sample.book,
+                op_id: financeID(), command_id: financeID(), kind: resolve ? "entity.resolve" : "entity.write",
+                affected_ids: rows.map { $0[0] }, parents: parents.sorted(), dependencies: [], body: .init(changes: rows))
+        }
+        func replay(_ edits: [EntityStream.Edit]) throws -> EntityStream {
+            try EntityStream.replay(edits.map { try JSONEncoder().encode($0) }, book: sample.book)
+        }
+        var changes = sample.operations[3].body.changes
+        changes[1][2] = first.op_id
+        let bad = edit(changes, [first.op_id,second.op_id], resolve: true)
+        XCTAssertThrowsError(try replay([bad,first,second,sample.operations[0]]))
+        var sibling = first.body.changes[1]
+        sibling[2] = first.op_id
+        let later = edit([sibling], [first.op_id])
+        let rival = edit([second.body.changes[0]], second.parents)
+        let parts = [later,rival,first,sample.operations[0]]
+        let view = try replay(parts)
+        XCTAssertEqual(view.conflicts.count, 1)
+        XCTAssertEqual(view.linked(sibling[0]).count, 2)
+        let chosen = try view.combine([sibling[0]:later.op_id,rival.affected_ids[0]:rival.op_id], book: sample.book)
+        XCTAssertTrue(try replay([chosen] + parts).conflicts.isEmpty)
+    }
+
     func testIntersectingRevisionsNeedCompleteSelection() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
         let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))

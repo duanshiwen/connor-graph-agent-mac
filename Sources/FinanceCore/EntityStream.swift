@@ -19,20 +19,8 @@ struct EntityStream: Equatable, Sendable {
     var aliases = [String:String]()
     var verifiedImports: ImportSourceReview?
 
-    func linked(_ id: String) -> Set<String> {
-        guard conflicts.contains(id) else { return [] }
-        var members = [String:[String]]()
-        for key in conflicts {
-            for op in heads[key] ?? [] { members[op, default: []].append(key) }
-        }
-        var seen: Set<String> = [id], pending = [id]
-        while let next = pending.popLast() {
-            for op in heads[next] ?? [] {
-                for key in members[op] ?? [] where seen.insert(key).inserted { pending.append(key) }
-            }
-        }
-        return seen
-    }
+    private var components = [String:Set<String>]()
+    func linked(_ id: String) -> Set<String> { components[id] ?? [] }
 
     func combine(_ selected: [String:String], book: String) throws -> Edit {
         guard let first = selected.keys.first, selected.count <= 64,
@@ -212,6 +200,17 @@ struct EntityStream: Equatable, Sendable {
                 }
                 return seen
             }
+            for (operation, parents) in versions where ops[operation]?.kind == "entity.resolve" {
+                let known = Set(ops[operation]!.parents.map(root).filter { versions[$0] != nil })
+                let missing = known.subtracting(parents)
+                if !missing.isEmpty {
+                    var visited = Set<String>(), todo = parents
+                    while let key = todo.popLast() {
+                        if visited.insert(key).inserted { todo += versions[key] ?? [] }
+                    }
+                    guard missing.isSubset(of: visited) else { throw FinanceError.invalid }
+                }
+            }
             for parents in versions.values where parents.count > 1 {
                 let selected = Set(parents)
                 var todo = parents.flatMap { versions[$0] ?? [] }, seen = Set<String>()
@@ -239,6 +238,24 @@ struct EntityStream: Equatable, Sendable {
             if frozen.contains(id) || !edges[id]!.isDisjoint(with: frozen) { frozen.insert(id); continue }
             for row in ops[id]!.body.changes {
                 view.values[row[0]] = Cell(kind: row[1], value: row[3], operation: id)
+            }
+        }
+        var linked = [String:Set<String>]()
+        for op in frozen {
+            guard let ids = ops[op]?.affected_ids, ids.count > 1 else { continue }
+            for key in ids { linked[key,default: []].formUnion(ids) }
+        }
+        for first in view.conflicts where view.components[first] == nil {
+            var todo = [first], keys: Set<String> = [first]
+            while let key = todo.popLast() {
+                for other in linked[key] ?? [] where keys.insert(other).inserted { todo.append(other) }
+            }
+            for key in keys {
+                view.components[key] = keys
+                for op in view.heads[key] ?? [] {
+                    guard let row = ops[op]?.body.changes.first(where: { $0[0] == key }) else { throw FinanceError.invalid }
+                    view.options[key, default: [:]][op] = Cell(kind: row[1], value: row[3], operation: op)
+                }
             }
         }
         return view

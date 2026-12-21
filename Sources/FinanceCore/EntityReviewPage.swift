@@ -69,7 +69,7 @@ struct EntityReviewPage: View {
 
     @ViewBuilder
     private func groupedOptions(_ view: EntityStream) -> some View {
-        ForEach(view.conflicts.sorted(), id: \.self) { id in
+        ForEach(view.options.keys.sorted(), id: \.self) { id in
             let linked = view.linked(id)
             Section("对象 " + id.suffix(8)) {
                 ForEach(view.heads[id] ?? [], id: \.self) { op in
