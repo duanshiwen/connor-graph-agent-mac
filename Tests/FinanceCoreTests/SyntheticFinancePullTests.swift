@@ -120,8 +120,15 @@ final class SyntheticFinancePullTests: XCTestCase, @unchecked Sendable {
         let retry = SyntheticFinancePull(scope: scope, signer: signing) { request in
             try await server.respond(request, page: request.path.contains("after=2") ? pages[1] : pages[2], epoch: "1")
         }
-        let result = try await last.pullSynthetic(scope: scope, transport: retry, limit: 2)
-        XCTAssertEqual(result, 6)
+        let partial = try await last.pullSynthetic(scope: scope, transport: retry, limit: 2, pageBudget: 1)
+        XCTAssertFalse(partial.complete)
+        XCTAssertEqual(partial.received, 4)
+        XCTAssertEqual(partial.highWater, 6)
+        await last.lock()
+        let reopened = try open()
+        let result = try await reopened.pullSynthetic(scope: scope, transport: retry, limit: 2, pageBudget: 1)
+        XCTAssertTrue(result.complete)
+        XCTAssertEqual(result.received, 6)
         let final = try await open().inboxSnapshot()
         XCTAssertEqual(final.received, 6)
         XCTAssertEqual(final.applied, 0)

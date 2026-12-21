@@ -350,6 +350,7 @@ actor FinanceService {
         #endif
         endCopyReview()
         #if FINANCE_ISOLATED_TESTS
+        postingApproval = nil
         sendApproval = nil
         cancellationDraft = nil
         approvedBatch = nil
@@ -625,7 +626,85 @@ actor FinanceService {
     }
 
     private var approvedBatch: (preview: String, stamp: FileStamp, operation: String)?
+    private var enablingPosting: ImportSendAccess?
+    private var postingApproval: (id: String, access: ImportSendAccess)?
     private var enablingSend: ImportSendAccess?
+
+    func preparePostingForSending(_ command: Mutation, access: ImportSendAccess) throws -> Preview {
+        let local = try snapshot()
+        guard lockFD == -1, local.history[command.requestID] == nil else { throw FinanceError.denied }
+        try access.check(session, book: local.bookID)
+        _ = try PostingOutbox.packet(command, operation: financeID())
+        enablingPosting = access
+        defer { enablingPosting = nil }
+        return try prepare(command)
+    }
+
+    func sendPosting(_ id: String, access: ImportSendAccess, transport: SyntheticFinancePull) async throws -> PostingOutbox.Stage {
+        guard lockFD == -1, !sendingImport, !uploading, let key else { throw FinanceError.denied }
+        sendingImport = true
+        defer { sendingImport = false }
+        let local = try snapshot(), scope = session.scope
+        try session.authorized(writing: true) {}
+        try access.check(session, book: local.bookID, transport: transport)
+        guard local.pendingSeal.contains(id), let operation = local.history.values.first(where: { $0.id == id }),
+              let change = operation.command.changes.first, local.heads[change.txID] == id else { throw FinanceError.stale }
+        let store = try PostingOutbox.Store(local: file, master: key, scope: scope, book: local.bookID, operation: id)
+        var stamp = FileStamp.read(store.file)
+        var slot = try store.read()
+        guard case .present = stamp, stamp == FileStamp.read(store.file),
+              let content = access.keys[slot.record.envelope.keyVersion] else { throw FinanceError.denied }
+        var clear = try slot.record.open(owner: scope.owner, epoch: scope.epoch, key: content)
+        defer { clear.resetBytes(in: clear.indices) }
+        guard try clear == PostingOutbox.packet(operation.command, operation: id) else { throw FinanceError.corrupt }
+        func persist(_ value: PostingOutbox) throws {
+            try Self.publication.withLock {
+                try session.authorized(writing: true) {
+                    try access.whileEnabled {
+                        try checkCurrentFile()
+                        try Task.checkCancellation()
+                        guard FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
+                        try store.write(value)
+                        stamp = FileStamp.read(store.file)
+                    }
+                }
+            }
+        }
+        if slot.stage == .receipt, let cursor = slot.cursor {
+            let inbox = try inboxSnapshot()
+            if inbox.received >= cursor {
+                guard let echo = inbox.items[cursor], echo.deviceId == scope.device,
+                      echo.record == slot.record else { throw FinanceError.corrupt }
+                slot.stage = .verified
+                try persist(slot)
+            }
+            return slot.stage
+        }
+        if slot.stage == .conflict || slot.stage == .verified { return slot.stage }
+        let attempted = slot.stage == .attempted
+        if !attempted {
+            slot.stage = .attempted
+            try persist(slot)
+        }
+        let expected = stamp, ledger = file, current = fileStamp, grant = session
+        let receipt = try await uploadSynthetic(slot.record, key: content, currentVersion: access.version,
+                                               scope: scope, transport: transport, uncertain: attempted) {
+            try access.check(grant, book: local.bookID, transport: transport)
+            guard FileStamp.read(ledger) == current, FileStamp.read(store.file) == expected else { throw FinanceError.stale }
+        }
+        switch receipt {
+        case .received(let cursor): slot.stage = .receipt; slot.cursor = cursor
+        case .conflict: slot.stage = .conflict
+        case .needsRotation where !attempted:
+            guard let fresh = access.keys[String(access.version)], fresh != content,
+                  let old = Int64(slot.record.envelope.keyVersion), old < access.version else { throw FinanceError.denied }
+            slot = PostingOutbox(record: try FinanceRecord.seal(clear, owner: scope.owner, epoch: scope.epoch,
+                                                                version: String(access.version), key: fresh))
+        default: return slot.stage
+        }
+        try persist(slot)
+        return slot.stage
+    }
     private var sendApproval: (preview: String, access: ImportSendAccess)?
 
     func reviewWalletForSending(id: String, mapping: WalletMapping, access: ImportSendAccess) throws -> WalletReview {
@@ -901,6 +980,8 @@ actor FinanceService {
                 if result != .needsRotation { return result }
                 rotate = true
             } catch SyntheticFinancePull.Failure.transient {
+                try check()
+                try await Self.transportBackoff(attempts - 1)
                 // A timeout does not prove rejection. Probe the original ID
                 // before retrying these exact bytes with another challenge.
             }
@@ -908,10 +989,21 @@ actor FinanceService {
         }
     }
 
+    private static func transportBackoff(_ attempt: Int) async throws {
+        let minimum = 200 << min(max(0, attempt), 2)
+        try await Task.sleep(for: .milliseconds(Int.random(in: minimum..<(2 * minimum))))
+    }
+
+    struct PullProgress: Equatable, Sendable {
+        let received: Int64
+        let highWater: Int64
+        var complete: Bool { received == highWater }
+    }
+
     // Integration harness only. No URLSession, account credentials, device
     // enrollment or background scheduling are available from this code path.
     func pullSynthetic(scope: FinanceSession.Scope, transport: SyntheticFinancePull,
-                       limit: Int = 100, pageBudget: Int = 100) async throws -> Int64 {
+                       limit: Int = 100, pageBudget: Int = 100) async throws -> PullProgress {
         guard scope == session.scope, scope == transport.scope, !pulling,
               (1...100).contains(limit), (1...1000).contains(pageBudget) else { throw FinanceError.denied }
         pulling = true
@@ -944,15 +1036,20 @@ actor FinanceService {
                         else { throw FinanceError.stale }
                         return (inbox.received, inbox.highWater)
                     }
-                    if received == barrier { return received }
+                    if received == barrier { return PullProgress(received: received, highWater: barrier) }
                     break
                 } catch SyntheticFinancePull.Failure.transient where retries < 2 {
+                    try check()
+                    try await Self.transportBackoff(retries)
                     retries += 1
                     // A timed-out request may already have consumed its challenge.
                 }
             }
         }
-        throw FinanceError.stale
+        try check()
+        return try inboxTransaction(write: false) {
+            PullProgress(received: $0.received, highWater: $0.highWater)
+        }
     }
 #endif
 
@@ -1105,6 +1202,7 @@ actor FinanceService {
         #endif
         switchDraft = nil
         #if FINANCE_ISOLATED_TESTS
+        postingApproval = nil
         sendApproval = nil
         cancellationDraft = nil
         approvedBatch = nil
@@ -1877,6 +1975,7 @@ actor FinanceService {
         var operation = financeID()
         #if FINANCE_ISOLATED_TESTS
         approvedBatch = nil
+        postingApproval = nil
         sendApproval = nil
         cancellationDraft = nil
         if mutation.walletImport?.sendBinding != nil {
@@ -1893,7 +1992,15 @@ actor FinanceService {
             approvedBatch = (id, stamp, operation)
         }
         #endif
-        _ = try projected.apply(mutation, sync: false, operationID: operation) { after = $0 }
+        var queuePosting = false
+        #if FINANCE_ISOLATED_TESTS
+        postingApproval = nil
+        if let enablingPosting {
+            postingApproval = (id, enablingPosting)
+            queuePosting = true
+        }
+        #endif
+        _ = try projected.apply(mutation, sync: queuePosting, operationID: operation) { after = $0 }
         let digest = try fingerprint(mutation, revision: id)
         let evidence = try claimEvidence(mutation.claims)
         // An already committed request has a durable receipt and needs no candidate.
@@ -1971,6 +2078,19 @@ actor FinanceService {
                                              digest: projectionAAD(draft.digest, revision: current.history.count),
                                              binding: binding)
         #if FINANCE_ISOLATED_TESTS
+        var single: (PostingOutbox.Store, PostingOutbox, ImportSendAccess)?
+        if result.journal.pendingSeal.contains(result.id) {
+            guard let approval = postingApproval, approval.id == draft.id, lockFD == -1,
+                  let content = approval.access.keys[String(approval.access.version)] else { throw FinanceError.denied }
+            try approval.access.check(session, book: current.bookID)
+            let scope = session.scope
+            let store = try PostingOutbox.Store(local: file, master: key, scope: scope, book: current.bookID, operation: result.id)
+            var packet = try PostingOutbox.packet(draft.command, operation: result.id)
+            defer { packet.resetBytes(in: packet.indices) }
+            let record = try FinanceRecord.seal(packet, owner: scope.owner, epoch: scope.epoch,
+                                                version: String(approval.access.version), key: content)
+            single = (store, PostingOutbox(record: record), approval.access)
+        }
         var outgoing: (ImportBatchOutbox.Store, ImportBatchOutbox, ImportSendAccess)?
         if let binding = draft.command.walletImport?.sendBinding {
             guard let sendApproval, sendApproval.preview == draft.id, lockFD == -1,
@@ -1991,6 +2111,23 @@ actor FinanceService {
                 if draft.command.walletImport?.importBatch != nil {
                     try Task.checkCancellation()
                     guard approvedBatch?.stamp == inboxStamp, approvedBatch?.operation == result.id else { throw FinanceError.stale }
+                }
+                if let (store, slot, access) = single {
+                    try access.whileEnabled {
+                        try Task.checkCancellation()
+                        guard !FileManager.default.fileExists(atPath: store.file.path) else { throw FinanceError.stale }
+                        try store.write(slot)
+                        do {
+                            try Task.checkCancellation()
+                            guard now() < draft.expires else { throw FinanceError.stale }
+                            try result.bytes.write(to: file, options: .atomic)
+                        } catch {
+                            try? FileManager.default.removeItem(at: store.file)
+                            throw error
+                        }
+                        fileStamp = .read(file)
+                    }
+                    return
                 }
                 if let (store, queue, access) = outgoing {
                     try access.whileEnabled {
@@ -2016,6 +2153,7 @@ actor FinanceService {
         }
         state = result.journal
         #if FINANCE_ISOLATED_TESTS
+        postingApproval = nil
         sendApproval = nil
         cancellationDraft = nil
         approvedBatch = nil

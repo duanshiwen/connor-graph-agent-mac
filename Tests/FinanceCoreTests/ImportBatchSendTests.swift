@@ -53,6 +53,41 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         return try await local.confirmFromNativeView(preview)
     }
 
+    func testSingleCreationLostAcknowledgementAndAuthenticatedEcho() async throws {
+        let local = try service(), server = Server()
+        let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)])
+        let command = Mutation(requestID: financeID(), bookID: seed.bookID, currency: .CNY,
+                               changes: [Revision(txID: row.id, parent: nil, replacement: row)])
+        let denied = grant(local)
+        let old = try await local.preparePostingForSending(command, access: denied)
+        denied.revoke()
+        do { _ = try await local.confirmFromNativeView(old); XCTFail() } catch {}
+        let access = grant(local)
+        let draft = try await local.preparePostingForSending(command, access: access)
+        let id = try await local.confirmFromNativeView(draft)
+        let transport = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        await server.interruptAfterAccepting()
+        do { _ = try await local.sendPosting(id, access: access, transport: transport); XCTFail() } catch is CancellationError {}
+        await local.lock()
+        let next = try service(reopen: true), updated = grant(next, version: 2)
+        let client = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        let status = try await next.sendPosting(id, access: updated, transport: client)
+        XCTAssertEqual(status, .receipt)
+        let posted = await server.offered
+        XCTAssertEqual(posted.count, 1)
+        let record = try XCTUnwrap(posted.first)
+        let delivery = FinanceInbox.Delivery(cursor: "1", deviceId: device, recordId: record.recordId, envelope: record.envelope)
+        let page = FinanceInbox.Page(records: [delivery], nextCursor: "1", highWater: "1", hasMore: false)
+        try await next.receivePage(scope: next.session.scope, after: "0", data: JSONEncoder().encode(page))
+        let verified = try await next.sendPosting(id, access: updated, transport: client)
+        XCTAssertEqual(verified, .verified)
+        let latest = try await next.snapshot()
+        XCTAssertEqual(latest.history.count, 1)
+        XCTAssertEqual(try latest.summary().expense, 3800)
+        updated.revoke()
+        do { _ = try await next.sendPosting(id, access: updated, transport: client); XCTFail() } catch {}
+    }
+
     func testPersistedSenderIdentityAndReceiverCompatibility() async throws {
         let local = try service(), access = grant(local)
         let operation = try await confirm(local, access, count: 501)
