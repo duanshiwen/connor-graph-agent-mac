@@ -1,6 +1,19 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
+extension FrozenEntityEvidence.Audit {
+    func portableHistory() throws -> EntityArchive.History {
+        var rows=[Data](),imports=[String:Data]()
+        for input in inputs {
+            let json=try JSONSerialization.jsonObject(with:input.body) as? [String:Any]
+            if (json?["kind"] as? String)?.hasPrefix("entity.")==true { rows.append(input.body) }
+            else { imports[input.record]=input.body }
+        }
+        rows += localChanges ?? []
+        return EntityArchive.History(rows:rows,imports:imports,cuts:monthCuts ?? [:])
+    }
+}
+
 // An archival receipt is an assertion by the old device. It never authorizes delivery.
 extension EntityArchive {
     struct FrozenHistory {

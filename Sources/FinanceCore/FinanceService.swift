@@ -1010,6 +1010,32 @@ actor FinanceService {
         return try FrozenEntityEvidence(book: book, packets: marks?.packets ?? [], receipts: marks?.receipts, audit: audit)
     }
 
+    func confirmSharedHistory(id:String,reentered:String,includeFrozen:Bool) throws -> Data {
+        try session.authorized(writing:true) {}
+        let requested=backupDraft
+        let access=backupAccess
+        backupDraft=nil
+        backupAccess=nil
+        guard let draft=requested,let access,!recoveredLocalOnly,draft.id==id,draft.material==reentered,
+              draft.preview.originalIDs==nil,draft.expires>now(),let evidence=draft.frozen,
+              let audit=evidence.audit,try mixedEvidence(access)==evidence else { throw FinanceError.stale }
+        let journal=try snapshot()
+        guard journal.history.count==draft.preview.operationCount else { throw FinanceError.stale }
+        _=try audit.projection(journal)
+        let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:journal.bookID)
+        let history=try audit.portableHistory()
+        let file:Data
+        if includeFrozen {
+            file=try codec.sealFrozen(.init(history:history,packets:evidence.packets,receipts:evidence.receipts),material:reentered)
+        } else {
+            file=try codec.seal(history,material:reentered)
+        }
+        try Task.checkCancellation()
+        try access.check(session,book:journal.bookID)
+        try session.authorized(writing:true) { guard draft.expires>now() else { throw FinanceError.stale } }
+        return file
+    }
+
     func beginReviewedBackup(includingOriginals: Bool, access: ImportSendAccess?) throws -> BackupDraft {
         let base = try beginLocalBackup(includingOriginals: includingOriginals)
         guard let access else { return base }

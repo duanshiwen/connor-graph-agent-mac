@@ -337,6 +337,11 @@ struct OriginalLibrary: View {
                             let candidates = ReceiptFields.matching(recognized, in: journal)
                             Text("同日同额同向候选 \(candidates.count) 笔。请逐笔核对，未自动关联。")
                             ForEach(candidates, id: \.id) { row in
+                                let others = journal.originalLinks.filter { $0.key != recognizedDocument && $0.value[row.id] != nil }
+                                if !others.isEmpty {
+                                    let count = others.filter { $0.value[row.id]?.head == journal.heads[row.id] }.count
+                                    Text("此流水另有关联原件 \(others.count) 件（同版本 \(count) 件），请核对是否同一凭证。")
+                                }
                                 if journal.originalLinks[recognizedDocument]?[row.id] == nil,
                                    let head = journal.heads[row.id] {
                                     Button("预览关联 " + String(row.id.suffix(8)) + " · " + row.entries.map(\.account).joined(separator: " / ")) {

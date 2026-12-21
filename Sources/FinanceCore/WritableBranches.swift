@@ -387,15 +387,9 @@ actor WritableBranches {
         defer { copy.session.revoke() }
         _=try await copy.verifyBranch(entry.documents)
         _=try audit.projection(await copy.snapshot())
-        var rows=[Data](),imports=[String:Data]()
-        for input in audit.inputs {
-            let json=try JSONSerialization.jsonObject(with:input.body) as? [String:Any]
-            if (json?["kind"] as? String)?.hasPrefix("entity.")==true { rows.append(input.body) }
-            else { imports[input.record]=input.body }
-        }
-        rows += audit.localChanges ?? []
+
         let codec=EntityArchive(owner:session.scope.owner,epoch:session.scope.epoch,book:book)
-        let history=EntityArchive.History(rows:rows,imports:imports,cuts:audit.monthCuts ?? [:])
+        let history=try audit.portableHistory()
         let data=try includeFrozen ? codec.sealFrozen(.init(history:history,packets:evidence.packets,receipts:evidence.receipts),material:material) : codec.seal(history,material:material)
         try session.authorized(writing:true) {}
         return data

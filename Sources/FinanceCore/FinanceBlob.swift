@@ -345,6 +345,13 @@ extension ReceiptFields {
                   ($0.properties.generalCategory == .control && ![9,10,13].contains($0.value))
               }) else { return [] }
         let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        // PDF recognition emits a page marker before each page. Never combine fields across a boundary.
+        var page=0, pages=Set<Int>()
+        for line in lines {
+            if line.hasPrefix("第 "),line.hasSuffix(" 页") { page+=1 }
+            if ["日期","金额","方向"].contains(where:{ line.hasPrefix($0) }) { pages.insert(page) }
+        }
+        guard pages.count==1 else { return [] }
         func unique(_ label: String) -> String? {
             guard lines.filter({ $0.hasPrefix(label) }).count == 1 else { return nil }
             return parsed.fields.first { $0.label == label }?.value

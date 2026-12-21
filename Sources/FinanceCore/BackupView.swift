@@ -75,6 +75,17 @@ struct BackupView: View {
                         SecureField("重新输入恢复码", text: $material)
                         Button("确认并选择保存位置") { save(draft) }
                             .disabled(material.isEmpty).frame(minHeight: 48)
+                        #if FINANCE_ISOLATED_TESTS
+                        if entityAccess != nil && draft.preview.originalIDs == nil && draft.preview.frozenInputCount>0 {
+                            Text("也可仅导出共享操作、复核输入和冻结月报。均不含普通账、原件和授权。")
+                            Button("确认仅导出共享历史，不含发送记录") { save(draft,shared:true) }
+                                .disabled(material.isEmpty).frame(minHeight:48)
+                            if draft.preview.frozenCount>0 {
+                                Button("确认共享历史另含冻结发送密文及回执标记") { save(draft,shared:true,frozen:true) }
+                                    .disabled(material.isEmpty).frame(minHeight:48)
+                            }
+                        }
+                        #endif
                         Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
                     } else if inspection == nil && opened == nil && switching == nil {
                         Button("备份日志和本机原件") { begin(includingOriginals: true) }.frame(minHeight: 48)
@@ -360,11 +371,20 @@ struct BackupView: View {
         }
     }
 
-    private func save(_ draft: FinanceService.BackupDraft) {
+    private func save(_ draft: FinanceService.BackupDraft,shared:Bool=false,frozen:Bool=false) {
         let token = generation
         busy = true
         Task {
+            #if FINANCE_ISOLATED_TESTS
+            let data:Data?
+            if shared {
+                data=try? await service.confirmSharedHistory(id:draft.id,reentered:material,includeFrozen:frozen)
+            } else {
+                data=try? await service.confirmLocalBackup(id:draft.id,reentered:material)
+            }
+            #else
             let data = try? await service.confirmLocalBackup(id: draft.id, reentered: material)
+            #endif
             guard token == generation else { return }
             busy = false
             material = ""
