@@ -83,6 +83,7 @@ struct Posting: Codable, Equatable, Identifiable, Sendable {
     var original_tx_id: String?
     var strong_key: String?
     var note: String?
+    var privateMerchant: String?
 
     func validate(_ accounts: [String: AccountKind]) throws {
         guard !id.isEmpty, validDate(business_date), entries.count >= 2,
@@ -90,6 +91,11 @@ struct Posting: Codable, Equatable, Identifiable, Sendable {
         if original_tx_id == nil && entries.contains(where: {
             accounts[$0.account] == .expense && $0.amount < 0
         }) { throw FinanceError.invalid }
+        if let merchant = privateMerchant {
+            guard (1...80).contains(merchant.unicodeScalars.count),
+                  merchant.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                  !merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw FinanceError.invalid }
+        }
         if let key = strong_key, key.isEmpty { throw FinanceError.invalid }
         let debit = entries.filter { $0.amount > 0 }.reduce(Decimal.zero) { $0 + Decimal($1.amount) }
         _ = try checked(debit)

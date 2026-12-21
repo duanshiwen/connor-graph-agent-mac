@@ -3875,7 +3875,11 @@ extension FinanceService {
                 }
             }
             let command: Mutation
-            if let manual = intent.manual {
+            if var manual = intent.manual {
+                if let existing = intent.target?.posting {
+                    manual.privateMerchant = existing.privateMerchant ?? ""
+                    manual.note = existing.note ?? ""
+                }
                 command = try manual.command(in: journal, replacing: intent.target)
             } else if let match = intent.target {
                 command = try match.reversal(in: journal)

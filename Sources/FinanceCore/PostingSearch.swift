@@ -10,6 +10,9 @@ struct PostingSearch: Sendable {
     var minimum = "", maximum = ""
     var strongKey = "", originalID = ""
     var text = ""
+    var privateMerchant = ""
+    var activeLabel = ""
+    var descendants = false
 
     struct Match: Identifiable, Sendable {
         struct Version: Identifiable, Sendable {
@@ -42,6 +45,20 @@ struct PostingSearch: Sendable {
         let low = try bound(minimum, fallback: 1), high = try bound(maximum, fallback: .max)
         guard low <= high, from.isEmpty || validDate(from), until.isEmpty || validDate(until),
               from.isEmpty || until.isEmpty || from < until else { throw FinanceError.invalid }
+        var tagged:Set<String>?
+        if !activeLabel.isEmpty {
+            guard let labels=journal.preferences.labels,
+                  let selected=labels.items.first(where:{ !$0.archived && $0.name==activeLabel }) else { return [] }
+            tagged=Set(labels.links.filter { $0.label==selected.id && journal.heads[$0.transaction]==$0.version }.map(\.transaction))
+        }
+        var categories:Set<String>=[category]
+        if descendants && !category.isEmpty, let tree=journal.preferences.parents {
+            let children=Dictionary(grouping:tree.keys,by:{ tree[$0] ?? "" })
+            var queue=[category]
+            while let parent=queue.popLast() {
+                for child in children[parent] ?? [] where categories.insert(child).inserted { queue.append(child) }
+            }
+        }
         var chains = [String: [Match.Version]]()
         let ordered = journal.history.values.sorted {
             ($0.sequence ?? 0, $0.time, $0.id) < ($1.sequence ?? 0, $1.time, $1.id)
@@ -60,8 +77,10 @@ struct PostingSearch: Sendable {
             guard status == .all || (status == .revoked) == revoked,
                   from.isEmpty || tx.business_date >= from, until.isEmpty || tx.business_date < until,
                   account.isEmpty || tx.entries.contains(where: { $0.account == account }),
-                  category.isEmpty || tx.entries.contains(where: { $0.account == category }),
+                  category.isEmpty || tx.entries.contains(where: { categories.contains($0.account) }),
+                  tagged == nil || (!revoked && tagged?.contains(id)==true),
                   strongKey.isEmpty || tx.strong_key == strongKey, originalID.isEmpty || tx.original_tx_id == originalID,
+                  privateMerchant.isEmpty || tx.privateMerchant?.utf8.elementsEqual(privateMerchant.utf8) == true,
                   text.isEmpty || tx.business_date.contains(text) || tx.entries.contains(where: { $0.account.contains(text) })
             else { continue }
             let debit = try checked(tx.entries.reduce(Decimal.zero) { $0 + Decimal(max(0, $1.amount)) })

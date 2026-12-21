@@ -46,15 +46,18 @@ final class PreferenceTests: XCTestCase, @unchecked Sendable {
         let request=Data(#"{"tool":"finance.preference.list","arguments":{"scope":"tag"}}"#.utf8)
         let response=try read.render(request,journal,cursor:nil,offset:0,filter:&filter)
         XCTAssertEqual(response.lines,["t · 项目"])
+        XCTAssertEqual(try PostingSearch(activeLabel:"项目").results(in:journal).count,2)
         let old=labels.links[0]
         try write("a",400)
         XCTAssertNotEqual(old.version,journal.heads["a"])
+        XCTAssertTrue(try PostingSearch(activeLabel:"差旅").results(in:journal).isEmpty)
         labels.links[0] = .init(label:a.id,transaction:"a",version:try XCTUnwrap(journal.heads["a"]))
         try apply(labels)
         labels.links.removeLast()
         try apply(labels)
         labels.items[0].archived=true
         try apply(labels)
+        XCTAssertTrue(try PostingSearch(activeLabel:"项目").results(in:journal).isEmpty)
         var bad=labels
         bad.links[0]=old
         XCTAssertThrowsError(try apply(bad))
@@ -78,6 +81,12 @@ final class PreferenceTests: XCTestCase, @unchecked Sendable {
         }
         try move("meal","food")
         try move("food","spend")
+        var populated=journal
+        let tx=try Posting(id:"abc",business_date:"2024-02-29",entries:[Entry("meal",50),Entry("bank",-50)])
+        _=try populated.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+                            changes:[Revision(txID:"abc",parent:nil,replacement:tx)]),sync:false)
+        XCTAssertTrue(try PostingSearch(category:"spend").results(in:populated).isEmpty)
+        XCTAssertEqual(try PostingSearch(category:"spend",descendants:true).results(in:populated).count,1)
         XCTAssertThrowsError(try move("spend","meal"))
         XCTAssertThrowsError(try move("spend","salary"))
         XCTAssertThrowsError(try move("meal","meal"))

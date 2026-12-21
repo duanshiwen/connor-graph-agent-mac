@@ -86,6 +86,9 @@ struct PostingSearchWorkspace: View {
                 Text("按整笔借方合计筛选，含上下限。单位为 " + journal.ledger.currency.rawValue + " 最小货币单位。")
                 TextField("最低金额", text: $query.minimum)
                 TextField("最高金额", text: $query.maximum)
+                Toggle("包含当前下级分类",isOn:$query.descendants)
+                TextField("标签（仅当前有效关联）",text:$query.activeLabel)
+                TextField("本机商户（精确匹配）",text:$query.privateMerchant)
                 TextField("来源强键（精确匹配）", text: $query.strongKey)
                 TextField("退款对应的原交易 ID", text: $query.originalID)
             }
@@ -96,6 +99,7 @@ struct PostingSearchWorkspace: View {
     @ViewBuilder private func details(_ tx: Posting) -> some View {
         if let key = tx.strong_key { LabeledContent("来源强键", value: key) }
         if let original = tx.original_tx_id { LabeledContent("原交易", value: original) }
+        if let merchant = tx.privateMerchant { LabeledContent("本机商户",value:merchant) }
         if let note = tx.note { Text(note) }
         ForEach(tx.entries.indices, id: \.self) { i in
             LabeledContent(tx.entries[i].account, value: model.money(tx.entries[i].amount))

@@ -268,8 +268,55 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(original.ledger.transactions.count, 2)
     }
 
+    private func verifyLateLink(_ batch:[FinanceInbox.Delivery], _ initial:EntityStream, _ selection:[String:String],
+                                third:String, fourth:String,key:SymmetricKey) async throws {
+        let cd=try EntityEntry.amendTogether([
+            EntityEntry(kind:.amend,other:"fees=8,food=35",minor:"43",original:third),
+            EntityEntry(kind:.amend,other:"fees=8,food=29",minor:"37",original:fourth)
+        ],in:initial,journal:seed)
+        let record=try FinanceRecord.seal(JSONEncoder().encode(cd),owner:"42",epoch:"1",version:"1",key:key)
+        let late=FinanceInbox.Page(records:[.init(cursor:"171",deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)],
+                                   nextCursor:"171",highWater:"171",hasMore:false)
+        for confirmed in [false,true] {
+            let local=try service(at:root.appendingPathComponent(financeID()))
+            let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                        enabled:true,version:1,keys:["1":key])
+            for (from,to) in [(0,100),(100,170)] {
+                let page=FinanceInbox.Page(records:Array(batch[from..<to]),nextCursor:String(to),highWater:"170",hasMore:to<170)
+                try await local.receivePage(scope:local.session.scope,after:String(from),data:JSONEncoder().encode(page))
+            }
+            let view=try await local.inspectEntities(access)
+            let review=try await local.prepareCombined(selection,displayed:view,access:access)
+            if confirmed { _=try await local.confirmEntity(review.ticket,access:access) }
+            try await local.receivePage(scope:local.session.scope,after:"170",data:JSONEncoder().encode(late))
+            if !confirmed {
+                do { _=try await local.confirmEntity(review.ticket,access:access);XCTFail() } catch {}
+            }
+            let updated=try await local.inspectEntities(access)
+            XCTAssertEqual(updated.conflicts.count,confirmed ? 1:2)
+            XCTAssertEqual(updated.linked(third),Set(selection.keys).union([fourth]))
+            XCTAssertThrowsError(try updated.combine(selection,book:seed.bookID))
+            var picked=selection
+            if confirmed {
+                let sibling=try XCTUnwrap(selection.keys.first { $0 != third })
+                let decision=try XCTUnwrap(updated.heads[sibling]?.first)
+                picked=selection.mapValues { _ in decision }
+            }
+            picked[fourth]=cd.op_id
+            let choice=try await local.prepareCombined(picked,displayed:updated,access:access)
+            _=try await local.confirmEntity(choice.ticket,access:access)
+            let result=try await local.inspectEntities(access)
+            XCTAssertTrue(result.conflicts.isEmpty)
+            XCTAssertEqual(try EntityLedger(result).totals.knownAssets,70)
+            let outbox=try await local.inboxSnapshot()
+            XCTAssertEqual(outbox.pendingEntities?[seed.bookID]?.count,confirmed ? 2:1)
+            await local.lock()
+        }
+        print("Late linked posting passed")
+    }
+
     private func verifySingleDivergence(_ prefix:[FinanceInbox.Delivery],_ initial:EntityStream,
-                                        _ pair:EntityStream.Edit,_ first:String,_ key:SymmetricKey,third:String?=nil) async throws {
+                                        _ pair:EntityStream.Edit,_ first:String,_ key:SymmetricKey,third:String?=nil,fourth:String?=nil) async throws {
         let local=try service(at:root.appendingPathComponent(financeID()))
         let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
                                     enabled:true,version:1,keys:["1":key])
@@ -319,6 +366,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
         let outbox=try await local.inboxSnapshot()
         XCTAssertEqual(outbox.pendingEntities?[seed.bookID]?.count,1)
+        if let third,let fourth { try await verifyLateLink(batch,initial,selection,third:third,fourth:fourth,key:key) }
         print(third == nil ? "Single divergence passed" : "Transitive divergence passed")
     }
 
@@ -2577,8 +2625,10 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 try await verifySingleDivergence(partialRows,ready,winner,XCTUnwrap(original.affected_ids.first),key)
                 let linux=try XCTUnwrap(names.firstIndex(of:"linux"))
                 let third=try EntityStream.parse(pairs[linux][1].open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+                let harmony=try XCTUnwrap(names.firstIndex(of:"harmony"))
+                let fourth=try EntityStream.parse(pairs[harmony][1].open(owner:"42",epoch:"1",key:key),book:seed.bookID)
                 try await verifySingleDivergence(partialRows,ready,winner,XCTUnwrap(original.affected_ids.first),key,
-                                                 third:XCTUnwrap(third.affected_ids.first))
+                                                 third:XCTUnwrap(third.affected_ids.first),fourth:XCTUnwrap(fourth.affected_ids.first))
                 let ids=winner.affected_ids
                 let inputs=ids.map { EntityEntry(kind:.amend,other:"fees=8,food=32",minor:"40",original:$0) }
                 let stale=try await end.prepareSharedCorrections(inputs,access:grant,displayed:ready)
@@ -3391,9 +3441,12 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
 
     func testSingleCreationLostAcknowledgementAndAuthenticatedEcho() async throws {
         let local = try service(), server = Server()
-        let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)])
+        let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)],
+                              privateMerchant:"本机商户甲")
         let command = Mutation(requestID: financeID(), bookID: seed.bookID, currency: .CNY,
                                changes: [Revision(txID: row.id, parent: nil, replacement: row)])
+        let body=try PostingOutbox.packet(command,operation:financeID())
+        XCTAssertFalse(String(decoding:body,as:UTF8.self).contains("本机商户甲"))
         let denied = grant(local)
         let old = try await local.preparePostingForSending(command, access: denied)
         denied.revoke()
@@ -3423,6 +3476,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let latest = try await next.snapshot()
         XCTAssertEqual(latest.history.count, 1)
         XCTAssertEqual(try latest.summary().expense, 3800)
+        XCTAssertEqual(latest.ledger.transactions.first?.privateMerchant,"本机商户甲")
         updated.revoke()
         do { _ = try await next.sendPosting(id, access: updated, transport: client); XCTFail() } catch {}
     }

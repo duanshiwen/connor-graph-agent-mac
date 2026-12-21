@@ -23,6 +23,7 @@ struct Booking: Sendable {
     var extra: [Extra] = []
     var correction: PostingSearch.Match?
     var merchant = ""
+    var privateMerchant = ""
 
     func accepts(_ type: AccountKind, primary: Bool) -> Bool {
         if primary {
@@ -50,7 +51,7 @@ struct Booking: Sendable {
         }
         lines.insert(.init(account: counterparty, minor: String(principal)), at: 0)
         return try ManualPosting(kind: kind, funding: account, date: date, lines: lines, note: note,
-                                 original: original).command(in: journal, replacing: correction)
+                                 original: original,privateMerchant: privateMerchant).command(in: journal, replacing: correction)
     }
 
     static func edit(_ match: PostingSearch.Match, in journal: Journal) throws -> Booking {
@@ -74,7 +75,7 @@ struct Booking: Sendable {
                        amount: currency.display(abs(first.amount)), date: tx.business_date, note: tx.note ?? "",
                        original: tx.original_tx_id ?? "",
                        extra: lines.dropFirst().map { Extra(account: $0.account, amount: currency.display(abs($0.amount))) },
-                       correction: match)
+                       correction: match,privateMerchant:tx.privateMerchant ?? "")
     }
 }
 
@@ -87,6 +88,7 @@ struct ManualPosting: Sendable {
     let lines: [Line]
     var note = ""
     var original = ""
+    var privateMerchant = ""
 
     func command(in journal: Journal, replacing match: PostingSearch.Match? = nil) throws -> Mutation {
         let ledger = journal.ledger
@@ -122,7 +124,8 @@ struct ManualPosting: Sendable {
         let tx = Posting(id: id, business_date: date, entries: entries,
                          original_tx_id: kind == .refund ? original : nil,
                          strong_key: match?.posting.strong_key,
-                         note: note.isEmpty ? nil : note.precomposedStringWithCanonicalMapping)
+                         note: note.isEmpty ? nil : note.precomposedStringWithCanonicalMapping,
+                         privateMerchant:privateMerchant.isEmpty ? nil : privateMerchant)
         let mutation = Mutation(requestID: financeID(), bookID: journal.bookID, currency: ledger.currency,
                                 changes: [Revision(txID: id, parent: match?.versions.last?.id, replacement: tx)])
         var projected = journal

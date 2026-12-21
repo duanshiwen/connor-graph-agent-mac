@@ -80,10 +80,15 @@ final class ManualPostingTests: XCTestCase, @unchecked Sendable {
     func testSourceBoundCorrectionAndSeparateReversalConfirmation() async throws {
         var (book, rows) = try sample()
         rows[0].strong_key = "synthetic"
+        rows[0].privateMerchant = "原商户"
         let first = Revision(txID: rows[0].id, parent: nil, replacement: rows[0])
         _ = try book.apply(Mutation(requestID: financeID(), bookID: book.bookID, currency: .CNY, changes: [first]), sync: false)
         let match = try XCTUnwrap(PostingSearch().results(in: book).first)
         var edit = try Booking.edit(match, in: book)
+        XCTAssertEqual(edit.privateMerchant,"原商户")
+        edit.privateMerchant=String(repeating:"甲",count:81)
+        XCTAssertThrowsError(try edit.command(in:book))
+        edit.privateMerchant="新商户"
         edit.extra[0].amount = "22"
         let change = try edit.command(in: book)
         XCTAssertEqual(change.changes.first?.replacement?.strong_key, rows[0].strong_key)
@@ -101,6 +106,10 @@ final class ManualPostingTests: XCTestCase, @unchecked Sendable {
         let saved = try await service.snapshot()
         XCTAssertThrowsError(try edit.command(in: saved))
         let current = try XCTUnwrap(PostingSearch(strongKey: "synthetic").results(in: saved).first)
+        XCTAssertEqual(current.posting.privateMerchant,"新商户")
+        XCTAssertEqual(current.versions.first?.replacement?.privateMerchant,"原商户")
+        XCTAssertTrue(try PostingSearch(privateMerchant:"原商户").results(in:saved).isEmpty)
+        XCTAssertEqual(try PostingSearch(privateMerchant:"新商户").results(in:saved).count,1)
         let undo = try await service.prepare(current.reversal(in: saved))
         await service.cancel()
         do { _ = try await service.confirmFromNativeView(undo); XCTFail() } catch FinanceError.stale {}
