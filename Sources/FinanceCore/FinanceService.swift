@@ -628,6 +628,15 @@ actor FinanceService {
             guard let key = access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
             return try record.open(owner: inbox.owner, epoch: inbox.epoch, key: key)
         }
+        var index=[String:Int]()
+        func append(_ bytes:Data,id:String) throws {
+            if let previous=index[id] {
+                guard raw[previous]==bytes else { throw FinanceError.duplicate }
+                return
+            }
+            index[id]=raw.count
+            raw.append(bytes)
+        }
         var batches = [String:[(ImportBatchEvent,FinanceRecord)]]()
         for item in inbox.items.values {
             var data = try open(item.record)
@@ -645,15 +654,17 @@ actor FinanceService {
             if ["posting.create","posting.replace","posting.delete"].contains(kind) {
                 continue
             }
-            if let frozenOnly,let id=frame["op_id"] as? String,!frozenOnly.contains(id) { continue }
-            raw.append(data)
+            guard let id=frame["op_id"] as? String else { throw FinanceError.corrupt }
+            if let frozenOnly,!frozenOnly.contains(id) { continue }
+            try append(data,id:id)
         }
         _ = try inbox.evidence(book, device: session.scope.device)
         for item in inbox.pendingEntities?[book] ?? [] {
             var packet=try open(item)
             defer { packet.resetBytes(in:packet.indices) }
-            if let frozenOnly,!frozenOnly.contains(try EntityStream.parse(packet,book:book).op_id) { continue }
-            raw.append(packet)
+            let id=try EntityStream.parse(packet,book:book).op_id
+            if let frozenOnly,!frozenOnly.contains(id) { continue }
+            try append(packet,id:id)
         }
         var before = try EntityStream.replay(raw, book: book)
         if !batches.isEmpty {
