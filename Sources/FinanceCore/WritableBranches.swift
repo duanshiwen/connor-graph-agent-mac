@@ -494,6 +494,20 @@ actor WritableBranches {
             HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(id.utf8), info: Data("rollback".utf8), outputByteCount: 32)))
     }
 
+    func compareDeliveries(source:FinanceService,access:ImportSendAccess) async throws -> String {
+        try check()
+        guard source.session === session,let entry=head?.current,let frozen=entry.frozen else { throw FinanceError.denied }
+        busy=true
+        defer { busy=false }
+        let copy=try service(entry)
+        defer { copy.session.revoke() }
+        _=try await copy.verifyBranch(entry.documents)
+        let result=try await source.compareDeliveries(frozen,access:access)
+        try checkAfterRead(head?.current.id==entry.id)
+        try access.check(session,book:book)
+        return result
+    }
+
     func exportGraphs(material:String,includeFrozen:Bool=false) async throws -> Data {
         try check()
         guard let entry=head?.current,let evidence=entry.frozen,let audit=evidence.audit,

@@ -541,7 +541,7 @@ struct FinanceWorkspace: View {
                             #if FINANCE_ISOLATED_TESTS
                             case .writable:
                                 if !model.hidden, let branches = model.recoveryBranches {
-                                    WritableBranchPage(service: model.service, branches: branches)
+                                    WritableBranchPage(service: model.service, branches: branches, access: model.entityAccess)
                                 } else { Text("显示金额并解锁后可核对可写分支。") }
                             case .entities:
                                 if !model.hidden, let access = model.entityAccess {

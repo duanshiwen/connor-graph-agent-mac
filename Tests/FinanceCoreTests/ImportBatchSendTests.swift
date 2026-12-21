@@ -1876,8 +1876,37 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(totals.knownAssets,72)
         XCTAssertEqual(totals.balances["bank"],502)
         XCTAssertEqual(totals.debt,480)
+        try await verifyFrozenComparison(next,access)
         await next.lock()
         print("Accepted 213 records after lost receipt")
+    }
+
+    private func verifyFrozenComparison(_ next:FinanceService,_ access:ImportSendAccess) async throws {
+        let directory=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:next.session,root:directory,master:master,book:seed.bookID)
+        let backup=try await next.beginReviewedBackup(includingOriginals:false,access:access)
+        let file=try await next.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:true)
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let frozen=try codec.readFrozen(file,material:backup.material)
+        let stage=try await lab.prepareGraphs([file],material:backup.material,template:seed,includeFrozen:true)
+        try await lab.confirm(stage.token)
+        let matching=try await lab.compareDeliveries(source:next,access:access)
+        XCTAssertTrue(matching.contains("原回执一致 3"))
+        let marks=try XCTUnwrap(frozen.receipts)
+        let first=try XCTUnwrap(marks.first { $0.cursor==211 })
+        let second=try XCTUnwrap(marks.first { $0.cursor==212 })
+        let wrong=FrozenEntityEvidence.Receipt(device:financeID(),record:second.record,cursor:212,verified:true)
+        let mixed=try codec.sealFrozen(.init(history:frozen.history,packets:frozen.packets,receipts:[first,wrong]),material:backup.material)
+        let preview=try await lab.prepareGraphs([mixed],material:backup.material,template:seed,includeFrozen:true)
+        try await lab.confirm(preview.token)
+        let report=try await lab.compareDeliveries(source:next,access:access)
+        XCTAssertTrue(report.contains("原回执一致 1 · 无旧回执已找到 1 · 本次未见 0 · 不一致 1"))
+        let back=try await lab.prepareRollback(material:backup.material)
+        try await lab.confirm(back.token)
+        let again=try await lab.compareDeliveries(source:next,access:access)
+        XCTAssertEqual(again,matching)
+        try await lab.close()
+        do { _=try await lab.compareDeliveries(source:next,access:access);XCTFail() } catch FinanceError.stale {}
     }
 
     private func verifyJointReplica(_ lab:WritableBranches,_ view:EntityStream,_ replicas:[Data],_ key:String) async throws {

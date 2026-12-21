@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct WritableBranchPage: View {
     let service: FinanceService
     let branches: WritableBranches
+    let access: ImportSendAccess?
     @State private var key = ""
     @State private var preview: WritableBranches.Preview?
     @State private var message = ""
@@ -140,6 +141,16 @@ struct WritableBranchPage: View {
                                 preview=try await branches.prepareGraphs(data,material:key,template:journal,includeFrozen:include)
                             }
                         }
+                }
+                if let access {
+                    Button("只读核对冻结发送历史与本机收件") {
+                        message = ""
+                        perform {
+                            let result=try await branches.compareDeliveries(source:service,access:access)
+                            guard scene == .active else { throw FinanceError.locked }
+                            message=result
+                        }
+                    }.frame(minHeight: 48)
                 }
                 Button("读取已激活的历史分支") {
                     perform { history = try await branches.historyIDs() }

@@ -756,6 +756,39 @@ actor FinanceService {
         return after
     }
 
+    #if FINANCE_ISOLATED_TESTS
+    func compareDeliveries(_ frozen:FrozenEntityEvidence,access:ImportSendAccess) throws -> String {
+        let book=try snapshot().bookID
+        try access.check(session,book:book)
+        try frozen.verify(book,owner:session.scope.owner,epoch:session.scope.epoch)
+        guard let audit=frozen.audit,!frozen.packets.isEmpty else { throw FinanceError.denied }
+        let bodies=Set(try audit.portableHistory().rows)
+        let marks=Dictionary(uniqueKeysWithValues:(frozen.receipts ?? []).map { ($0.record,$0) })
+        let counts=try inboxTransaction(write:false) { inbox in
+            _=try projectEntities(inbox,book:book,access:access)
+            var packets=Dictionary(uniqueKeysWithValues:frozen.packets.map { ($0.recordId,$0) })
+            var matched=0,found=0,changed=0
+            for (cursor,item) in inbox.items {
+                guard let original=packets.removeValue(forKey:item.record.recordId) else { continue }
+                guard item.record==original else { changed += 1;continue }
+                guard let key=access.keys[original.envelope.keyVersion] else { throw FinanceError.denied }
+                var body=try original.open(owner:inbox.owner,epoch:inbox.epoch,key:key)
+                defer { body.resetBytes(in:body.indices) }
+                guard bodies.contains(body) else { changed += 1;continue }
+                _=try EntityStream.parse(body,book:book)
+                if let mark=marks[original.recordId] {
+                    if mark.device==item.deviceId && mark.cursor==cursor { matched += 1 }
+                    else { changed += 1 }
+                } else { found += 1 }
+            }
+            return "本机收件截至 \(inbox.received) · 原回执一致 \(matched) · 无旧回执已找到 \(found) · 本次未见 \(packets.count) · 不一致 \(changed)。未见不能判定未提交。仅核对，不发送、不修改回执。"
+        }
+        try Task.checkCancellation()
+        try access.check(session,book:book)
+        return counts
+    }
+    #endif
+
     func inspectEntities(_ access: ImportSendAccess) throws -> EntityStream {
         let book = try snapshot().bookID
         let view = try inboxTransaction(write: false) { try projectEntities($0, book: book, access: access,allowIncomplete:true) }
