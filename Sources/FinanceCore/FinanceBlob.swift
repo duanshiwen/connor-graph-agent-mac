@@ -71,10 +71,11 @@ enum FinanceBlob {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func seal(_ bytes: Data, scope: Scope, contentKey: SymmetricKey, size: Int = chunkSize) throws -> Package {
+    static func seal(_ bytes: Data, scope: Scope, contentKey: SymmetricKey, size: Int = chunkSize, originalID: String? = nil) throws -> Package {
         guard contentKey.bitCount == 256, (1...chunkSize).contains(size),
               !bytes.isEmpty, bytes.count <= maxParts * size else { throw FinanceError.invalid }
-        let id = financeID()
+        let id = originalID ?? financeID()
+        guard UUID(uuidString: id)?.uuidString.lowercased() == id else { throw FinanceError.invalid }
         let fileKey = SymmetricKey(size: .bits256)
         var parts = [Part](), entries = [Manifest.Entry](), seen = Set<String>()
         for offset in stride(from: bytes.startIndex, to: bytes.endIndex, by: size) {

@@ -1,0 +1,196 @@
+#if FINANCE_ISOLATED_TESTS
+import Foundation
+import CryptoKit
+import Darwin
+
+// A separate local root. Never select a live journal or restore a transport grant.
+actor WritableBranches {
+    private struct Entry: Codable {
+        let id: String
+        let source, proof: Data
+        let documents: [String]
+    }
+    private struct Head: Codable {
+        let current: Entry
+        let previous: Entry?
+    }
+    struct Preview: Sendable {
+        let token: String
+        let summary: BackupSummary
+        let rollback: Bool
+    }
+    private let session: FinanceSession
+    private let root: URL
+    private let key: SymmetricKey
+    private let book: String
+    private let binding: Data
+    private var lease: Int32 = -1
+    private var active: FinanceService?
+    private var head: Head?
+    private var stamp: Data?
+    private var busy = false
+    private var draft: (preview: Preview, next: Entry, prior: Data?, target: Data, expires: ContinuousClock.Instant)?
+
+    init(session: FinanceSession, root: URL, master: SymmetricKey, book: String) throws {
+        try session.authorized(writing: true) {}
+        guard master.bitCount == 256 else { throw FinanceError.denied }
+        self.session = session
+        self.root = root
+        self.book = book
+        binding = try JSONEncoder().encode(["isolated.writable.v1", session.scope.owner, session.scope.epoch, session.scope.device, book])
+        key = HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: session.storageBinding, info: binding, outputByteCount: 32)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw FinanceError.denied }
+        let fd = Darwin.open(root.appendingPathComponent("lease").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw FinanceError.denied }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { Darwin.close(fd); throw FinanceError.denied }
+        do {
+            let pointer = root.appendingPathComponent("head")
+            if FileManager.default.fileExists(atPath: pointer.path) {
+                let raw = try Data(contentsOf: pointer)
+                let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: raw), using: key, authenticating: binding)
+                head = try JSONDecoder().decode(Head.self, from: bytes)
+                stamp = raw
+            }
+            lease = fd
+        } catch { Darwin.close(fd); throw error }
+    }
+
+    deinit { active?.session.revoke(); if lease >= 0 { Darwin.close(lease) } }
+
+    func close() throws {
+        guard !busy, lease >= 0 else { throw FinanceError.stale }
+        active?.session.revoke()
+        active = nil
+        draft = nil
+        Darwin.close(lease)
+        lease = -1
+    }
+
+    private func check() throws {
+        try session.authorized(writing: true) {}
+        guard !busy, lease >= 0 else { throw FinanceError.stale }
+    }
+
+    private func folder(_ entry: Entry) throws -> URL {
+        guard UUID(uuidString: entry.id)?.uuidString.lowercased() == entry.id else { throw FinanceError.corrupt }
+        return root.appendingPathComponent(entry.id)
+    }
+
+    private func localKey(_ entry: Entry) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: binding, info: Data(entry.id.utf8), outputByteCount: 32)
+    }
+
+    private func service(_ entry: Entry) throws -> FinanceService {
+        let dir = try folder(entry)
+        let file = dir.appendingPathComponent("journal")
+        for url in [dir, file] {
+            guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw FinanceError.corrupt }
+        }
+        let raw = try Data(contentsOf: file)
+        let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: raw), using: localKey(entry), authenticating: session.storageBinding)
+        let journal = try JSONDecoder().decode(Journal.self, from: bytes).verifiedReplay()
+        guard journal.bookID == book, journal.pendingSeal.isEmpty, entry.source.count == 32 else { throw FinanceError.denied }
+        return FinanceService(isolated: journal, file: file, session: try session.bookSession(),
+                              sourceKey: SymmetricKey(data: entry.source), testKey: localKey(entry))
+    }
+
+    func current() async throws -> FinanceService {
+        try check()
+        if let active { return active }
+        guard let entry = head?.current else { throw FinanceError.stale }
+        busy = true
+        defer { busy = false }
+        let next = try service(entry)
+        _ = try await next.verifyBranch(entry.documents)
+        active = next
+        return next
+    }
+
+    private func proof(_ id: String, _ material: String) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: Data(material.utf8), using:
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: Data(id.utf8), info: Data("rollback".utf8), outputByteCount: 32)))
+    }
+
+    func prepare(_ archive: Data, material: String) async throws -> Preview {
+        try check()
+        busy = true
+        draft = nil
+        defer { busy = false }
+        let prior = try head.map { try Self.digest(folder($0.current)) }
+        let bundle = try OriginalBundle.decode(BackupContainer.open(archive, material: material))
+        guard !archive.dropFirst(8).prefix(12).elementsEqual(bundle.archive[8..<20]) else { throw FinanceError.corrupt }
+        let backup = try JSONDecoder().decode(AppleBackup.self, from: BackupContainer.open(bundle.archive, material: material))
+        let summary = try backup.inspect(scope: session.scope)
+        guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
+              summary.pendingCount == 0, backup.journal.bookID == book else { throw FinanceError.denied }
+        let id = financeID()
+        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: bundle.documents.keys.sorted())
+        let dir = try folder(entry)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let box = try AES.GCM.seal(JSONEncoder().encode(backup.journal), using: localKey(entry), authenticating: session.storageBinding)
+        guard let raw = box.combined else { throw FinanceError.corrupt }
+        try raw.write(to: dir.appendingPathComponent("journal"), options: .withoutOverwriting)
+        let next = try service(entry)
+        defer { next.session.revoke() }
+        try await next.installBranch(bundle.documents)
+        return try await stage(next, entry, prior, false)
+    }
+
+    func prepareRollback(material: String) async throws -> Preview {
+        try check()
+        draft = nil
+        guard let head, let entry = head.previous, entry.proof == proof(entry.id, material) else { throw FinanceError.denied }
+        busy = true
+        defer { busy = false }
+        let next = try service(entry)
+        defer { next.session.revoke() }
+        return try await stage(next, entry, Self.digest(folder(head.current)), true)
+    }
+
+    private func stage(_ next: FinanceService, _ entry: Entry, _ prior: Data?, _ rollback: Bool) async throws -> Preview {
+        let summary = try await next.verifyBranch(entry.documents)
+        let preview = Preview(token: financeID(), summary: summary, rollback: rollback)
+        draft = (preview, entry, prior, try Self.digest(folder(entry)), .now.advanced(by: .seconds(300)))
+        return preview
+    }
+
+    private static func digest(_ dir: URL) throws -> Data {
+        let attrs = try dir.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey])
+        guard attrs.isSymbolicLink != true else { throw FinanceError.corrupt }
+        if attrs.isRegularFile == true { return Data(SHA256.hash(data: try Data(contentsOf: dir))) }
+        guard attrs.isDirectory == true else { throw FinanceError.corrupt }
+        var rows = [[Data]]()
+        for name in try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() {
+            rows.append([Data(name.utf8), try digest(dir.appendingPathComponent(name))])
+        }
+        return Data(SHA256.hash(data: try JSONEncoder().encode(rows)))
+    }
+
+    func confirm(_ token: String, beforePublish: @Sendable () throws -> Void = {}) async throws {
+        try check()
+        guard let draft, draft.preview.token == token else { throw FinanceError.stale }
+        self.draft = nil
+        busy = true
+        defer { busy = false }
+        let next = try service(draft.next)
+        guard try await next.verifyBranch(draft.next.documents) == draft.preview.summary else { throw FinanceError.corrupt }
+        let updated = Head(current: draft.next, previous: head?.current)
+        let box = try AES.GCM.seal(JSONEncoder().encode(updated), using: key, authenticating: binding)
+        guard let raw = box.combined else { throw FinanceError.corrupt }
+        let pointer = root.appendingPathComponent("head")
+        try beforePublish()
+        try FinanceService.publishBranch(session) {
+            let actual = FileManager.default.fileExists(atPath: pointer.path) ? try Data(contentsOf: pointer) : nil
+            guard actual == stamp, try head.map({ try Self.digest(folder($0.current)) }) == draft.prior,
+                  try Self.digest(folder(draft.next)) == draft.target,
+                  !Task.isCancelled, ContinuousClock.now < draft.expires else { throw FinanceError.stale }
+            try raw.write(to: pointer, options: .atomic)
+            active?.session.revoke()
+            active = next
+            stamp = raw
+            head = updated
+        }
+    }
+}
+#endif

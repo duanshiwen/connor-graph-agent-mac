@@ -53,6 +53,57 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         return try await local.confirmFromNativeView(preview)
     }
 
+    func testWritableBranchRecovery() async throws {
+        let host = try service()
+        let dir = root.appendingPathComponent("isolated")
+        func coordinator() throws -> WritableBranches {
+            try WritableBranches(session: host.session, root: dir, master: master, book: seed.bookID)
+        }
+        func add(_ local: FinanceService) async throws {
+            let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 3800), Entry("bank", -3800)])
+            let command = Mutation(requestID: financeID(), bookID: seed.bookID, currency: .CNY,
+                                   changes: [Revision(txID: row.id, parent: nil, replacement: row)])
+            let preview = try await local.prepare(command)
+            _ = try await local.confirmFromNativeView(preview)
+        }
+        try await add(host)
+        let data = Data("synthetic".utf8)
+        let doc = try await host.prepareOriginal(data)
+        try await host.confirmOriginal(doc.id)
+        let backup = try await host.beginLocalBackup(includingOriginals: true)
+        let raw = try await host.confirmLocalBackup(id: backup.id, reentered: backup.material)
+        let branches = try coordinator()
+        XCTAssertThrowsError(try coordinator())
+        let first = try await branches.prepare(raw, material: backup.material)
+        try await branches.confirm(first.token)
+        let a = try await branches.current()
+        let original = try await a.readOriginal(doc.id)
+        XCTAssertEqual(original, data)
+        let stale = try await branches.prepare(raw, material: backup.material)
+        try await add(a)
+        do { try await branches.confirm(stale.token); XCTFail() } catch {}
+        let fault = try await branches.prepare(raw, material: backup.material)
+        do { try await branches.confirm(fault.token) { throw FinanceError.denied }; XCTFail() } catch {}
+        try await add(a)
+        let second = try await branches.prepare(raw, material: backup.material)
+        try await branches.confirm(second.token)
+        do { try await add(a); XCTFail() } catch {}
+        try await branches.close()
+        let fresh = try coordinator()
+        let b = try await fresh.current()
+        let after = try await b.snapshot()
+        XCTAssertEqual(after.history.count, 1)
+        do { _ = try await fresh.prepareRollback(material: "wrong"); XCTFail() } catch {}
+        let rollback = try await fresh.prepareRollback(material: backup.material)
+        XCTAssertEqual(rollback.summary.operationCount, 3)
+        try await fresh.confirm(rollback.token)
+        let c = try await fresh.current()
+        try await add(c)
+        let final = try await c.snapshot()
+        XCTAssertEqual(final.history.count, 4)
+        try await fresh.close()
+    }
+
     func testEncryptedEntityResolutionRechecksChangedHeads() async throws {
         let local = try service(), access = grant(local)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

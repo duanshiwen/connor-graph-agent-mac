@@ -1419,6 +1419,32 @@ actor FinanceService {
         }
     }
 
+    #if FINANCE_ISOLATED_TESTS
+    static func publishBranch(_ session: FinanceSession, _ body: () throws -> Void) throws {
+        try publication.withLock { try session.authorized(writing: true, body) }
+    }
+
+    func installBranch(_ documents: [String: Data]) throws {
+        let store = try originals()
+        for (id, data) in documents {
+            let package = try FinanceBlob.seal(data, scope: store.scope, contentKey: store.contentKey, originalID: id)
+            try session.authorized(writing: true) { try store.commit(package, reuse: nil, independent: true) }
+            guard try readOriginal(id) == data else { throw FinanceError.corrupt }
+        }
+    }
+
+    func verifyBranch(_ expected: [String]) throws -> BackupSummary {
+        let ids = try originalIDs()
+        guard Set(expected).isSubset(of: ids) else { throw FinanceError.corrupt }
+        for id in ids { _ = try readOriginal(id) }
+        let summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
+                                        epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
+        guard summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty, !summary.missingMappings,
+              !summary.missingSourceKey, summary.pendingCount == 0 else { throw FinanceError.denied }
+        return summary
+    }
+    #endif
+
     private func originals() throws -> OriginalStore {
         guard let state, let key else { throw FinanceError.locked }
         let context = try JSONEncoder().encode(["finance_original_local_v1", session.scope.owner,

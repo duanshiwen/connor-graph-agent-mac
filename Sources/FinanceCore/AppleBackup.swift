@@ -115,6 +115,9 @@ struct AppleBackup: Codable {
     private let schema, user, epoch, status: String
     let journal: Journal
     private let sourceKey: Data?
+    #if FINANCE_ISOLATED_TESTS
+    var branchSource: Data? { sourceKey }
+    #endif
     private let missingDocuments: [String]
     private let missingMappings: Bool
     // Absent in legacy archives, whose manifest accumulated every claim revision.
