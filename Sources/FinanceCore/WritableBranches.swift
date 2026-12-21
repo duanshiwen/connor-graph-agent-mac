@@ -9,6 +9,7 @@ actor WritableBranches {
         let id: String
         let source, proof: Data
         let documents: [String]
+        let frozen: FrozenEntityEvidence?
     }
     private struct Head: Codable {
         let current: Entry
@@ -91,8 +92,9 @@ actor WritableBranches {
         let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: raw), using: localKey(entry), authenticating: session.storageBinding)
         let journal = try JSONDecoder().decode(Journal.self, from: bytes).verifiedReplay()
         guard journal.bookID == book, entry.source.count == 32 else { throw FinanceError.denied }
+        try entry.frozen?.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
         return FinanceService(isolated: journal, file: file, session: try session.bookSession(),
-                              sourceKey: SymmetricKey(data: entry.source), testKey: localKey(entry), recoveredLocalOnly: true)
+                              sourceKey: SymmetricKey(data: entry.source), testKey: localKey(entry), recoveredLocalOnly: true, frozen: entry.frozen)
     }
 
     func current() async throws -> FinanceService {
@@ -128,7 +130,7 @@ actor WritableBranches {
         guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
               backup.journal.bookID == book else { throw FinanceError.denied }
         let id = financeID()
-        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: bundle.documents.keys.sorted())
+        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: bundle.documents.keys.sorted(), frozen: backup.frozen)
         let dir = try folder(entry)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let box = try AES.GCM.seal(JSONEncoder().encode(backup.journal), using: localKey(entry), authenticating: session.storageBinding)
@@ -184,7 +186,7 @@ actor WritableBranches {
             defer { check.session.revoke() }
             let summary = try await check.verifyBranch(previous.documents)
             prior = Entry(id: previous.id, source: previous.source, proof: previous.proof,
-                          documents: summary.originalIDs ?? previous.documents)
+                          documents: summary.originalIDs ?? previous.documents, frozen: previous.frozen)
         }
         let updated = Head(current: draft.next, previous: prior)
         let box = try AES.GCM.seal(JSONEncoder().encode(updated), using: key, authenticating: binding)

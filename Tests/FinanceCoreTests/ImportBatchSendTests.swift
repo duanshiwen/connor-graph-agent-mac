@@ -53,6 +53,31 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         return try await local.confirmFromNativeView(preview)
     }
 
+    func testPendingEntitiesRemainOpaqueAndDormantThroughBranchReexport() async throws {
+        let host = try service(), access = grant(host)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self, from: Data(contentsOf: url))
+        let body = try JSONEncoder().encode(sample.operations[0])
+        let first = try await host.prepareEntity(body, access: access)
+        let packet = try await host.confirmEntity(first.ticket, access: access)
+        let backup = try await host.beginLocalBackup(includingOriginals: true)
+        XCTAssertEqual(backup.preview.frozenCount, 1)
+        let archive = try await host.confirmLocalBackup(id: backup.id, reentered: backup.material)
+        let lab = try WritableBranches(session: host.session, root: root.appendingPathComponent("branches"),
+                                       master: master, book: seed.bookID)
+        let preview = try await lab.prepare(archive, material: backup.material)
+        XCTAssertEqual(preview.summary.frozenCount, 1)
+        try await lab.confirm(preview.token)
+        let active = try await lab.current()
+        let copy = try await active.beginLocalBackup()
+        let sealed = try await active.confirmLocalBackup(id: copy.id, reentered: copy.material)
+        let payload = try JSONDecoder().decode(AppleBackup.self, from: BackupContainer.open(sealed, material: copy.material))
+        XCTAssertEqual(payload.frozen?.packets, [packet])
+        let queue = try await active.inboxSnapshot()
+        XCTAssertNil(queue.pendingEntities)
+        try await lab.close()
+    }
+
     func testPendingHistoryDoesNotAuthorizeDeliveryAfterRecovery() async throws {
         let host = try service()
         let row = try Posting(id: financeID(), business_date: "2024-02-29", entries: [Entry("food", 500), Entry("bank", -500)])

@@ -247,10 +247,12 @@ actor FinanceService {
     private var explanationDraft: ExplanationPreview?
     private var explanationFlight: ExplanationPreview?
     private var recoveredLocalOnly = false
+    private var frozenEvidence: FrozenEntityEvidence?
     init(isolated: Journal, file: URL, session: FinanceSession, sourceKey: SymmetricKey? = nil, testKey: SymmetricKey = SymmetricKey(size: .bits256),
-          recoveredLocalOnly: Bool = false, explanation: ExplanationAdapter? = nil,
+          recoveredLocalOnly: Bool = false, frozen: FrozenEntityEvidence? = nil, explanation: ExplanationAdapter? = nil,
           now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.recoveredLocalOnly = recoveredLocalOnly
+        frozenEvidence = frozen
         explanationAdapter = explanation
         self.session = session
         self.sourceKey = sourceKey
@@ -1578,8 +1580,9 @@ actor FinanceService {
         let ids = try originalIDs()
         guard Set(expected).isSubset(of: ids) else { throw FinanceError.corrupt }
         for id in ids { _ = try readOriginal(id) }
-        let summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
+        var summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
                                         epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
+        summary.frozenCount = frozenEvidence?.packets.count ?? 0
         guard summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty, !summary.missingMappings,
               !summary.missingSourceKey else { throw FinanceError.denied }
         return summary
@@ -1884,7 +1887,18 @@ actor FinanceService {
         return WalletReview(rows: rows, approval: approval, previous: previous)
     }
 
+    private func entityEvidence(_ book: String) throws -> FrozenEntityEvidence? {
+        #if FINANCE_ISOLATED_TESTS
+        if recoveredLocalOnly { return frozenEvidence }
+        guard FileManager.default.fileExists(atPath: file.appendingPathExtension("inbox").path) else { return nil }
+        let packets = try inboxSnapshot().pendingEntities?[book] ?? []
+        if !packets.isEmpty { return try FrozenEntityEvidence(book: book, packets: packets) }
+        #endif
+        return nil
+    }
+
     struct BackupDraft: Sendable {
+        fileprivate let frozen: FrozenEntityEvidence?
         let id, material: String
         let preview: BackupSummary
         fileprivate let expires: ContinuousClock.Instant
@@ -1896,9 +1910,11 @@ actor FinanceService {
         let journal = try snapshot().verifiedReplay()
         let ids = try includingOriginals ? originalIDs() : nil
         guard (ids?.count ?? 0) <= 4096 else { throw FinanceError.invalid }
-        let info = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
+        var info = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
                                      epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
-        let draft = BackupDraft(id: financeID(), material: BackupContainer.newRecoveryMaterial(),
+        let evidence = try entityEvidence(journal.bookID)
+        info.frozenCount = evidence?.packets.count ?? 0
+        let draft = BackupDraft(frozen: evidence, id: financeID(), material: BackupContainer.newRecoveryMaterial(),
                                 preview: info, expires: now().advanced(by: .seconds(300)))
         try session.authorized(writing: true) { backupDraft = draft }
         return draft
@@ -1911,7 +1927,8 @@ actor FinanceService {
         portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
-        let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey)
+        guard try entityEvidence(state.bookID) == draft.frozen else { throw FinanceError.stale }
+        let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey, frozen: draft.frozen)
         var archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
         if let ids = draft.preview.originalIDs {
             guard try ids == originalIDs() else { throw FinanceError.stale }
@@ -2059,9 +2076,11 @@ actor FinanceService {
         var preview = try payload.inspect(scope: session.scope)
         if let originals {
             guard payload.journal.bookID == state?.bookID else { throw FinanceError.denied }
+            let count = preview.frozenCount
             preview = try BackupSummary(journal: payload.journal, sourceAvailable: !preview.missingSourceKey,
                                         epoch: preview.epoch, olderEpoch: preview.olderEpoch,
                                         originalIDs: originals.keys.sorted())
+            preview.frozenCount = count
         }
         let id = financeID()
         let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals)

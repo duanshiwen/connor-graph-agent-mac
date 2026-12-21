@@ -5,6 +5,7 @@ struct BackupSummary: Sendable, Equatable {
     let epoch: String
     let olderEpoch: Bool
     let currency: Currency
+    var frozenCount = 0
     let operationCount, postingCount, pendingCount: Int
     let timeline: [HistoryItem]
     let outstanding: [String: Int64]
@@ -111,7 +112,37 @@ struct BackupSummary: Sendable, Equatable {
 
 // This payload is encoded only inside CNFB0001. No session, Keychain data,
 // device credentials, approvals, file handles or resume tokens are included.
+// The archive authenticates this ordered evidence. It carries no sending credentials.
+struct FrozenEntityEvidence: Codable, Equatable, Sendable {
+    let book: String
+    let packets: [FinanceRecord]
+    let digest: Data
+
+    init(book: String, packets: [FinanceRecord]) throws {
+        self.book = book
+        self.packets = packets
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys,.withoutEscapingSlashes]
+        digest = Data(SHA256.hash(data: try encoder.encode(packets)))
+    }
+
+    func verify(_ expected: String, owner: String, epoch: String) throws {
+        guard book == expected, (1...4096).contains(packets.count),
+              Set(packets.map(\.recordId)).count == packets.count,
+              try FrozenEntityEvidence(book: book, packets: packets) == self else { throw FinanceError.corrupt }
+        for record in packets {
+            let box = record.envelope
+            _ = try FinanceRecord.aad(owner: owner, epoch: epoch, record: record.recordId, version: box.keyVersion)
+            guard box.alg == "A256GCM", box.ciphertext.utf8.count <= 1_048_576,
+                  let nonce = Data(base64Encoded: box.nonce), nonce.count == 12,
+                  let bytes = Data(base64Encoded: box.ciphertext), bytes.count > 16,
+                  bytes.base64EncodedString() == box.ciphertext else { throw FinanceError.corrupt }
+        }
+    }
+}
+
 struct AppleBackup: Codable {
+    let frozen: FrozenEntityEvidence?
     private let schema, user, epoch, status: String
     let journal: Journal
     private let sourceKey: Data?
@@ -123,7 +154,9 @@ struct AppleBackup: Codable {
     // Absent in legacy archives, whose manifest accumulated every claim revision.
     private let documentIndexVersion: Int?
 
-    init(scope: FinanceSession.Scope, journal: Journal, sourceKey: SymmetricKey?) throws {
+    init(scope: FinanceSession.Scope, journal: Journal, sourceKey: SymmetricKey?, frozen: FrozenEntityEvidence? = nil) throws {
+        self.frozen = frozen
+        try frozen?.verify(journal.bookID, owner: scope.owner, epoch: scope.epoch)
         guard let owner = Int64(scope.owner), owner > 0, String(owner) == scope.owner,
               sourceKey == nil || sourceKey?.bitCount == 256 else { throw FinanceError.invalid }
         self.schema = "connor.apple.journal.v1"
@@ -145,6 +178,7 @@ struct AppleBackup: Codable {
               let archived = Int64(epoch), archived > 0, String(archived) == epoch,
               let current = Int64(scope.epoch), archived <= current,
               sourceKey == nil || sourceKey?.count == 32 else { throw FinanceError.denied }
+        try frozen?.verify(journal.bookID, owner: user, epoch: epoch)
         let rebuilt = try journal.verifiedReplay()
         for operation in rebuilt.importBatches {
             guard let receipt = operation.command.walletImport, let map = receipt.savedMapping else { continue }
@@ -153,8 +187,9 @@ struct AppleBackup: Codable {
                 throw FinanceError.corrupt
             }
         }
-        let summary = try BackupSummary(journal: rebuilt, sourceAvailable: sourceKey != nil,
+        var summary = try BackupSummary(journal: rebuilt, sourceAvailable: sourceKey != nil,
                                         epoch: epoch, olderEpoch: archived < current)
+        summary.frozenCount = frozen?.packets.count ?? 0
         let expected: [String]
         switch documentIndexVersion {
         case nil:
