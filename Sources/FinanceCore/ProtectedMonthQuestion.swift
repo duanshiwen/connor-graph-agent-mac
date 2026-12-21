@@ -18,7 +18,7 @@ actor ProtectedMonthQuestion {
         }
     }
     enum Metric:String,CaseIterable,Sendable {
-        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",saving="期末预留"
+        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留"
     }
     private struct Request {
         let identity:UUID?
@@ -84,7 +84,7 @@ actor ProtectedMonthQuestion {
                 guard rows.indices.contains(start) else { throw FinanceError.invalid }
                 result=prefix+" · 第 \(request.page) 页\n"+rows.dropFirst(start).prefix(20).joined(separator:"\n")
             }
-        } else if let amount=EntityStream.Month.Metric(rawValue:metric.rawValue) {
+        } else if let amount=EntityStream.Month.Metric(rawValue:metric.rawValue),report.available(amount) {
             if request.page==0 {
                 result=prefix+"\n"+String(report.amount(amount))
             } else {

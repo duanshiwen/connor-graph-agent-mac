@@ -598,6 +598,15 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         rows.append(try JSONEncoder().encode(change))
         XCTAssertEqual(try EntityLedger(view()).totals.balances["loan"],0)
         XCTAssertEqual(try EntityLedger(view()).totals.knownAssets,355)
+        let month=try view().month("2024-02")
+        XCTAssertEqual(month.amount(.debt),0)
+        let payment=EntityEntry(kind:.transfer,date:"2024-03-01",funding:"bank",other:"loan",minor:"10")
+        rows.append(try JSONEncoder().encode(payment.edit(view(),journal:seed)))
+        let nextMonth=try view().month("2024-03")
+        XCTAssertEqual(nextMonth.amount(.debt),-10)
+        XCTAssertEqual(nextMonth.contributions[.debt]?.map(\.amount).sorted(),[-1000,-10,1000])
+        XCTAssertEqual(try view().month("2024-02").amount(.debt),0)
+        rows.removeLast()
         XCTAssertThrowsError(try EntityEntry.repayment(view(),revised,correcting:true))
         let cancel=try EntityEntry(kind:.void,original:id).edit(view(),journal:seed)
         rows.append(try JSONEncoder().encode(cancel))
@@ -895,6 +904,22 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         print("Accepted portable monthly versions")
     }
 
+    func testDefaultDiagnosticsNeverIncludePrivateFinanceFields() throws {
+        let marker="SYNTHETIC_LEDGER_6d74"
+        let row=EntityStream.Cell(kind:"posting",value:marker,operation:marker)
+        let record=FinanceRecord(recordId:marker,envelope:.init(alg:"A256GCM",keyVersion:"1",nonce:marker,ciphertext:marker))
+        let posting=Posting(id:marker,business_date:"2024-02-29",entries:[],note:marker)
+        for value:Any in [row as Any,record,record.envelope,posting,EntityStream.Edit.Body(changes:[[marker]])] {
+            var detail=""
+            dump(value,to:&detail)
+            for text in [String(describing:value),String(reflecting:value),detail] {
+                XCTAssertFalse(text.contains(marker))
+            }
+        }
+        XCTAssertEqual(try JSONDecoder().decode(FinanceRecord.self,from:JSONEncoder().encode(record)),record)
+        XCTAssertEqual(try JSONDecoder().decode(Posting.self,from:JSONEncoder().encode(posting)),posting)
+    }
+
     func testProofNeedsLocalOriginalOnWritableSwitch() async throws {
         let host=try service(),access=grant(host)
         let setup=try await host.prepareSharedEntry(.init(kind:.setup),access:access)
@@ -992,6 +1017,60 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let original=Set(rows)
             let decisions=try codec.open(copies[0],material:material).filter { !original.contains($0) }
             XCTAssertEqual(decisions.count,7)
+            let authors=["windows","android","harmony","linux","mac","ios"]
+            let recordKey=SymmetricKey(data:Data(repeating:10,count:32))
+            func edits(_ index:Int) throws -> [Data] {
+                let added=try codec.open(copies[index],material:material).filter { !original.contains($0) }
+                return try added.sorted {
+                    try EntityStream.parse($0,book:seed.bookID).affected_ids[0] < EntityStream.parse($1,book:seed.bookID).affected_ids[0]
+                }
+            }
+            if let output=env["CONNOR_OPS_OUTPUT"] {
+                let index=try XCTUnwrap(authors.firstIndex(of:env["CONNOR_PROOF_WRITER"] ?? ""))
+                let own=try edits(index)
+                XCTAssertEqual(own.count,7)
+                let batch=try own.map { try FinanceRecord.seal($0,owner:"42",epoch:"1",version:"1",key:recordKey) }
+                XCTAssertEqual(try batch.map { try $0.open(owner:"42",epoch:"1",key:recordKey) },own)
+                try JSONEncoder().encode(batch).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+            }
+            if let path=env["CONNOR_COMBINED_OPS"] {
+                let client=try service(at:root.appendingPathComponent(financeID()))
+                let access=ImportSendAccess(session:client.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                            enabled:true,version:1,keys:["1":recordKey])
+                var cursor=0
+                func deliver(_ records:[FinanceRecord]) async throws {
+                    let start=cursor
+                    let peer=financeID()
+                    var delivered=[FinanceInbox.Delivery]()
+                    for record in records {
+                        cursor+=1
+                        delivered.append(.init(cursor:String(cursor),deviceId:peer,recordId:record.recordId,envelope:record.envelope))
+                    }
+                    let page=FinanceInbox.Page(records:delivered,nextCursor:String(cursor),highWater:String(cursor),hasMore:false)
+                    try await client.receivePage(scope:client.session.scope,after:String(start),data:JSONEncoder().encode(page))
+                }
+                var incoming=[Data]()
+                for (index,name) in authors.enumerated() {
+                    let file=URL(fileURLWithPath:path).appendingPathComponent(name+".json")
+                    let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                    let opened=try batch.map { try $0.open(owner:"42",epoch:"1",key:recordKey) }
+                    XCTAssertEqual(opened,try edits(index))
+                    incoming+=opened
+                    try await deliver(Array(batch.reversed()))
+                }
+                XCTAssertEqual(try EntityStream.replay(incoming,book:seed.bookID).waiting.count,42)
+                try await deliver(rows.map { try FinanceRecord.seal($0,owner:"42",epoch:"1",version:"1",key:recordKey) })
+                XCTAssertEqual(try EntityStream.replay(incoming+rows+incoming,book:seed.bookID).conflicts.count,7)
+                for raw in decisions {
+                    let chosen=try EntityStream.parse(raw,book:seed.bookID)
+                    let before=try await client.inspectEntities(access)
+                    let pick=try await client.prepareCombined([chosen.affected_ids[0]:chosen.op_id],displayed:before,access:access)
+                    _=try await client.confirmEntity(pick.ticket,access:access)
+                }
+                let result=try await client.inspectEntities(access)
+                XCTAssertEqual(try EntityLedger(result).totals.knownAssets,345)
+                print("Accepted seven groups from 42 incremental deliveries")
+            }
             var unified=try codec.reconcileHistory(copies+[copies[0]],material:material).rows
             XCTAssertEqual(unified.count,111)
             for raw in decisions {
@@ -1022,6 +1101,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(revised.count,76)
         let ledger=try EntityLedger(EntityStream.replay(revised,book:seed.bookID))
         XCTAssertEqual(ledger.totals.knownAssets,345)
+        let statement=try EntityStream.replay(revised,book:seed.bookID).month("2024-02")
+        XCTAssertEqual(statement.amount(.debt),800)
+        XCTAssertEqual(statement.contributions[.debt]?.map(\.amount).sorted(),[-200,1000])
         XCTAssertEqual(ledger.totals.expense,155)
         XCTAssertEqual(ledger.savings["bank"]?.suspended,true)
         XCTAssertEqual(ledger.proofs.values.first?.stale,false)

@@ -194,13 +194,18 @@ struct EntityStream: Equatable, Sendable {
         let totals: Statement
         let rows: [String:Cell]
         enum Metric: String, CaseIterable, Sendable {
-            case income = "当月收入", expense = "当月费用", surplus = "当月结余", net = "期末净资产"
+            case income = "当月收入", expense = "当月费用", surplus = "当月结余", net = "期末净资产", debt = "期末欠款"
         }
         struct Contribution: Equatable, Sendable {
             let id, day, operation: String
             let amount: Int64
         }
         let contributions: [Metric:[Contribution]]
+        let unknownDebt:Bool
+        func available(_ metric:Metric)->Bool {
+            if metric == .net { return totals.missingOpenings.isEmpty }
+            return metric != .debt || !unknownDebt
+        }
         let claimSummary: String
         let positions: String
         let currency:Currency
@@ -256,6 +261,7 @@ struct EntityStream: Equatable, Sendable {
             case .expense: totals.expense
             case .surplus: totals.surplus
             case .net: totals.knownAssets
+            case .debt: totals.debt
             }
         }
         func changes(from previous: Month?) -> [String] {
@@ -274,16 +280,19 @@ struct EntityStream: Equatable, Sendable {
         var evidence = [Month.Metric:[Month.Contribution]]()
         for tx in ledger.transactions where tx.business_date < end {
             guard let op = values[tx.id]?.operation else { throw FinanceError.corrupt }
-            var income = Decimal.zero, expense = Decimal.zero, net = Decimal.zero
+            var income = Decimal.zero, expense = Decimal.zero, net = Decimal.zero, debt = Decimal.zero
             for line in tx.entries {
                 switch ledger.accounts[line.account] {
-                case .asset, .liability: net += Decimal(line.amount)
+                case .asset: net += Decimal(line.amount)
+                case .liability:
+                    net += Decimal(line.amount)
+                    debt -= Decimal(line.amount)
                 case .expense where keys.contains(tx.id): expense += Decimal(line.amount)
                 case .income where keys.contains(tx.id): income -= Decimal(line.amount)
                 default: break
                 }
             }
-            let parts: [Month.Metric:Decimal] = [.income: income, .expense: expense, .surplus: income-expense, .net: net]
+            let parts: [Month.Metric:Decimal] = [.income: income, .expense: expense, .surplus: income-expense, .net: net, .debt: debt]
             for (metric, value) in parts where value != 0 {
                 evidence[metric, default: []].append(.init(id: tx.id, day: tx.business_date, operation: op, amount: try checked(value)))
             }
@@ -321,11 +330,13 @@ struct EntityStream: Equatable, Sendable {
                 tx.business_date>=end && tx.entries.contains(where:{ $0.account==account })
             }) { savings[account]?.suspended=true }
         }
+        let totals=try ledger.statement(from:period+"-01",until:end,liquid:[])
         let report = Month(period: period, operations: history.keys.sorted(),
-            totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
-            rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary, positions:EntityLedger.describePositions(positions), currency:ledger.currency,
+            totals: totals,
+            rows: values.filter { keys.contains($0.key) }, contributions: evidence,
+            unknownDebt: totals.missingOpenings.contains(where:{ledger.accounts[$0] == .liability}), claimSummary: projection.claimSummary, positions:EntityLedger.describePositions(positions), currency:ledger.currency,
             eligible:projection.suspended.isEmpty ? eligible : [], allocations:details, dues:projection.dues,savings:savings)
-        for metric in Month.Metric.allCases {
+        for metric in Month.Metric.allCases where report.available(metric) {
             let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
             guard sum == Decimal(report.amount(metric)) else { throw FinanceError.corrupt }
         }

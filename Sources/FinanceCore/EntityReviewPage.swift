@@ -66,13 +66,14 @@ struct EntityMonthAmounts: View {
             DisclosureGroup("期末应收复核") { Text(report.claimSummary).textSelection(.enabled) }
         }
         ForEach(EntityStream.Month.Metric.allCases, id: \.self) { metric in
-            DisclosureGroup("\(metric.rawValue) \(report.amount(metric))") {
+            if !report.available(metric) { Text(metric.rawValue+" · 期初未知，请先核对") }
+            else { DisclosureGroup("\(metric.rawValue) \(report.amount(metric))") {
                 let rows = report.contributions[metric] ?? []
                 if rows.isEmpty { Text("没有非零分录") }
                 ForEach(rows, id: \.id) { row in
                     Text("\(row.day) · \(row.amount)\n流水 \(row.id)\n操作 \(row.operation)")
                 }
-            }
+            } }
         }
     }
 }

@@ -7,7 +7,7 @@ struct EntityProof: Sendable {
     var stale=false
     var tx:String { fields[0] }
     var version:String? { fields.count==4 ? fields[3] : nil }
-    var description:String {
+    var protectedSummary:String {
         let state=version==nil ? "已解绑" : stale ? "流水版本已变，请重新核对" : "原件未核验"
         return "流水 \(tx) · \(fields[2]) 字节 · 摘要 \(fields[1].prefix(12)) · "+state
     }

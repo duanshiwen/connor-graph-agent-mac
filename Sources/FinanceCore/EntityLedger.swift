@@ -64,7 +64,7 @@ struct EntityLedger: Sendable {
 
     private(set) var positions=[String:EntityPosition]()
     private(set) var proofs=[String:EntityProof]()
-    var proofSummary:String { proofs.keys.sorted().compactMap { id in proofs[id].map { id+" · "+$0.description } }.joined(separator:"\n") }
+    var proofSummary:String { proofs.keys.sorted().compactMap { id in proofs[id].map { id+" · "+$0.protectedSummary } }.joined(separator:"\n") }
     private(set) var savings=[String:EntitySaving]()
     var savingSummary:String { savings.keys.sorted().compactMap { savings[$0]?.summary }.joined(separator:"\n") }
     private(set) var dues=[String:EntityDue]()
