@@ -31,6 +31,15 @@ struct MonthReport: Codable, Equatable, Identifiable, Sendable {
     }
     var translation: Translation?
 
+    var fxExplanation: String? {
+        guard currency != inputs.display, let fx = translation, let net = fx.closing, let start = fx.opening,
+              let book = fx.bookChange, let gain = fx.valuation, let difference = fx.difference else { return nil }
+        let unit = inputs.display
+        return "\(inputs.month) · \(id) · \(unit.rawValue)\n折算差额 \(unit.display(difference))"
+            + "\n期末 \(unit.display(net)) − 期初 \(unit.display(start)) − 账面变动 (\(unit.display(book))) − 估值变动 (\(unit.display(gain)))。"
+            + "\n账面变动按发生日逐行折算。请在本版查看汇率、持仓和流水依据。"
+    }
+
     func inputsForRecalculation(in journal: Journal) -> Inputs {
         var next = inputs
         if journal.investments.contains(where: { ($0.trade?.date ?? until) < until }) {

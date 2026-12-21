@@ -21,6 +21,9 @@ struct ReportsView: View {
                 ForEach(journal.reports) { report in
                     DisclosureGroup(report.inputs.month + " · " + String(report.id.prefix(8))) {
                         ReportDetail(report: report, journal: journal)
+                        if report.fxExplanation != nil {
+                            FXQuestionView(service:service,journal:journal,report:report)
+                        }
                         Button("保留原版并重新计算") {
                             var inputs = report.inputsForRecalculation(in: journal)
                             inputs.previous = report.id
@@ -30,6 +33,35 @@ struct ReportsView: View {
                 }
             }
         }
+    }
+}
+
+private struct FXQuestionView: View {
+    let service:FinanceService
+    let journal:Journal
+    let report:MonthReport
+    @State private var answer = ""
+    @State private var generation = UUID()
+    @Environment(\.scenePhase) private var phase
+    private func clear() { generation = UUID(); answer = "" }
+
+    var body: some View {
+        Button("仅授权本次本机解释这版折算差额") {
+            clear()
+            let token = generation
+            Task { @MainActor in
+                do {
+                    let grant = try await service.authorizeFXFromNativeView(report,revision:journal.history.count)
+                    guard generation == token, phase == .active else { return }
+                    let detail = try await service.oneTimeFXAnswer(grant)
+                    if generation == token, phase == .active { answer = detail }
+                } catch {
+                    if generation == token { answer = "本次核对未完成，请重新查看已保存的月报。" }
+                }
+            }
+        }.frame(minHeight:48).onDisappear { clear() }
+            .onChange(of:phase) { clear() }.onChange(of:journal.history.count) { clear() }
+        if !answer.isEmpty { Text(answer).privacySensitive() }
     }
 }
 

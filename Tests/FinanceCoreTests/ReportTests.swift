@@ -20,7 +20,7 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testInvestmentTranslationAcrossLiquidation() throws {
+    func testInvestmentTranslationAcrossLiquidation() async throws {
         struct Sample: Decodable {
             let base,display:Currency
             let rates,events:[[String]]
@@ -77,6 +77,24 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         try check(march,f.march)
         let replay=try JSONDecoder().decode(Journal.self,from:JSONEncoder().encode(j)).verifiedReplay()
         XCTAssertEqual(replay.reports.first,frozen)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at:file) }
+        let scope=FinanceSession.Scope(owner:"42",device:"d",session:"s",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let service=FinanceService(isolated:replay,file:file,session:session,testKey:SymmetricKey(size:.bits256))
+        let revision=replay.history.count
+        let ticket=try await service.authorizeFXFromNativeView(frozen,revision:revision)
+        let answer=try await service.oneTimeFXAnswer(ticket)
+        XCTAssertTrue(answer.contains("40.77"))
+        XCTAssertTrue(answer.contains(frozen.id))
+        do { _ = try await service.oneTimeFXAnswer(ticket); XCTFail() } catch FinanceError.denied {}
+        do { _ = try await service.authorizeFXFromNativeView(march,revision:revision); XCTFail() } catch FinanceError.stale {}
+        let cancelled=try await service.authorizeFXFromNativeView(frozen,revision:revision)
+        await service.cancel()
+        do { _ = try await service.oneTimeFXAnswer(cancelled); XCTFail() } catch FinanceError.denied {}
+        let revoked=try await service.authorizeFXFromNativeView(frozen,revision:revision)
+        await service.lock()
+        do { _ = try await service.oneTimeFXAnswer(revoked); XCTFail() } catch {}
         XCTAssertNil(missing.translatedClosing)
     }
 

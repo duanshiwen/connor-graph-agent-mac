@@ -1781,6 +1781,7 @@ actor FinanceService {
         #endif
         cards.removeAll()
         summaryGrant = nil
+        fxQuestion = nil
         localQuestion = nil
     }
 
@@ -1790,11 +1791,43 @@ actor FinanceService {
     func failSummaryForTesting(_ text: String) { injectedError = text }
     #endif
 
+    private var fxQuestion: (ticket:String, report:String, book:String, revision:Int, expires:ContinuousClock.Instant)?
+
+    func authorizeFXFromNativeView(_ report:MonthReport, revision:Int) throws -> String {
+        fxQuestion = nil
+        localQuestion = nil
+        let journal = try snapshot()
+        guard journal.bookID == report.bookID, journal.history.count == revision,
+              journal.history[report.id]?.command.report == report,
+              report.currency != report.inputs.display, report.translation?.difference != nil,
+              !Task.isCancelled else { throw FinanceError.stale }
+        return try session.authorized {
+            let ticket = financeID()
+            fxQuestion = (ticket,report.id,journal.bookID,revision,now().advanced(by:.seconds(60)))
+            return ticket
+        }
+    }
+
+    func oneTimeFXAnswer(_ ticket:String) throws -> String {
+        guard let grant = fxQuestion, grant.ticket == ticket else { throw FinanceError.denied }
+        fxQuestion = nil
+        let journal = try snapshot()
+        guard journal.bookID == grant.book, journal.history.count == grant.revision,
+              let snapshot = journal.history[grant.report]?.command.report,
+              let result = snapshot.fxExplanation else { throw FinanceError.stale }
+        return try session.authorized {
+            try checkCurrentFile()
+            guard !Task.isCancelled, now() < grant.expires else { throw FinanceError.stale }
+            return result
+        }
+    }
+
     private var localQuestion: (ticket: String, metric: LocalMetric, month: String, book: String,
                                 revision: Int, expires: ContinuousClock.Instant)?
 
     func authorizeLocalQuestionFromNativeView(_ metric: LocalMetric, month: String, book: String, revision: Int) throws -> String {
         localQuestion = nil
+        fxQuestion = nil
         let journal = try snapshot()
         guard journal.bookID == book, journal.history.count == revision, !Task.isCancelled,
               validDate(month + "-01") else { throw FinanceError.stale }
@@ -1910,6 +1943,7 @@ actor FinanceService {
     }
 
     func cancel() {
+        fxQuestion = nil
         localQuestion = nil
         #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
