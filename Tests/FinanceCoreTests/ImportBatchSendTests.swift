@@ -505,6 +505,54 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testSharedRepayment() throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let folder=env["CONNOR_REPAYMENT_PATH"] else { return }
+        let key=SymmetricKey(data:Data(repeating:10,count:32))
+        func load(_ name:String) throws -> [Data] {
+            let file=URL(fileURLWithPath:folder).appendingPathComponent(name+".json")
+            let records=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+            return try records.map { try $0.open(owner:"42",epoch:"1",key:key) }
+        }
+        var rows=try load("base")
+        func view() throws -> EntityStream { try EntityStream.replay(rows,book:seed.bookID) }
+        let initial=try view()
+        let n=env["CONNOR_REPAYMENT_WRITER"]=="ios" ? 250 : 240
+        let fields=["2024-02","2024-02-29","bank","loan",String(n),"interest","30","fees","5"]
+        let edit=try EntityEntry.repayment(initial,fields)
+        let id=edit.affected_ids[0]
+        for (i,v) in [(4,"1001"),(4,"0"),(7,"interest"),(6,"-1")] {
+            var bad=fields
+            bad[i]=v
+            XCTAssertThrowsError(try EntityEntry.repayment(initial,bad))
+        }
+        let own=try JSONEncoder().encode(edit)
+        if env["CONNOR_REPAYMENT_EXPORT"] != nil {
+            rows.append(own)
+        } else {
+            for name in ["windows","android","linux","harmony","mac","ios"] { rows += try load(name) }
+            let mixed=try view()
+            let chosen=try EntityStream.parse(rows[11],book:seed.bookID)
+            XCTAssertEqual(mixed.heads[id]?.count,6)
+            rows.append(try JSONEncoder().encode(mixed.combine([id:chosen.op_id],book:seed.bookID)))
+            XCTAssertEqual(rows.count,18)
+            XCTAssertEqual(try EntityLedger(view()).totals.balances["loan"],-800)
+        }
+        let totals=try EntityLedger(view()).totals
+        XCTAssertEqual(totals.expense,155)
+        XCTAssertEqual(totals.knownAssets,345)
+        XCTAssertThrowsError(try EntityEntry.repayment(view(),fields))
+        let cancel=try EntityEntry(kind:.void,original:id).edit(view(),journal:seed)
+        rows.append(try JSONEncoder().encode(cancel))
+        XCTAssertThrowsError(try EntityEntry.repayment(view(),fields))
+        XCTAssertEqual(try EntityLedger(view()).totals.knownAssets,380)
+        if let output=env["CONNOR_REPAYMENT_EXPORT"] {
+            let record=try FinanceRecord.seal(own,owner:"42",epoch:"1",version:"1",key:key)
+            try JSONEncoder().encode([record]).write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+        }
+        print("Accepted shared repayment")
+    }
+
     func testSharedSavings() throws {
         let env=ProcessInfo.processInfo.environment
         guard let folder=env["CONNOR_SAVING_PATH"],let month=env["CONNOR_MONTH_INTEROP"] else { return }

@@ -25,7 +25,7 @@ struct EntityEntry: Sendable {
     var archived = false
 
     static func identity(_ book: String, _ type: String, _ key: String) throws -> String {
-        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule","budget","claim","due","position","saving"].contains(type),
+        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule","budget","claim","due","position","saving","repayment"].contains(type),
               !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               key.utf8.elementsEqual(key.precomposedStringWithCanonicalMapping.utf8),
               key.rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
@@ -74,6 +74,43 @@ struct EntityEntry: Sendable {
                      body: .init(changes: [[id,"budget",old?.operation ?? "",value]]))
     }
 
+    static func repayment(_ view:EntityStream,_ f:[String]) throws -> EntityStream.Edit {
+        guard f.count==9,validDate(f[0]+"-01"),validDate(f[1]) else { throw FinanceError.invalid }
+        let ledger=try EntityLedger(view)
+        let accounts=ledger.ledger.accounts
+        let bank=f[2],loan=f[3]
+        let id=try identity(view.bookID,"repayment",loan+"/"+f[0])
+        guard view.heads[id]==nil,accounts[bank] == .asset,accounts[loan] == .liability,
+              !ledger.archived.contains(bank),!ledger.archived.contains(loan),
+              !ledger.receivables.contains(bank),ledger.suspended.isEmpty,
+              !ledger.totals.missingOpenings.contains(loan),let debt=ledger.totals.balances[loan] else { throw FinanceError.invalid }
+        var codes:Set<String>=[bank,loan]
+        func amount(_ text:String) throws -> Int64 {
+            guard let n=Int64(text),(1...999999999999).contains(n),String(n)==text else { throw FinanceError.invalid }
+            return n
+        }
+        var total=try amount(f[4])
+        guard debt <= -total else { throw FinanceError.invalid }
+        var lines=[[loan,f[4]]]
+        for i in [5,7] where f[i+1] != "0" {
+            guard accounts[f[i]] == .expense,!ledger.archived.contains(f[i]),codes.insert(f[i]).inserted else { throw FinanceError.invalid }
+            total+=try amount(f[i+1])
+            lines.append([f[i],f[i+1]])
+        }
+        lines.append([bank,String(-total)])
+        var refs=Set<String>()
+        for cell in view.values.values {
+            if cell.kind=="preference" { refs.insert(cell.operation) }
+            if cell.kind=="account" || cell.kind=="category" {
+                let fields=try JSONDecoder().decode([String].self,from:Data(cell.value.utf8))
+                if let code=fields.first,codes.contains(code) { refs.insert(cell.operation) }
+            }
+        }
+        let value=try PostingDigests.entityCanonical(JSONSerialization.data(withJSONObject:[f[1],ledger.ledger.currency.rawValue,lines] as [Any]))
+        return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:financeID(),command_id:financeID(),
+                     kind:"entity.write",affected_ids:[id],parents:[],dependencies:refs.sorted(),body:.init(changes:[[id,"posting","",value]]))
+    }
+
     private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
         let ledger = try EntityLedger(view)
         guard ledger.ledger.currency == journal.ledger.currency, let cell = view.values[original],
@@ -88,6 +125,13 @@ struct EntityEntry: Sendable {
             guard let amount = Int64(minor), String(amount) == minor, amount > 0,
                   var fields = try JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any],
                   fields.count >= 3, var lines = fields[2] as? [[String]], lines.count == 2 else { throw FinanceError.invalid }
+            if let principal=item.entries.first(where:{ $0.amount>0 && ledger.ledger.accounts[$0.account] == .liability }),
+               let debit=item.entries.first(where:{ $0.amount<0 && ledger.ledger.accounts[$0.account] == .asset }) {
+                guard !ledger.totals.missingOpenings.contains(principal.account),ledger.suspended.isEmpty,
+                      !ledger.receivables.contains(debit.account),amount<=999999999999,
+                      Decimal(amount)<=Decimal(principal.amount)-Decimal(ledger.totals.balances[principal.account,default:0])
+                else { throw FinanceError.invalid }
+            }
             for i in lines.indices {
                 guard lines[i].count == 2, !ledger.archived.contains(lines[i][0]) else { throw FinanceError.invalid }
                 lines[i][1] = lines[i][1].hasPrefix("-") ? "-" + minor : minor
