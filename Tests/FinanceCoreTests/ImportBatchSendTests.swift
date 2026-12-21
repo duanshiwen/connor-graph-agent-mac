@@ -2511,6 +2511,28 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         XCTAssertEqual(ledger.scenarios.values.first?.name,"trip-windows")
                         XCTAssertEqual(try ledger.scenarios.values.first?.project().balances,[600,-50,-50])
                         if revote != nil,order==activeVotes {
+                            if let path=scenarioEnv["CONNOR_DELIVERY_OUTPUT"] {
+                                let april=try await host.prepareMonth("2024-04",access:rotated)
+                                try await host.confirmMonth(april.ticket,access:rotated)
+                                let backup=try await host.beginReviewedBackup(includingOriginals:false,access:rotated)
+                                let file=try await host.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:true)
+                                let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+                                let snapshot=try codec.readFrozen(file,material:backup.material)
+                                XCTAssertEqual(snapshot.history.rows.count,203)
+                                XCTAssertEqual(snapshot.history.cuts["2024-04"]?.first?.count,203)
+                                XCTAssertEqual(snapshot.history.cuts["2024-03"]?.first?.count,152)
+                                XCTAssertEqual(snapshot.history.imports.count,4)
+                                XCTAssertEqual(snapshot.packets.sorted { $0.recordId<$1.recordId },newVotes.sorted { $0.recordId<$1.recordId })
+                                let device="00000000-0000-4000-8000-000000000099"
+                                // This stream visited scenario, watch, repayment in reverse business order.
+                                let marks=[FrozenEntityEvidence.Receipt(device:device,record:newVotes[2].recordId,cursor:211,verified:true),
+                                           FrozenEntityEvidence.Receipt(device:device,record:newVotes[1].recordId,cursor:212,verified:false)]
+                                let material=Data(repeating:33,count:32).base64EncodedString()
+                                let bytes=try codec.sealFrozen(.init(history:snapshot.history,packets:snapshot.packets,receipts:marks),material:material)
+                                XCTAssertEqual(try codec.readFrozen(bytes,material:material).receipts?.count,2)
+                                try bytes.write(to:URL(fileURLWithPath:path),options:.withoutOverwriting)
+                                print("Delivery snapshot sealed")
+                            }
                             try await verifyThreeDeliveries(host,rotated,location,rows,newVotes,key,second)
                         } else { await host.lock() }
                     }
