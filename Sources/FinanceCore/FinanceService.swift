@@ -331,6 +331,7 @@ actor FinanceService {
 
     func lock() {
         #if FINANCE_ISOLATED_TESTS
+        sourceTicket = nil
         deviceDraft = nil
         #endif
         endCopyReview()
@@ -454,6 +455,61 @@ actor FinanceService {
     }
 
 #if FINANCE_ISOLATED_TESTS
+    private var sourceTicket: ImportSourceReview.Ticket?
+
+    private func sourceAudit(_ input: ImportSourceReview.Inputs, journal: Journal,
+                             inbox: FinanceInbox) throws -> ImportSourceReview.Audit {
+        guard lockFD == -1, inbox.deviceSlot?.retired != true else { throw FinanceError.denied }
+        let chart = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
+                            accounts: journal.ledger.accounts, liquid: journal.liquid, bookID: journal.bookID)
+        var keys = input.keys
+        if let slot = inbox.deviceSlot {
+            guard let device = input.device, device.scope == session.scope, keys.isEmpty else { throw FinanceError.denied }
+            let payload = try device.unlock(slot)
+            guard payload.source == sourceKey else { throw FinanceError.denied }
+            for (index, key) in payload.keys.enumerated() { keys[String(index + 1)] = key }
+        } else if input.device != nil { throw FinanceError.denied }
+        let view = try ImportSourceReview.compare(input.deliveries, seed: chart, session: session, keys: keys)
+        if let slot = inbox.deviceSlot { try input.device?.check(slot) }
+        return try ImportSourceReview.Audit(review: view, history: inbox.sourceChoices?[journal.bookID] ?? [])
+    }
+
+    func inspectSources(_ input: ImportSourceReview.Inputs) throws -> ImportSourceReview.Audit {
+        let journal = try snapshot()
+        return try inboxTransaction(write: false) { try sourceAudit(input, journal: journal, inbox: $0) }
+    }
+
+    func previewSource(_ input: ImportSourceReview.Inputs, source: String, selected: String?) throws -> ImportSourceReview.Ticket {
+        sourceTicket = nil
+        let current = try inspectSources(input)
+        guard let group = current.review.groups.first(where: { $0.source == source }), !group.disputed.isEmpty
+        else { throw FinanceError.invalid }
+        let parent = current.history.last { $0.source == source }?.id
+        let choice = ImportSourceReview.Choice(id: financeID(), source: source, candidates: group.disputed,
+                                               selected: selected, parent: parent)
+        let next = try current.adding(choice)
+        let ticket = ImportSourceReview.Ticket(choice: choice, before: current.total, after: next.total,
+                                               expires: now().advanced(by: .seconds(300)))
+        return try session.authorized(writing: true) { sourceTicket = ticket; return ticket }
+    }
+
+    // The protected host supplies the current authenticated candidate set again on confirmation.
+    func confirmSource(_ ticket: ImportSourceReview.Ticket, input: ImportSourceReview.Inputs) throws {
+        defer { sourceTicket = nil }
+        guard sourceTicket == ticket, ticket.expires > now() else { throw FinanceError.stale }
+        let journal = try snapshot()
+        try Self.publication.withLock {
+            try inboxTransaction(write: true) { inbox in
+                let current = try sourceAudit(input, journal: journal, inbox: inbox)
+                let next = try current.adding(ticket.choice)
+                guard current.total == ticket.before, next.total == ticket.after else { throw FinanceError.stale }
+                try Task.checkCancellation()
+                if inbox.sourceChoices == nil { inbox.sourceChoices = [:] }
+                inbox.sourceChoices?[journal.bookID] = next.history
+            }
+        }
+    }
+
     private var deviceDraft: DeviceSlot.Draft?
 
     func previewDevice(_ next: DeviceSlot, access: DeviceSlot.Access) throws -> DeviceSlot.Preview {
@@ -1013,6 +1069,7 @@ actor FinanceService {
 
     func cancel() {
         #if FINANCE_ISOLATED_TESTS
+        sourceTicket = nil
         deviceDraft = nil
         #endif
         switchDraft = nil

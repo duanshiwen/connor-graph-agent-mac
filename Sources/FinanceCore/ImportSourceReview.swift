@@ -4,7 +4,7 @@ import Foundation
 
 // Review verified expense creations only. No mutation or approval is produced.
 struct ImportSourceReview: Equatable, Sendable {
-    struct Member: Equatable, Sendable {
+    struct Member: Codable, Equatable, Sendable {
         let operation, transaction, day, expense, funding: String
         let amount: Int64
     }
@@ -77,6 +77,66 @@ struct ImportSourceReview: Equatable, Sendable {
         }
         try Task.checkCancellation()
         return try session.authorized { Self(groups: groups, total: total) }
+    }
+}
+extension ImportSourceReview {
+    struct Choice: Codable, Equatable, Sendable {
+        let id, source: String
+        let candidates: [Member]
+        let selected: String?
+        let parent: String?
+    }
+    struct Audit: Sendable {
+        let review: ImportSourceReview
+        let history: [Choice]
+        let applied: [String: String]
+        let total: Int64
+
+        init(review: ImportSourceReview, history: [Choice]) throws {
+            self.review = review
+            self.history = history
+            var last = [String: Choice](), seen = Set<String>()
+            for change in history {
+                let before = last[change.source]
+                guard seen.insert(change.id).inserted, change.parent == before?.id,
+                      (2...2048).contains(change.candidates.count),
+                      try ImportSourceReview.resolve(change.source, members: change.candidates).disputed == change.candidates
+                else { throw FinanceError.corrupt }
+                if let id = change.selected {
+                    guard change.candidates.contains(where: { $0.operation == id }) else { throw FinanceError.invalid }
+                } else {
+                    guard before?.selected != nil, before?.candidates == change.candidates else { throw FinanceError.stale }
+                }
+                last[change.source] = change
+            }
+            var amount = review.total, active = [String: String]()
+            for group in review.groups where !group.disputed.isEmpty {
+                if let decision = last[group.source], decision.candidates == group.disputed,
+                   let id = decision.selected, let row = group.disputed.first(where: { $0.operation == id }) {
+                    try ImportBatchEvent.add(row.amount, to: &amount)
+                    active[group.source] = id
+                }
+            }
+            applied = active
+            total = amount
+        }
+
+        func adding(_ choice: Choice) throws -> Audit {
+            guard review.groups.first(where: { $0.source == choice.source })?.disputed == choice.candidates else {
+                throw FinanceError.stale
+            }
+            return try Audit(review: review, history: history + [choice])
+        }
+    }
+    struct Inputs: Sendable {
+        let deliveries: [[FinanceRecord]]
+        let keys: [String: SymmetricKey]
+        var device: DeviceSlot.Access? = nil
+    }
+    struct Ticket: Equatable, Sendable {
+        let choice: Choice
+        let before, after: Int64
+        let expires: ContinuousClock.Instant
     }
 }
 #endif

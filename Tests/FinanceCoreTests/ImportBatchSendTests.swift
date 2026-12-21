@@ -280,6 +280,47 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(next.uncertain)
     }
 
+    func testDisputeApprovalAndWithdrawalAreBoundToExactCandidates() async throws {
+        func batch(_ price: String) async throws -> [FinanceRecord] {
+            let local = try service(at: root.appendingPathComponent(financeID()))
+            let access = grant(local), server = Server()
+            let bytes = try String(decoding: rows(1), as: UTF8.self).replacingOccurrences(of: "¥1.00", with: "¥" + price)
+            let picked = try await local.syntheticWallet(Data(bytes.utf8))
+            let review = try await local.reviewWalletForSending(id: picked.id, mapping: mapping, access: access)
+            let op = try await local.confirmFromNativeView(XCTUnwrap(review.approval))
+            let client = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+            let result = try await local.sendImport(op, access: access, transport: client)
+            await local.lock()
+            return result.records
+        }
+        let a = try await batch("1.00"), b = try await batch("1.01"), c = try await batch("1.02")
+        let pair = ImportSourceReview.Inputs(deliveries: [a,b], keys: keys)
+        let more = ImportSourceReview.Inputs(deliveries: [c,b,a], keys: keys)
+        let local = try service()
+        let start = try await local.inspectSources(pair)
+        let group = try XCTUnwrap(start.review.groups.first)
+        let id = try XCTUnwrap(group.disputed.first { $0.amount == 101 }?.operation)
+        let stale = try await local.previewSource(pair, source: group.source, selected: id)
+        do { try await local.confirmSource(stale,input: more); XCTFail() } catch FinanceError.stale {}
+        let approved = try await local.previewSource(pair, source: group.source, selected: id)
+        XCTAssertEqual(approved.before, 0)
+        XCTAssertEqual(approved.after, 101)
+        try await local.confirmSource(approved,input: pair)
+        await local.lock()
+        let again = try service()
+        let saved = try await again.inspectSources(pair)
+        XCTAssertEqual(saved.total, 101)
+        let changed = try await again.inspectSources(more)
+        XCTAssertEqual(changed.total, 0)
+        let undo = try await again.previewSource(pair, source: group.source, selected: nil)
+        try await again.confirmSource(undo,input: pair)
+        let end = try await again.inspectSources(pair)
+        XCTAssertEqual(end.total, 0)
+        XCTAssertEqual(end.history.count, 2)
+        let active = try await again.snapshot()
+        XCTAssertTrue(active.history.isEmpty)
+    }
+
     func testConfirmedEnvelopesAndInterop() async throws {
         let local = try service(), access = grant(local), server = Server()
         let op = try await confirm(local, access, count: 501)
