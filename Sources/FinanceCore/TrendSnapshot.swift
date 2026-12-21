@@ -59,7 +59,7 @@ struct TrendSnapshot: Sendable {
         return result
     }
 
-    private static func share(_ amount: Decimal, total: Decimal) -> Int? {
+    static func share(_ amount: Decimal, total: Decimal) -> Int? {
         guard amount > 0, total > 0 else { return nil }
         var low = 0, high = 10000
         while low < high {

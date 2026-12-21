@@ -47,9 +47,43 @@ private struct FrozenCashTrial: View {
     }
 }
 
+private struct FrozenComparisonPanel:View {
+    let report:EntityStream.Month
+    @State private var cutoff=""
+    var body:some View {
+        DisclosureGroup("月中同比（上月同期）") {
+            TextField("本月截止日 YYYY-MM-DD（含当日）",text:$cutoff)
+            if let rows=try? report.comparison(cutoff) {
+                ForEach(rows.indices,id:\.self) { i in Text(rows[i]).textSelection(.enabled) }
+            } else if !cutoff.isEmpty { Text("请核对该版月份及截止日。") }
+        }
+    }
+}
+
+private struct FrozenTrendPanel:View {
+    let title:String
+    let slices:[EntityStream.Month.Slice]
+    var body:some View {
+        DisclosureGroup(title+" · 最小单位") {
+            ForEach(slices,id:\.start) { part in
+                let label=part.start==part.end ? part.start:part.start+" 至 "+part.end
+                DisclosureGroup("\(label) · 收入 \(part.income) · 费用 \(part.expense)") {
+                    if part.categories.isEmpty { Text("本段无收支") }
+                    ForEach(part.categories.indices,id:\.self) { index in
+                        Text(part.categories[index]).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct EntityMonthAmounts: View {
     let report: EntityStream.Month
     var body: some View {
+        FrozenComparisonPanel(report:report)
+        FrozenTrendPanel(title:"每日收支与分类依据",slices:report.daily)
+        FrozenTrendPanel(title:"每周收支与分类依据",slices:report.weekly)
         if !report.eligible.isEmpty { FrozenCashTrial(report:report) }
         ForEach(report.savings.keys.sorted(),id:\.self) { key in
             if let item=report.savings[key] { Text("期末储蓄 · "+item.summary) }

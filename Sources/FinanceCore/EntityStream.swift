@@ -199,6 +199,71 @@ struct EntityStream: Equatable, Sendable {
             let amount:Int64
         }
         let refunds:[RefundEvidence]
+        struct Slice:Equatable,Sendable {
+            let start,end:String
+            let income,expense:Int64
+            let categories:[String]
+        }
+        let daily,weekly,previousDays:[Slice]
+
+        static func previous(_ month:String) throws -> String {
+            guard month.utf8.count==7,validDate(month+"-01"),let y=Int(month.prefix(4)),let m=Int(month.suffix(2)),
+                  y>1 || m>1 else { throw FinanceError.invalid }
+            return String(format:"%04d-%02d",m==1 ? y-1:y,m==1 ? 12:m-1)
+        }
+
+        func comparison(_ cutoff:String) throws -> [String] {
+            guard validDate(cutoff),cutoff.hasPrefix(period+"-"),let day=Int(cutoff.suffix(2)),
+                  daily.indices.contains(day-1),daily[day-1].start==cutoff,!previousDays.isEmpty else { throw FinanceError.invalid }
+            let current=daily.prefix(day),prior=previousDays.prefix(day)
+            func describe(_ label:String,_ rows:ArraySlice<Slice>) throws -> (String,Decimal,Decimal) {
+                guard let first=rows.first,let last=rows.last else { throw FinanceError.invalid }
+                let income=rows.reduce(Decimal.zero) { $0+Decimal($1.income) }
+                let expense=rows.reduce(Decimal.zero) { $0+Decimal($1.expense) }
+                return ("\(label) \(first.start) 至 \(last.end) · 收入 \(income) · 费用 \(expense) · 结余 \(income-expense)",income,expense)
+            }
+            let a=try describe("本期",current),b=try describe("上期",prior)
+            let income=a.1-b.1,expense=a.2-b.2
+            var result=["仅含已导入记录 · \(currency.rawValue) 最小单位",a.0,b.0,
+                        "本期减上期 · 收入 \(income) · 费用 \(expense) · 结余 \(income-expense)"]
+            for item in prior+current where !item.categories.isEmpty {
+                result.append(item.start+"\n"+item.categories.joined(separator:"\n"))
+            }
+            return result
+        }
+        static func slices(_ trend:TrendSnapshot,weekly:Bool,ledger:Ledger,values:[String:Cell],totals:Statement) throws -> [Slice] {
+            let periods=weekly ? trend.weekly:trend.daily
+            guard periods.reduce(Decimal.zero,{ $0+Decimal($1.income) })==Decimal(totals.income),
+                  periods.reduce(Decimal.zero,{ $0+Decimal($1.expense) })==Decimal(totals.expense)
+            else { throw FinanceError.corrupt }
+            return try periods.enumerated().map { index,part in
+                var sums=[String:Decimal](),evidence=[String:[String]]()
+                for tx in part.sources {
+                    guard let op=values[tx.id]?.operation else { throw FinanceError.corrupt }
+                    for entry in tx.entries {
+                        let account=entry.account
+                        guard let kind=ledger.accounts[account],kind == .income || kind == .expense else { continue }
+                        let value=try checked(kind == .income ? -Decimal(entry.amount):Decimal(entry.amount))
+                        sums[account,default:0]+=Decimal(value)
+                        evidence[account,default:[]].append("\(tx.business_date) · \(value)\n流水 \(tx.id) · 冻结版本 \(op)")
+                    }
+                }
+                var income=Decimal.zero,expense=Decimal.zero
+                for (key,value) in sums where value>0 {
+                    if ledger.accounts[key] == .income { income+=value } else { expense+=value }
+                }
+                let categories=try sums.keys.sorted().map { account -> String in
+                    let label=ledger.accounts[account] == .income ? "收入":"费用"
+                    let value=try checked(sums[account,default:0])
+                    let total=ledger.accounts[account] == .income ? income:expense
+                    let ratio=TrendSnapshot.share(Decimal(value),total:total).map { String(format:"同向正净额占比 %d.%02d%%",$0/100,$0%100) } ?? "非正净额不计占比"
+                    return "\(account) · \(label) \(value) · \(ratio)\n"+evidence[account,default:[]].joined(separator:"\n")
+                }
+                let next=index+1<periods.count ? periods[index+1].start:"9999-99-99"
+                guard let end=trend.daily.last(where:{ $0.start<next })?.start else { throw FinanceError.corrupt }
+                return Slice(start:part.start,end:end,income:part.income,expense:part.expense,categories:categories)
+            }
+        }
         enum Metric: String, CaseIterable, Sendable {
             case income = "当月收入", expense = "当月费用", surplus = "当月结余", net = "期末净资产", debt = "期末欠款"
         }
@@ -347,10 +412,22 @@ struct EntityStream: Equatable, Sendable {
             }) { savings[account]?.suspended=true }
         }
         let totals=try ledger.statement(from:period+"-01",until:end,liquid:[])
+        let trend=try TrendSnapshot(ledger:ledger,from:period+"-01",until:end)
+        var previousDays=[Month.Slice]()
+        if period != "0001-01" {
+            let start=try Month.previous(period)+"-01"
+            let prior=try TrendSnapshot(ledger:ledger,from:start,until:period+"-01")
+            let statement=try ledger.statement(from:start,until:period+"-01",liquid:[])
+            previousDays=try Month.slices(prior,weekly:false,ledger:ledger,values:values,totals:statement)
+        }
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: totals,
             rows: values.filter { keys.contains($0.key) },
-            refunds:refunds.sorted { ($0.date,$0.id)<($1.date,$1.id) }, contributions: evidence,
+            refunds:refunds.sorted { ($0.date,$0.id)<($1.date,$1.id) },
+            daily:try Month.slices(trend,weekly:false,ledger:ledger,values:values,totals:totals),
+            weekly:try Month.slices(trend,weekly:true,ledger:ledger,values:values,totals:totals),
+            previousDays:previousDays,
+            contributions: evidence,
             unknownDebt: totals.missingOpenings.contains(where:{ledger.accounts[$0] == .liability}),
             receivable:projection.suspended.isEmpty ? projection.claims.values.reduce(Decimal.zero) { $0+Decimal($1.outstanding) } : nil,
             claimRows:Array(details.dropFirst(firstClaim)),
