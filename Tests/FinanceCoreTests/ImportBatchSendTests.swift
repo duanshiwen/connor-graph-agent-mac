@@ -268,6 +268,120 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(original.ledger.transactions.count, 2)
     }
 
+    private func verifySingleDivergence(_ prefix:[FinanceInbox.Delivery],_ initial:EntityStream,
+                                        _ pair:EntityStream.Edit,_ first:String,_ key:SymmetricKey) async throws {
+        let local=try service(at:root.appendingPathComponent(financeID()))
+        let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                    enabled:true,version:1,keys:["1":key])
+        let second=try XCTUnwrap(pair.affected_ids.first { $0 != first })
+        let edit=try EntityEntry(kind:.amend,other:"fees=8,food=30",minor:"38",original:first).edit(initial,journal:seed)
+        let packet=try FinanceRecord.seal(JSONEncoder().encode(edit),owner:"42",epoch:"1",version:"1",key:key)
+        var batch=prefix
+        batch.append(.init(cursor:"170",deviceId:financeID(),recordId:packet.recordId,envelope:packet.envelope))
+        for (from,to) in [(0,100),(100,170)] {
+            let page=FinanceInbox.Page(records:Array(batch[from..<to]),nextCursor:String(to),highWater:"170",hasMore:to<170)
+            try await local.receivePage(scope:local.session.scope,after:String(from),data:JSONEncoder().encode(page))
+        }
+        let view=try await local.inspectEntities(access)
+        XCTAssertEqual(view.conflicts,[first])
+        XCTAssertEqual(view.linked(first),[first,second])
+        XCTAssertEqual(view.heads[second],[pair.op_id])
+        XCTAssertThrowsError(try view.combine([first:edit.op_id],book:seed.bookID))
+        let selection=[first:edit.op_id,second:pair.op_id]
+        let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
+        let bytes=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
+        let lab=try WritableBranches(session:local.session,root:root.appendingPathComponent(financeID()),master:master,book:seed.bookID)
+        let stage=try await lab.prepareGraphs([bytes],material:backup.material,template:seed)
+        try await lab.confirm(stage.token)
+        let list=try await lab.decisionList()
+        let picked=try await lab.prepareLocalDecision(selection,displayed:list)
+        try await lab.confirmLocal(picked.token)
+        let post=try await lab.decisionList()
+        XCTAssertTrue(post.view.conflicts.isEmpty)
+        try await lab.close()
+        let review=try await local.prepareCombined(selection,displayed:view,access:access)
+        _=try await local.confirmEntity(review.ticket,access:access)
+        let result=try await local.inspectEntities(access)
+        XCTAssertTrue(result.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(result).totals.knownAssets,71)
+        print("Single divergence passed")
+    }
+
+    func testMixedRecoveryWithTwoMonthsPendingImportAndOriginal() async throws {
+        let host=try service(), access=grant(host)
+        let batchID=try await confirm(host,access,count:2)
+        let payment=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",500),Entry("bank",-500)])
+        let order=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,
+                           changes:[Revision(txID:payment.id,parent:nil,replacement:payment)])
+        let pending=try await host.preparePostingForSending(order,access:access)
+        let pendingID=try await host.confirmFromNativeView(pending)
+        let data=Data("synthetic mixed proof".utf8)
+        let doc=try await host.prepareOriginal(data)
+        try await host.confirmOriginal(doc.id)
+        let setup=try await host.prepareSharedEntry(.init(kind:.setup),access:access)
+        _=try await host.confirmEntity(setup.ticket,access:access)
+        for amount in ["100","20"] {
+            let change=try await host.prepareSharedEntry(.init(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:amount),access:access)
+            _=try await host.confirmEntity(change.ticket,access:access)
+            let month=try await host.prepareMonth("2024-02",access:access)
+            try await host.confirmMonth(month.ticket,access:access)
+        }
+        let backup=try await host.beginReviewedBackup(includingOriginals:true,access:access)
+        let archive=try await host.confirmLocalBackup(id:backup.id,reentered:backup.material)
+        let path=root.appendingPathComponent("mixed-recovery")
+        func coordinator() throws -> WritableBranches {
+            try WritableBranches(session:host.session,root:path,master:master,book:seed.bookID)
+        }
+        func verify(_ lab:WritableBranches,_ expected:Int64) async throws {
+            let local=try await lab.current()
+            let state=try await local.snapshot()
+            XCTAssertEqual(try state.summary().expense,expected)
+            XCTAssertEqual(state.pendingSeal,[pendingID])
+            XCTAssertTrue(state.importBatches.contains { $0.id==batchID })
+            let original=try await local.readOriginal(doc.id)
+            XCTAssertEqual(original,data)
+            let reports=try await lab.localMonths("2024-02")
+            XCTAssertEqual(reports.map { $0.totals.expense },[100,120])
+            let inbox=try await local.inboxSnapshot()
+            XCTAssertNil(inbox.pendingEntities)
+        }
+        let lab=try coordinator()
+        let first=try await lab.prepare(archive,material:backup.material)
+        try await lab.confirm(first.token)
+        try await verify(lab,700)
+        let local=try await lab.current()
+        let row=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",3800),Entry("bank",-3800)])
+        let command=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,
+                             changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+        let preview=try await local.prepare(command)
+        _=try await local.confirmFromNativeView(preview)
+        let copy=try await local.beginLocalBackup(includingOriginals:true)
+        let bytes=try await local.confirmLocalBackup(id:copy.id,reentered:copy.material)
+        let second=try await lab.prepare(bytes,material:copy.material)
+        try await lab.confirm(second.token)
+        try await verify(lab,4500)
+        let stale=try await lab.prepareRollback(material:backup.material)
+        let target=path.appendingPathComponent(first.destination).appendingPathComponent("journal")
+        let saved=try Data(contentsOf:target)
+        do {
+            try await lab.confirm(stale.token) { try Data("incomplete synthetic copy".utf8).write(to:target,options:.atomic) }
+            XCTFail()
+        } catch FinanceError.stale {}
+        try saved.write(to:target,options:.atomic)
+        try await verify(lab,4500)
+        let back=try await lab.prepareRollback(material:backup.material)
+        try await lab.confirm(back.token)
+        try await lab.close()
+        let reopened=try coordinator()
+        try await verify(reopened,4500)
+        let again=try await reopened.prepareRollback(material:copy.material)
+        try await reopened.confirm(again.token)
+        try await verify(reopened,4500)
+        let untouched=try await host.snapshot()
+        XCTAssertEqual(try untouched.summary().expense,700)
+        try await reopened.close()
+    }
+
     func testWritableBranchRecovery() async throws {
         let host = try service()
         let dir = root.appendingPathComponent("isolated")
@@ -2385,6 +2499,12 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
                 }
                 let winner=votes[try XCTUnwrap(names.firstIndex(of:"windows"))]
+                let index=try XCTUnwrap(names.firstIndex(of:"windows"))
+                let original=try EntityStream.parse(pairs[index][1].open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+                let existing=rows[168+index]
+                var partialRows=Array(rows.prefix(168))
+                partialRows.append(.init(cursor:"169",deviceId:existing.deviceId,recordId:existing.recordId,envelope:existing.envelope))
+                try await verifySingleDivergence(partialRows,ready,winner,XCTUnwrap(original.affected_ids.first),key)
                 let ids=winner.affected_ids
                 let inputs=ids.map { EntityEntry(kind:.amend,other:"fees=8,food=32",minor:"40",original:$0) }
                 let stale=try await end.prepareSharedCorrections(inputs,access:grant,displayed:ready)

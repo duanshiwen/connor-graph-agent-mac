@@ -472,7 +472,8 @@ struct EntityStream: Equatable, Sendable {
     func requireReviewedChoice(_ edit:Edit) throws {
         guard edit.kind=="entity.resolve",values.values.contains(where:{ $0.kind=="preference" }) else { return }
         let selected=Set(edit.affected_ids)
-        guard edit.dependencies.isEmpty,selected.isSubset(of:conflicts) else { throw FinanceError.stale }
+        guard edit.dependencies.isEmpty,!selected.isDisjoint(with:conflicts),
+              let first=edit.affected_ids.first,linked(first)==selected else { throw FinanceError.stale }
         let postings=edit.body.changes.filter { $0[1]=="posting" }
         for group in Dictionary(grouping:postings,by:{ $0[2] }).values where group.count>1 {
             guard let ids=heads[group[0][0]],ids.contains(where:{ op in
