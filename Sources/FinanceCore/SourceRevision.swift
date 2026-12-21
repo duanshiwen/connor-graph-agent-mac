@@ -80,13 +80,28 @@ extension FrozenEntityEvidence.Audit {
         }
         if let localChanges {
             guard !localChanges.isEmpty, inputs.count + localChanges.count <= 16384 else { throw FinanceError.corrupt }
+            let base = try EntityStream.replay(edits, book: journal.bookID)
+            _ = try EntityLedger(base)
+            var current = base.values.mapValues { $0.operation }
+            var revisions = [String]()
             let original = try edits.map { try EntityStream.parse($0, book: journal.bookID) }
             var operations = Set(original.map(\.op_id)), commands = Set(original.map(\.command_id))
             for bytes in localChanges {
                 let edit = try EntityStream.parse(bytes, book: journal.bookID)
-                guard edit.kind == "entity.write", edit.body.changes.count == 1, edit.body.changes[0][1] == "posting",
+                let row = edit.body.changes[0]
+                guard edit.kind == "entity.write", edit.body.changes.count == 1, ["posting","budget"].contains(row[1]),
+                      row[2] == (current[row[0]] ?? ""), edit.dependencies.allSatisfy(operations.contains),
                       operations.insert(edit.op_id).inserted, commands.insert(edit.command_id).inserted
                 else { throw FinanceError.corrupt }
+                current[row[0]] = edit.op_id
+                revisions.append(edit.op_id)
+            }
+            for cuts in monthCuts?.values ?? Dictionary<String,[[String]]>().values {
+                for cut in cuts {
+                    let included = Set(cut)
+                    guard !revisions.drop(while: included.contains).contains(where: included.contains)
+                    else { throw FinanceError.corrupt }
+                }
             }
             edits += localChanges
         }

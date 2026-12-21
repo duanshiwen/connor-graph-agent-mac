@@ -108,6 +108,10 @@ private struct BranchEntryPage: View {
         input = EntityEntry()
         reports = []
         month = ""
+        caps = ""
+        percent = "80"
+        carry = false
+        budgetScope = "*"
         draft = nil
         detail = ""
         issue = ""
@@ -136,14 +140,24 @@ private struct BranchEntryPage: View {
         }
     }
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil) async {
+    @State private var budgetScope = "*"
+    @State private var caps = ""
+    @State private var percent = "80"
+    @State private var carry = false
+
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
         defer { busy = false }
         do {
             if let confirm { try await branches.confirmLocal(confirm) }
-            if let entry {
+            if let budget {
+                let next = try await branches.prepareLocalBudget(budget)
+                guard current == generation else { await branches.cancelLocal(next.token); return }
+                draft = next
+                issue = ""
+            } else if let entry {
                 let next = try await branches.prepareLocal(entry)
                 guard current == generation else { await branches.cancelLocal(next.token); return }
                 draft = next
@@ -190,6 +204,17 @@ private struct BranchEntryPage: View {
                             }
                         }
                     }
+                }
+                DisclosureGroup("分支独立预算") {
+                    TextField("费用分类代码或 *", text: $budgetScope)
+                    TextField("首月 YYYY-MM", text: $month)
+                    TextField("阈值百分比", text: $percent)
+                    TextField("各月限额（最小单位，英文逗号分隔）", text: $caps)
+                    Toggle("仅结转上月正余额", isOn: $carry)
+                    Button("预览预算修订") {
+                        let fields = [budgetScope,month,carry ? "positive" : "none",percent] + caps.components(separatedBy: ",")
+                        Task { await run(budget: fields) }
+                    }.frame(minHeight: 48)
                 }
                 Picker("操作", selection: $input.kind) {
                     ForEach(EntityEntry.Kind.allCases.filter { !$0.maintenance && $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }

@@ -89,6 +89,38 @@ private struct EntityMonthPanel: View {
     }
 }
 
+private struct SharedBudgetEditor: View {
+    let ledger: EntityLedger
+    let preview: ([String]) -> Void
+    @State private var scope = "*"
+    @State private var month = ""
+    @State private var threshold = "80"
+    @State private var carry = false
+    @State private var amounts = ""
+
+    var body: some View {
+        DisclosureGroup("总额和分类预算 · 最小单位") {
+            if !ledger.budgets.isEmpty { Text(ledger.budgetSummary) }
+            Picker("范围", selection: $scope) {
+                Text("总额").tag("*")
+                ForEach(ledger.names.keys.sorted(), id: \.self) { key in
+                    if ledger.ledger.accounts[key] == .expense && !ledger.archived.contains(key) {
+                        Text(ledger.names[key] ?? key).tag(key)
+                    }
+                }
+            }
+            TextField("首月 YYYY-MM", text: $month)
+            TextField("阈值百分比（1 至 100）", text: $threshold)
+            Toggle("仅结转上月正余额", isOn: $carry)
+            TextField("每月限额，用英文逗号分隔", text: $amounts)
+            Button("预览各期预算") {
+                let fields = [scope,month,carry ? "positive" : "none",threshold]
+                preview(fields + amounts.components(separatedBy: ","))
+            }.frame(minHeight: 48)
+        }
+    }
+}
+
 struct EntityReviewPage: View {
     let service: FinanceService
     let access: ImportSendAccess
@@ -102,7 +134,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -118,6 +150,11 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let budget, let view {
+                let draft = try await service.prepareSharedBudget(budget, access: access, displayed: view)
+                guard token == generation else { await service.cancelEntity(draft.ticket); return }
+                preview = draft
+                status = "请核对各月预算及结转。确认后仅进入隔离待发区。"
             } else if let entry {
                 let draft = try await service.prepareSharedEntry(entry, access: access, displayed: view)
                 guard token == generation else { await service.cancelEntity(draft.ticket); return }
@@ -189,6 +226,12 @@ struct EntityReviewPage: View {
             Text("独立核对，不修改当前账本。")
             if !status.isEmpty { Text(status) }
             if let preview {
+                if let ledger = try? EntityLedger(preview.after), !ledger.budgets.isEmpty {
+                    if let prior = try? EntityLedger(preview.before), !prior.budgets.isEmpty {
+                        Text("原各期（最小单位）\n" + prior.budgetSummary)
+                    }
+                    Text("变更后各期（最小单位）\n" + ledger.budgetSummary)
+                }
                 ForEach(preview.after.values.keys.sorted(), id: \.self) { id in
                     if let item = preview.after.values[id], item != preview.before.values[id] {
                         if let previous = preview.before.values[id] { Text("原值 " + previous.value) }
@@ -210,6 +253,7 @@ struct EntityReviewPage: View {
                             Text(ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0] ?? "")" }.joined(separator: "，"))
                             ForEach(ledger.mappings.keys.sorted(), id: \.self) { code in Text("来源 \(code) → \(ledger.mappings[code] ?? "")") }
                             ForEach(ledger.rules.keys.sorted(), id: \.self) { code in Text("规则 \(code) → \(ledger.rules[code] ?? "")") }
+                            SharedBudgetEditor(ledger: ledger) { fields in Task { await perform(budget: fields) } }
                             Picker("类型", selection: $input.kind) {
                                 ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
                             }.onChange(of: input.kind) { _,new in input = EntityEntry(kind: new) }

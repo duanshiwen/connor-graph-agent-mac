@@ -133,7 +133,7 @@ actor WritableBranches {
         }
         try session.authorized {}
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            ledger.names.keys.sorted().joined(separator: "、") + "\n" + rows.joined(separator: "\n")
+            ledger.names.keys.sorted().joined(separator: "、") + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -182,6 +182,14 @@ actor WritableBranches {
     }
 
     func prepareLocal(_ input: EntityEntry) async throws -> LocalPreview {
+        try await prepareLocalChange(input, fields: nil)
+    }
+
+    func prepareLocalBudget(_ fields: [String]) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(), fields: fields)
+    }
+
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -195,7 +203,9 @@ actor WritableBranches {
         let summary = try await copy.verifyBranch(entry.documents)
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
-        let edit = try input.edit(before, journal: journal)
+        let edit: EntityStream.Edit
+        if let fields { edit = try EntityEntry.budget(before, book: book, fields: fields) }
+        else { edit = try input.edit(before, journal: journal) }
         var changes = audit.localChanges ?? []
         changes.append(try JSONEncoder().encode(edit))
         audit.localChanges = changes
@@ -206,7 +216,10 @@ actor WritableBranches {
                          documents: summary.originalIDs ?? entry.documents, frozen: updated)
         let row = edit.body.changes[0]
         let previous = before.values[row[0]]?.value ?? "新增"
-        let detail = "\(row[0]) · \(previous) → \(row[3])\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。仅在独立副本续记，不会发送。"
+        var detail = "\(row[0]) · \(previous) → \(row[3])\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。仅在独立副本续记，不会发送。"
+        if !after.budgets.isEmpty {
+            detail += "\n原各期\n" + (try EntityLedger(before)).budgetSummary + "\n变更后各期\n" + after.budgetSummary
+        }
         try session.authorized(writing: true) {}
         let result = LocalPreview(token: financeID(), detail: detail)
         localDraft = (result, next, prior, .now.advanced(by: .seconds(300)))

@@ -695,6 +695,18 @@ actor FinanceService {
         return result
     }
 
+    func prepareSharedBudget(_ fields: [String], access: ImportSendAccess, displayed: EntityStream) throws -> EntityPreview {
+        entityDraft = nil
+        let edit = try EntityEntry.budget(displayed, book: snapshot().bookID, fields: fields)
+        let preview = try prepareEntity(JSONEncoder().encode(edit), access: access)
+        do {
+            guard preview.before == displayed else { throw FinanceError.stale }
+            let ledger = try EntityLedger(preview.after)
+            guard try ledger.ledger.currency == snapshot().ledger.currency else { throw FinanceError.invalid }
+            return preview
+        } catch { entityDraft = nil; throw error }
+    }
+
     func prepareSharedEntry(_ input: EntityEntry, access: ImportSendAccess, displayed: EntityStream? = nil) throws -> EntityPreview {
         let state = try inspectEntities(access)
         if let displayed, displayed != state { throw FinanceError.stale }
@@ -736,7 +748,7 @@ actor FinanceService {
         let preview = try prepareEntity(JSONEncoder().encode(edit), access: access)
         do {
             guard preview.before == displayed else { throw FinanceError.stale }
-            if choices.count > 1, preview.after.conflicts.isEmpty, preview.after.waiting.isEmpty,
+            if choices.count > 1 || edit.body.changes.first?[1] == "budget", preview.after.conflicts.isEmpty, preview.after.waiting.isEmpty,
                preview.after.values.values.contains(where: { $0.kind == "preference" }) {
                 _ = try EntityLedger(preview.after, isolatedSubtotal: true)
             }
