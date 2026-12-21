@@ -7,10 +7,80 @@ struct NativeRead: Sendable {
     var metrics:[String]=[]
     var evidence:String?
     var selected:Set<String>?
+    var reportKind:String?=nil,assumption:String?=nil,scenario:String?=nil,version:String?=nil
 
     struct Result:Sendable {
         let lines:[String]
         var next:String?
+    }
+
+    private func report(_ args:[String:Any],_ journal:Journal) throws -> Result {
+        guard let reportKind,args["kind"] as? String==reportKind,args["book_ids"] as? [String]==[alias],
+              args["report_currency"] as? String==journal.ledger.currency.rawValue,
+              args["period"] as? [String:String]==["from":from,"to_exclusive":until],
+              Set(args.keys)==Set(["kind","book_ids","period","report_currency"]+(reportKind=="scenario" ? ["assumptions_ref"]:[]))
+        else { throw FinanceError.invalid }
+        var lines=["\(from) 至 \(until) 前 · \(journal.ledger.currency.rawValue) 最小单位"]
+        let dates=Dictionary(uniqueKeysWithValues:journal.ledger.transactions.map { ($0.id,$0) })
+        switch reportKind {
+        case "assets":
+            let unknown=journal.unknown.union(journal.openingDates.filter { $0.value>=until }.keys)
+            let totals=try journal.ledger.statement(from:from,until:until,liquid:journal.liquid,unknown:unknown)
+            lines.append(totals.netAssets.map { "期末账面净资产 \($0)" } ?? "期末账面净资产待核对")
+            for (ref,key) in accounts.sorted(by:{ $0.key<$1.key }) {
+                lines.append(ref+" · "+(totals.balances[key].map(String.init) ?? "待核对"))
+            }
+        case "plan":
+            var due=Decimal.zero
+            for id in (journal.scheduleRequests ?? [:]).keys.sorted() {
+                guard let version=try journal.scheduleReview(id),version.stale.isEmpty else { throw FinanceError.stale }
+                for item in version.schedule.occurrences where item.due>=from && item.due<until {
+                    let amount=version.schedule.plan.minor
+                    let status:String
+                    if item.skipped { status="跳过" }
+                    else if let paid=item.matched,let date=dates[paid]?.business_date,date<until { status="已付" }
+                    else { status="未付";due+=Decimal(amount) }
+                    lines.append("\(item.id.original) → \(item.due) · \(amount) · \(status)")
+                }
+            }
+            lines.append("本期到期未付 \(try checked(due))")
+        case "claim":
+            guard try journal.currentClaims().staleTransactions.isEmpty else { throw FinanceError.stale }
+            var advance=Decimal.zero,received=Decimal.zero,personal=Decimal.zero,balance=Decimal.zero
+            if let request=journal.claimRevisionID {
+                guard let revision=journal.history[request]?.command.claims else { throw FinanceError.corrupt }
+                for claim in revision.claims {
+                    for (isAdvance,links) in [(true,claim.lines),(false,claim.settlements)] {
+                        for link in links {
+                            guard let posting=dates[link.transaction],let n=Int64(link.minor),n>0 else { throw FinanceError.stale }
+                            if posting.business_date>=until { continue }
+                            balance+=Decimal(isAdvance ? n : -n)
+                            if posting.business_date<from { continue }
+                            if isAdvance { advance+=Decimal(n) }
+                            else if posting.entries.contains(where:{journal.ledger.accounts[$0.account] == .expense}) { personal+=Decimal(n) }
+                            else { received+=Decimal(n) }
+                        }
+                    }
+                }
+            }
+            lines+=["本期垫付 \(advance)","本期回款 \(received)","本期转自付 \(personal)","期末未收 \(balance)"]
+        case "scenario":
+            guard let assumption,BookingIntent.validID(assumption),args["assumptions_ref"] as? String==assumption,
+                  let scenario,let version,let head=journal.scenarioHistory(scenario).last,head.id==version,
+                  let input=head.command.scenario?.scenario,from.hasSuffix("-01"),until.hasSuffix("-01"),
+                  let start=Int(from.prefix(4)),let month=Int(from.dropFirst(5).prefix(2)) else { throw FinanceError.stale }
+            func label(_ offset:Int) -> String {
+                let n=start*12+month-1+offset
+                return String(format:"%04d-%02d",n/12,n%12+1)
+            }
+            guard label(input.months.count)+"-01"==until else { throw FinanceError.invalid }
+            let forecast=try input.project()
+            lines.append("情景期初 "+input.opening)
+            for (i,n) in forecast.balances.enumerated() { lines.append(label(i)+" 模拟期末 \(n)") }
+            lines.append(forecast.firstShortfall.map { "第 \($0) 月首次不足" } ?? "期间无不足")
+        default:throw FinanceError.invalid
+        }
+        return Result(lines:lines)
     }
 
     func validate(_ journal:Journal) throws {
@@ -27,6 +97,7 @@ struct NativeRead: Sendable {
               Set(root.keys)==["tool","arguments"],root["tool"] as? String==tool,
               let args=root["arguments"] as? [String:Any] else { throw FinanceError.invalid }
         switch tool {
+        case "finance.report":return try report(args,journal)
         case "finance.context":
             guard args.isEmpty || args as? [String:String]==["book_id":alias] else { throw FinanceError.invalid }
             return Result(lines:["账本 \(alias) · \(journal.ledger.currency.rawValue)",

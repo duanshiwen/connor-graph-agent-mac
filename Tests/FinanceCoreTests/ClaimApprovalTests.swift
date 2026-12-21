@@ -62,6 +62,37 @@ final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(balance.outstanding,0)
         XCTAssertTrue(balance.completeDocuments)
         XCTAssertEqual(last.ledger.transactions.count,3)
+        let plan=MonthlyPlan(id:"due",version:"1",anchor:"2026-12-03",through:"2026-12-03",currency:.CNY,minor:600,
+                             funding:"bank",target:"food",reminderDevice:"d",leadDays:0,recurrence:"once")
+        let schedule=try last.scheduleRevision(PaymentSchedule(plan))
+        let schedulePreview=try await service.prepare(Mutation(requestID:financeID(),bookID:last.bookID,currency:.CNY,changes:[],schedule:schedule))
+        _=try await service.confirmFromNativeView(schedulePreview)
+        let scenario=CashScenario(id:financeID(),name:"demo",currency:.CNY,opening:"80",verified:true,
+                                  months:[[.init(id:financeID(),kind:.expense,amount:"100",settled:false)],[]])
+        let scenarioPreview=try await service.prepareScenario(scenario,expectedHead:nil)
+        let version=try await service.confirmFromNativeView(scenarioPreview)
+        let snapshot=try await service.snapshot()
+        let read=try await service.authorizeSummaryFromNativeView(scope:scope,book:last.bookID)
+        for (kind,line) in [("claim","本期回款 600"),("assets","期末账面净资产 -400"),
+                            ("plan","本期到期未付 600"),("scenario","2027-01 模拟期末 -20")] {
+            let end=kind=="scenario" ? "2027-02-01":"2027-01-01"
+            let input=NativeRead(tool:"finance.report",alias:"bk",from:"2026-12-01",until:end,accounts:["a":"bank"],categories:[:],
+                                 reportKind:kind,assumption:"ref",scenario:scenario.id,version:version)
+            var args:[String:Any]=["kind":kind,"book_ids":["bk"],"period":["from":"2026-12-01","to_exclusive":end],"report_currency":"CNY"]
+            if kind=="scenario" { args["assumptions_ref"]="ref" }
+            for allowed in [false,true] {
+                args["report_currency"]=allowed ? "CNY":"USD"
+                let raw=try JSONSerialization.data(withJSONObject:["tool":"finance.report","arguments":args])
+                let token=try await service.authorizeReadFromNativeView(input,grant:read,revision:snapshot.history.count)
+                let card=await service.requestNativeRead(raw,grant:token)
+                if allowed {
+                    let page=try await service.openNativeRead(XCTUnwrap(card.card_ref),grant:token)
+                    XCTAssertTrue(page.lines.contains(line))
+                } else { XCTAssertEqual(card.status,"DENIED") }
+            }
+        }
+        let unchanged=try await service.snapshot()
+        XCTAssertEqual(unchanged.history.count,snapshot.history.count)
     }
 
     func testPreferenceDraftPreservesOtherRules() throws {
