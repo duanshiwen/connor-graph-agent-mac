@@ -331,6 +331,7 @@ actor FinanceService {
     func lock() {
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
+        cancellationDraft = nil
         approvedBatch = nil
         #endif
         revokeBookingDraft()
@@ -527,6 +528,39 @@ actor FinanceService {
 
     func stagedUpload(_ operation: String, access: ImportSendAccess) throws -> ImportBatchOutbox {
         try sendSource(operation, access: access).1
+    }
+
+    private var cancellationDraft: (id: String, queue: ImportBatchOutbox, access: ImportSendAccess,
+                                    expires: ContinuousClock.Instant)?
+
+    func reviewImportCancellation(_ operation: String, access: ImportSendAccess) throws -> (id: String, received: Int) {
+        cancel()
+        let (_, queue) = try sendSource(operation, access: access)
+        guard !sendingImport, !uploading, queue.canCancel else { throw FinanceError.stale }
+        let id = financeID()
+        cancellationDraft = (id, queue, access, now().advanced(by: .seconds(300)))
+        return (id, queue.cursors.count)
+    }
+
+    func confirmImportCancellation(_ id: String, access: ImportSendAccess) throws {
+        let draft = cancellationDraft
+        cancellationDraft = nil
+        guard let draft, draft.id == id, draft.access === access, !sendingImport, !uploading,
+              now() < draft.expires else { throw FinanceError.stale }
+        let (store, queue) = try sendSource(draft.queue.operation, access: access)
+        guard queue == draft.queue else { throw FinanceError.stale }
+        var updated = queue
+        try updated.cancelUnsent(access: access)
+        try Self.publication.withLock {
+            try session.authorized(writing: true) {
+                try access.whileEnabled {
+                    try Task.checkCancellation()
+                    try checkCurrentFile()
+                    guard try store.read() == queue, now() < draft.expires else { throw FinanceError.stale }
+                    try store.write(updated)
+                }
+            }
+        }
     }
 
     private var sendingImport = false
@@ -920,6 +954,7 @@ actor FinanceService {
     func cancel() {
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
+        cancellationDraft = nil
         approvedBatch = nil
         #endif
         revokeBookingDraft()
@@ -1572,6 +1607,7 @@ actor FinanceService {
         #if FINANCE_ISOLATED_TESTS
         approvedBatch = nil
         sendApproval = nil
+        cancellationDraft = nil
         if mutation.walletImport?.sendBinding != nil {
             guard let enablingSend, mutation.walletImport?.importBatch == nil else { throw FinanceError.denied }
             try enablingSend.check(session, book: projected.bookID)
@@ -1704,6 +1740,7 @@ actor FinanceService {
         state = result.journal
         #if FINANCE_ISOLATED_TESTS
         sendApproval = nil
+        cancellationDraft = nil
         approvedBatch = nil
         #endif
         revokeBookingDraft()

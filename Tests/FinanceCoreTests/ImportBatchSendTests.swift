@@ -171,6 +171,34 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testCancellationPersistsAfterLostReceiptAndKeepsLocalRows() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let op = try await confirm(local, access, count: 501)
+        let client = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        let stale = try await local.reviewImportCancellation(op, access: access)
+        _ = try await local.sendImport(op, access: access, transport: client, budget: 1)
+        do { try await local.confirmImportCancellation(stale.id, access: access); XCTFail() } catch {}
+        let draft = try await local.reviewImportCancellation(op, access: access)
+        XCTAssertEqual(draft.received, 1)
+        try await local.confirmImportCancellation(draft.id, access: access)
+        do { try await local.confirmImportCancellation(draft.id, access: access); XCTFail() } catch {}
+        await server.interruptAfterAccepting()
+        do { _ = try await local.sendImport(op, access: access, transport: client); XCTFail() } catch is CancellationError {}
+        await local.lock()
+        let next = try service(reopen: true), updated = grant(next, version: 2)
+        let second = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        let result = try await next.sendImport(op, access: updated, transport: second)
+        XCTAssertTrue(result.complete && result.cancelling)
+        XCTAssertEqual(result.cursors, [1, 2])
+        let offered = await server.offered
+        XCTAssertEqual(offered, result.records)
+        let body = try result.records[1].open(owner: "42", epoch: "1", key: XCTUnwrap(keys["1"]))
+        guard case .cancel = try ImportBatchEvent(body).payload else { return XCTFail() }
+        let journal = try await next.snapshot()
+        XCTAssertEqual(journal.ledger.transactions.count, 501)
+        do { _ = try await next.reviewImportCancellation(op, access: updated); XCTFail() } catch {}
+    }
+
     func testRotateAfterLostReceiptRetainsAcceptedPart() async throws {
         let local = try service(), access = grant(local), server = Server()
         let op = try await confirm(local, access, count: 2)

@@ -55,7 +55,27 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
     private(set) var records: [FinanceRecord]
     private(set) var cursors = [Int64]()
     private(set) var uncertain = false
-    var complete: Bool { cursors.count == partCount + 1 }
+    private(set) var cancellation: Bool? = nil
+    var cancelling: Bool { cancellation == true }
+    var complete: Bool { cancelling ? cursors.count == records.count : cursors.count == partCount + 1 }
+    var canCancel: Bool { !uncertain && !cancelling && records.count == partCount && cursors.count <= partCount }
+
+    private static func cancellationBody(_ binding: Binding, operation: String, command: String) throws -> Data {
+        let fields = ["kind":"import.cancel", "schema_version":"1", "rules_version":"1", "currency":"CNY",
+                      "book_id":binding.book, "batch_id":binding.batch, "op_id":operation, "command_id":command]
+        let data = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
+        _ = try ImportBatchEvent(data)
+        return data
+    }
+
+    mutating func cancelUnsent(access: ImportSendAccess) throws {
+        guard canCancel, let key = access.keys[String(access.version)] else { throw FinanceError.stale }
+        let body = try Self.cancellationBody(binding, operation: operation, command: command)
+        let cancel = try FinanceRecord.seal(body, owner: binding.owner, epoch: binding.epoch,
+                                            version: String(access.version), key: key)
+        records = Array(records.prefix(cursors.count)) + [cancel]
+        cancellation = true
+    }
 
     static func payloads(_ command: Mutation, operation: String, scope: FinanceSession.Scope,
                          journal: Journal, finalIDs: [String]? = nil) throws -> [Data] {
@@ -143,7 +163,13 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
         else { throw FinanceError.denied }
         let count = (op.command.changes.count + 499) / 500
         let ids = existing.flatMap { $0.records.count == count + 1 ? $0.records.prefix(count).map(\.recordId) : nil }
-        let payloads = try payloads(op.command, operation: op.id, scope: scope, journal: journal, finalIDs: ids)
+        var payloads = try payloads(op.command, operation: op.id, scope: scope, journal: journal, finalIDs: ids)
+        if let existing, existing.cancelling {
+            let accepted = existing.records.count - 1
+            guard (0...count).contains(accepted), existing.cursors.count >= accepted else { throw FinanceError.corrupt }
+            let cancel = try cancellationBody(binding, operation: op.id, command: op.command.requestID)
+            payloads = Array(payloads.prefix(accepted)) + [cancel]
+        }
         if let existing {
             guard existing.binding == binding, existing.operation == op.id, existing.command == op.command.requestID,
                   existing.partCount == count, existing.records.count == payloads.count, existing.cursors.count <= payloads.count,
@@ -188,7 +214,7 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
     }
 
     mutating func addManifest(scope: FinanceSession.Scope, journal: Journal, access: ImportSendAccess) throws {
-        guard cursors.count == partCount, records.count == partCount, let op = journal.history[command],
+        guard !cancelling, cursors.count == partCount, records.count == partCount, let op = journal.history[command],
               op.id == operation, let key = access.keys[String(access.version)] else { throw FinanceError.stale }
         let data = try Self.payloads(op.command, operation: operation, scope: scope, journal: journal,
                                      finalIDs: records.map(\.recordId))
