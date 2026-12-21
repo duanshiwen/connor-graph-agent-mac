@@ -11,7 +11,8 @@ struct EntityReviewPage: View {
     @State private var busy = false
     @State private var generation = 0
 
-    private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil) async {
+    private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
+                         group: ImportSourceReview.Group? = nil, selected: String = "") async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -26,6 +27,12 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let group {
+                let result = try await service.prepareSharedSource(group, selected: selected, access: access)
+                guard token == generation, let imports = result.after.verifiedImports else { return }
+                let amount = try imports.reviewedTotal(result.after)
+                preview = result
+                status = "确认后导入复核额 \(amount) 分。不会计入当前账本。"
             } else if let operation {
                 let result = try await service.prepareEntityChoice(operation, access: access)
                 guard token == generation else { return }
@@ -58,6 +65,23 @@ struct EntityReviewPage: View {
                 Button("取消") { Task { await perform() } }.frame(minHeight: 48)
             } else if let view {
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
+                if let imports = view.verifiedImports, view.waiting.isEmpty, let amount = try? imports.reviewedTotal(view) {
+                    Text("已验证导入复核额 \(amount) 分，未计入当前账本。")
+                    ForEach(imports.groups.filter { !$0.disputed.isEmpty }, id: \.source) { group in
+                        Section("来源 " + group.source.suffix(8)) {
+                            ForEach(group.disputed, id: \.operation) { member in
+                                Button("\(member.day) · \(member.expense) / \(member.funding) · \(member.amount) 分") {
+                                    Task { await perform(group: group, selected: member.operation) }
+                                }.frame(minHeight: 48)
+                            }
+                            if let key = try? SourceRevision.entity(group.source), let prior = view.values[key],
+                               let choice = try? SourceRevision(prior.value, id: key),
+                               choice.members == group.disputed, !choice.selected.isEmpty {
+                                Button("预览撤回选择") { Task { await perform(group: group) } }.frame(minHeight: 48)
+                            }
+                        }
+                    }
+                }
                 if let result = try? EntityLedger(view, isolatedSubtotal: true) {
                     if !result.excluded.isEmpty {
                         Text("以下仅为排除争议退款后的小计")

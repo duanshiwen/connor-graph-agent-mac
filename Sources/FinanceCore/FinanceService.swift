@@ -552,6 +552,7 @@ actor FinanceService {
             guard let key = access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
             return try record.open(owner: inbox.owner, epoch: inbox.epoch, key: key)
         }
+        var batches = [String:[(ImportBatchEvent,FinanceRecord)]]()
         for item in inbox.items.values {
             var data = try open(item.record)
             defer { data.resetBytes(in: data.indices) }
@@ -560,25 +561,59 @@ actor FinanceService {
                   let target = frame["book_id"] as? String, PostingDigests.validID(target) else { throw FinanceError.corrupt }
             guard target == book else { continue }
             guard let kind = frame["kind"] as? String else { throw FinanceError.corrupt }
-            if ["posting.create","posting.replace","posting.delete","import.part","import.commit","import.cancel"].contains(kind) {
+            if ["import.part","import.commit","import.cancel"].contains(kind) {
+                let event = try ImportBatchEvent(data)
+                batches[event.header.batch, default: []].append((event, item.record))
+                continue
+            }
+            if ["posting.create","posting.replace","posting.delete"].contains(kind) {
                 continue
             }
             raw.append(data)
         }
         for item in inbox.pendingEntities?[book] ?? [] { raw.append(try open(item)) }
-        let before = try EntityStream.replay(raw, book: book)
+        var before = try EntityStream.replay(raw, book: book)
+        if !batches.isEmpty {
+            let journal = try snapshot()
+            let chart = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
+                                accounts: journal.ledger.accounts, liquid: journal.liquid, bookID: book)
+            var deliveries = [[FinanceRecord]](), complete = true
+            for (id, parts) in batches {
+                var projection = try ImportBatchProjection(seed: chart)
+                for (event, record) in parts { _ = try projection.consume(event, recordID: record.recordId) }
+                switch projection.status(id) {
+                case .committed: deliveries.append(parts.map { $0.1 })
+                case .cancelled: continue
+                default: complete = false
+                }
+            }
+            if complete {
+                before.verifiedImports = try ImportSourceReview.compare(deliveries, seed: chart, session: session, keys: access.keys)
+            }
+        }
         guard let candidate else { return before }
         let body = try open(candidate)
         let edit = try EntityStream.parse(body, book: book)
         for row in edit.body.changes {
             guard EntityStream.parents(row) == before.heads[row[0], default: []] else { throw FinanceError.stale }
+            if row[1] == "source" {
+                let choice = try SourceRevision(row[3], id: row[0])
+                guard before.waiting.isEmpty, let group = before.verifiedImports?.groups.first(where: { $0.source == choice.source }),
+                      group.disputed == choice.members else { throw FinanceError.stale }
+                if choice.selected.isEmpty {
+                    guard let prior = before.values[row[0]] else { throw FinanceError.stale }
+                    let previous = try SourceRevision(prior.value, id: row[0])
+                    guard !previous.selected.isEmpty, previous.members == choice.members else { throw FinanceError.stale }
+                }
+            }
         }
         for previous in raw {
             let other = try EntityStream.parse(previous, book: book)
             guard other.op_id != edit.op_id, other.command_id != edit.command_id else { throw FinanceError.duplicate }
         }
         raw.append(body)
-        let after = try EntityStream.replay(raw, book: book)
+        var after = try EntityStream.replay(raw, book: book)
+        after.verifiedImports = before.verifiedImports
         guard edit.affected_ids.allSatisfy({ after.values[$0]?.operation == edit.op_id }) else { throw FinanceError.stale }
         return after
     }
@@ -596,6 +631,19 @@ actor FinanceService {
         let result = try prepareEntity(JSONEncoder().encode(edit), access: access)
         _ = try EntityLedger(result.after, isolatedSubtotal: true)
         return result
+    }
+
+    func prepareSharedSource(_ group: ImportSourceReview.Group, selected: String, access: ImportSendAccess) throws -> EntityPreview {
+        let view = try inspectEntities(access)
+        guard view.verifiedImports?.groups.contains(group) == true, !group.disputed.isEmpty else { throw FinanceError.stale }
+        let id = try SourceRevision.entity(group.source)
+        let parents = view.heads[id] ?? []
+        let rows = group.disputed.map { [$0.operation,$0.transaction,$0.day,$0.expense,$0.funding,String($0.amount)] }
+        let value = try PostingDigests.entityCanonical(JSONSerialization.data(withJSONObject: [group.source,rows,selected] as [Any]))
+        let edit = EntityStream.Edit(schema_version: "1", rules_version: "1", book_id: try snapshot().bookID,
+            op_id: financeID(), command_id: financeID(), kind: parents.count > 1 ? "entity.resolve" : "entity.write",
+            affected_ids: [id], parents: parents, dependencies: [], body: .init(changes: [[id,"source",parents.joined(separator: ","),value]]))
+        return try prepareEntity(JSONEncoder().encode(edit), access: access)
     }
 
     func prepareEntityChoice(_ operation: String, access: ImportSendAccess) throws -> EntityPreview {

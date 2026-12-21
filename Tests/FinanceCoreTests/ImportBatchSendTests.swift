@@ -574,6 +574,28 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let start = try await local.inspectSources(pair)
         let group = try XCTUnwrap(start.review.groups.first)
         let id = try XCTUnwrap(group.disputed.first { $0.amount == 101 }?.operation)
+        let mixed = try service(at: root.appendingPathComponent(financeID()))
+        let access = grant(mixed)
+        func receive(_ record: FinanceRecord, _ n: Int) async throws {
+            let cursor = String(n+1)
+            let item = FinanceInbox.Delivery(cursor: cursor, deviceId: device, recordId: record.recordId, envelope: record.envelope)
+            let page = FinanceInbox.Page(records: [item], nextCursor: cursor, highWater: cursor, hasMore: false)
+            try await mixed.receivePage(scope: mixed.session.scope, after: String(n), data: JSONEncoder().encode(page))
+        }
+        for (i,item) in (a+b).reversed().enumerated() { try await receive(item, i) }
+        let choose = try await mixed.prepareSharedSource(group, selected: id, access: access)
+        XCTAssertEqual(try choose.after.verifiedImports?.reviewedTotal(choose.after), 101)
+        _ = try await mixed.confirmEntity(choose.ticket, access: access)
+        let remove = try await mixed.prepareSharedSource(group, selected: "", access: access)
+        XCTAssertEqual(try remove.after.verifiedImports?.reviewedTotal(remove.after), 0)
+        try await receive(c[0], a.count+b.count)
+        do { _ = try await mixed.confirmEntity(remove.ticket, access: access); XCTFail() } catch FinanceError.stale {}
+        try await receive(c[1], a.count+b.count+1)
+        let current = try await mixed.inspectEntities(access)
+        XCTAssertEqual(try current.verifiedImports?.reviewedTotal(current), 0)
+        let untouched = try await mixed.snapshot()
+        XCTAssertTrue(untouched.history.isEmpty)
+        await mixed.lock()
         let stale = try await local.previewSource(pair, source: group.source, selected: id)
         do { try await local.confirmSource(stale,input: more); XCTFail() } catch FinanceError.stale {}
         let cancelled = try await local.previewSource(pair, source: group.source, selected: id)

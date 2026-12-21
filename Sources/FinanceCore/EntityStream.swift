@@ -17,6 +17,7 @@ struct EntityStream: Equatable, Sendable {
     var conflicts = Set<String>()
     var waiting = Set<String>()
     var aliases = [String:String]()
+    var verifiedImports: ImportSourceReview?
 
     static func parents(_ row: [String]) -> [String] {
         row[2].isEmpty ? [] : row[2].components(separatedBy: ",")
