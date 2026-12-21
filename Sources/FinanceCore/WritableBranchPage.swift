@@ -335,6 +335,7 @@ private struct BranchEntryPage: View {
                         let report = reports[i]
                         let previous = i == 0 ? nil : reports[i-1]
                         DisclosureGroup("第 \(i+1) 版 · 收入 \(report.totals.income) · 费用 \(report.totals.expense)") {
+                            ProtectedMonthQuestionView(source:.branch(branches),report:report,version:i+1)
                             EntityMonthAmounts(report: report)
                             ForEach(report.changes(from: previous), id: \.self) { key in
                                 Text(key + "\n" + (previous?.rows[key]?.value ?? "无") + " → " + (report.rows[key]?.value ?? "已移出"))

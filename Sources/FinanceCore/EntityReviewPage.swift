@@ -8,6 +8,7 @@ private struct FrozenCashTrial: View {
     @State private var expense = ""
     @State private var paid = "0"
     @State private var includeDue = false
+    @State private var includeSaving = false
     @State private var result = ""
     var body: some View {
         DisclosureGroup("按已核对余额试算六个月") {
@@ -16,6 +17,9 @@ private struct FrozenCashTrial: View {
             TextField("预计每月收入",text:$income)
             TextField("预计每月支出",text:$expense)
             TextField("首月支出中已从期初扣除的金额",text:$paid)
+            if !report.savings.isEmpty {
+                Toggle("期初一次扣除所选账户已核对的储蓄预留",isOn:$includeSaving).frame(minHeight:48)
+            }
             if !report.dues.isEmpty {
                 Toggle("另扣次月起六个月内的待付订阅（手工支出须排除这些项目）",isOn:$includeDue).frame(minHeight:48)
                 if includeDue {
@@ -28,7 +32,7 @@ private struct FrozenCashTrial: View {
             }
             Button("核对并试算") {
                 do {
-                    let trial = try report.trial(accounts,income:income,expense:expense,paid:paid,includeDue:includeDue)
+                    let trial = try report.trial(accounts,income:income,expense:expense,paid:paid,includeDue:includeDue,includeSaving:includeSaving)
                     let rows = trial.balances.enumerated().map { "第 \($0.offset+1) 月末 \($0.element)" }
                     let warning = trial.firstShortfall.map { "首次不足为第 \($0) 月" } ?? "六个月内无不足"
                     result = warning+"。仅试算，不保存。\n"+rows.joined(separator:"\n")
@@ -36,8 +40,9 @@ private struct FrozenCashTrial: View {
             }.frame(minHeight:48)
             if !result.isEmpty { Text(result) }
         }.onChange(of:[accounts,income,expense,paid]) { _,_ in result = "" }
+         .onChange(of:includeSaving) { _,_ in result = "" }
          .onChange(of:includeDue) { _,_ in result = "" }
-         .onChange(of:report) { _,_ in accounts = ""; result = ""; includeDue = false }
+         .onChange(of:report) { _,_ in accounts = ""; result = ""; includeDue = false; includeSaving = false }
          .privacySensitive()
     }
 }
@@ -46,6 +51,9 @@ struct EntityMonthAmounts: View {
     let report: EntityStream.Month
     var body: some View {
         if !report.eligible.isEmpty { FrozenCashTrial(report:report) }
+        ForEach(report.savings.keys.sorted(),id:\.self) { key in
+            if let item=report.savings[key] { Text("期末储蓄 · "+item.summary) }
+        }
         if !report.positions.isEmpty {
             DisclosureGroup("期末持仓（单独估值，不重复计入净资产）") { Text(report.positions).textSelection(.enabled) }
         }
@@ -124,6 +132,7 @@ private struct EntityMonthPanel: View {
                 let item = versions[index]
                 let old = index == 0 ? nil : versions[index - 1]
                 DisclosureGroup(summary(item, version: index + 1)) {
+                    ProtectedMonthQuestionView(source:.live(service,access),report:item,version:index+1)
                     EntityMonthAmounts(report: item)
                     ForEach(item.changes(from: old), id: \.self) { key in
                         Text(key + "\n" + (old?.rows[key]?.value ?? "无") + " → " + (item.rows[key]?.value ?? "已移出"))

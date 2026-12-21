@@ -1,7 +1,7 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
-struct EntitySaving: Sendable {
+struct EntitySaving: Sendable, Equatable {
     let fields,basis:[String]
     let verified,reserved:Int64
     var suspended=false
