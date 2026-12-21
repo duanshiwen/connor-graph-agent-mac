@@ -74,6 +74,11 @@ final class WalletRestoreFlowTests: XCTestCase, @unchecked Sendable {
 
         let third = try open(3)
         let restored = try await third.openReadOnlyCopy(id: draft.id, material: export.material)
+        XCTAssertEqual(restored.summary.sources.count, 3)
+        XCTAssertEqual(restored.summary.bankTargets.count, 2)
+        XCTAssertEqual(restored.summary.sources, draft.preview.sources)
+        XCTAssertEqual(restored.summary.bankTargets, draft.preview.bankTargets)
+        XCTAssertTrue(restored.summary.pendingOperations.isEmpty)
         XCTAssertEqual(restored.statement, after)
         XCTAssertEqual(restored.statement.expense, 9200)
         XCTAssertEqual(restored.statement.balances["bank"], -9200)

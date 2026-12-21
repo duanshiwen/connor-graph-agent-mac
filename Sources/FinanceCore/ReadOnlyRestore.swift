@@ -63,7 +63,13 @@ struct RestoreStore {
     }
 
     func open(_ id: String, scope: FinanceSession.Scope, material: String, book: String? = nil) throws -> ReadOnlyRestore {
-        let (key, context) = try derive(material, id: id)
+        let (copy, summary) = try verified(id, bytes: bytes(id), scope: scope, material: material, book: book)
+        return try ReadOnlyRestore(id: id, summary: summary, statement: copy.journal.summary(),
+                                  originalDigests: (copy.originals ?? [:]).mapValues { Data(SHA256.hash(data: $0)) })
+    }
+
+    private func bytes(_ id: String) throws -> Data {
+        guard valid(id) else { throw FinanceError.invalid }
         try validateDirectory()
         let url = directory.appendingPathComponent(id)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -72,7 +78,14 @@ struct RestoreStore {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         guard let bytes = try handle.read(upToCount: Self.limit + 1), bytes.count == size else { throw FinanceError.corrupt }
-        let clear = try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: key, authenticating: context)
+        return bytes
+    }
+
+    private func verified(_ id: String, bytes: Data, scope: FinanceSession.Scope, material: String,
+                          book: String?) throws -> (Copy, BackupSummary) {
+        let (key, context) = try derive(material, id: id)
+        var clear = try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: key, authenticating: context)
+        defer { clear.resetBytes(in: clear.indices) }
         let copy = try JSONDecoder().decode(Copy.self, from: clear)
         guard let epoch = Int64(copy.originalEpoch), let current = Int64(scope.epoch),
               epoch > 0, epoch <= current else { throw FinanceError.denied }
@@ -80,8 +93,34 @@ struct RestoreStore {
         let replay = try copy.journal.verifiedReplay()
         let summary = try BackupSummary(journal: replay, sourceAvailable: false, epoch: copy.originalEpoch,
                                         olderEpoch: epoch < current, originalIDs: copy.originals?.keys.sorted())
-        return try ReadOnlyRestore(id: id, summary: summary, statement: replay.summary(),
-                                  originalDigests: (copy.originals ?? [:]).mapValues { Data(SHA256.hash(data: $0)) })
+        return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals), summary)
+    }
+
+    func verifyInputs(_ inputs: [String: Data]) throws {
+        for (id, digest) in inputs {
+            guard try Data(SHA256.hash(data: bytes(id))) == digest else { throw FinanceError.stale }
+        }
+    }
+
+    func supplement(target: String, material: String, donor: String, donorMaterial: String,
+                    scope: FinanceSession.Scope, book: String, id: String) throws
+        -> (sealed: Data, preview: BackupSummary, inputs: [String: Data]) {
+        guard target != donor else { throw FinanceError.invalid }
+        let a = try bytes(target), b = try bytes(donor)
+        let (base, summary) = try verified(target, bytes: a, scope: scope, material: material, book: book)
+        let (source, _) = try verified(donor, bytes: b, scope: scope, material: donorMaterial, book: book)
+        guard base.journal.bookID == book, source.journal.bookID == book,
+              base.originalEpoch == scope.epoch, source.originalEpoch == scope.epoch else { throw FinanceError.denied }
+        var documents = base.originals ?? [:]
+        let needed = Set(summary.missingDocuments + summary.historicalMissing)
+        for (key, data) in source.originals ?? [:] {
+            if let existing = documents[key], existing != data { throw FinanceError.corrupt }
+            if needed.contains(key) { documents[key] = data }
+        }
+        guard documents.count > (base.originals?.count ?? 0), documents.count <= 4096 else { throw FinanceError.invalid }
+        let sealed = try seal(base.journal, epoch: scope.epoch, material: material, id: id, originals: documents)
+        let (_, preview) = try verified(id, bytes: sealed, scope: scope, material: material, book: book)
+        return (sealed, preview, [target: Data(SHA256.hash(data: a)), donor: Data(SHA256.hash(data: b))])
     }
 
     func commit(id: String, sealed: Data, capacity: Int = .max, publish: (() throws -> Void) throws -> Void) throws {

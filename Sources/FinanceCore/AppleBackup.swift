@@ -10,6 +10,10 @@ struct BackupSummary: Sendable, Equatable {
     let originalIDs: [String]?
     let missingSourceKey, missingMappings: Bool
     let netAssets: Int64?
+    // Recomputed after replay, never accepted as transport permissions or a live queue.
+    let sources: [String: [String]]
+    let bankTargets: [String: String]
+    let detached, unresolved, pendingOperations, historicalMissing: [String]
 
     init(journal: Journal, sourceAvailable: Bool, epoch: String, olderEpoch: Bool, originalIDs: [String]? = nil) throws {
         self.originalIDs = originalIDs
@@ -25,6 +29,28 @@ struct BackupSummary: Sendable, Equatable {
         missingMappings = journal.history.values.contains { $0.command.walletImport != nil }
         let claims = journal.claimRevisionID.flatMap { journal.history[$0]?.command.claims?.claims } ?? []
         missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).subtracting(originalIDs ?? []).sorted()
+        var index = [String: [String]](), postings = [String: Posting]()
+        for row in journal.ledger.transactions {
+            guard postings.updateValue(row, forKey: row.id) == nil else { throw FinanceError.corrupt }
+            if let key = row.strong_key { index[key, default: []].append(row.id) }
+        }
+        sources = index.mapValues { $0.sorted() }
+        var matched = [String: String](), unlinked = [String](), review = [String]()
+        for (key, proof) in journal.bankRecords {
+            guard let target = proof.target else { unlinked.append(key); continue }
+            if proof.matches(postings[target], in: journal) { matched[key] = target }
+            else { review.append(key) }
+        }
+        bankTargets = matched
+        detached = unlinked.sorted()
+        unresolved = review.sorted()
+        pendingOperations = journal.pendingSeal
+        var historical = Set<String>()
+        for operation in journal.history.values {
+            if let link = operation.command.originalLink { historical.insert(link.document) }
+            for claim in operation.command.claims?.claims ?? [] { historical.formUnion(claim.documents) }
+        }
+        historicalMissing = historical.subtracting(originalIDs ?? []).subtracting(missingDocuments).sorted()
         netAssets = try journal.summary().netAssets
     }
 }

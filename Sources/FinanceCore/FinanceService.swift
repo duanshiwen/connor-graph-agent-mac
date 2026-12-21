@@ -169,7 +169,7 @@ actor FinanceService {
     private var cards = [String: SummaryCard]()
     private var backupDraft: BackupDraft?
     private var portableDraft: (id: String, epoch: String, ring: Data, parts: Bool, picked: Bool, expires: ContinuousClock.Instant)?
-     private var restoreDraft: (id: String, sealed: Data, expires: ContinuousClock.Instant)?
+     private var restoreDraft: (id: String, sealed: Data, expires: ContinuousClock.Instant, inputs: [String: Data])?
      private var restoreCapacity = Int.max
      #if FINANCE_ISOLATED_TESTS
      func limitRestoreSpace(_ bytes: Int) { restoreCapacity = bytes }
@@ -1512,8 +1512,20 @@ actor FinanceService {
         }
         let id = financeID()
         let sealed = try restores.seal(payload.journal, epoch: preview.epoch, material: material, id: id, originals: originals)
-        try session.authorized { restoreDraft = (id, sealed, now().advanced(by: .seconds(300))) }
+        try session.authorized { restoreDraft = (id, sealed, now().advanced(by: .seconds(300)), [:]) }
         return RestoreDraft(id: id, preview: preview)
+    }
+
+    func prepareSupplement(target: String, material: String, donor: String, donorMaterial: String) throws -> RestoreDraft {
+        cancel()
+        try session.authorized(writing: true) {}
+        let id = financeID()
+        let result = try restores.supplement(target: target, material: material, donor: donor, donorMaterial: donorMaterial,
+                                            scope: session.scope, book: snapshot().bookID, id: id)
+        try session.authorized(writing: true) {
+            restoreDraft = (id, result.sealed, now().advanced(by: .seconds(300)), result.inputs)
+        }
+        return RestoreDraft(id: id, preview: result.preview)
     }
 
     func confirmReadOnlyRestore(id: String) throws {
@@ -1522,6 +1534,7 @@ actor FinanceService {
         portableDraft = nil
         restoreDraft = nil
         try restores.commit(id: id, sealed: draft.sealed, capacity: restoreCapacity) { publish in
+            try restores.verifyInputs(draft.inputs)
             try session.authorized(writing: true) {
                 guard now() < draft.expires else { throw FinanceError.stale }
                 try publish()

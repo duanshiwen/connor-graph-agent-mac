@@ -46,6 +46,8 @@ struct BackupView: View {
      @State private var copies: [String] = []
      @State private var opened: ReadOnlyRestore?
     @State private var material = ""
+    @State private var donorMaterial = ""
+    @State private var donor = ""
     @State private var message = ""
     @State private var saving = false
     @State private var choosing = false
@@ -85,6 +87,10 @@ struct BackupView: View {
                     } else if let opened {
                         Section("只读副本 · " + String(opened.id.prefix(8))) {
                             summary(opened.summary)
+                            if !opened.summary.olderEpoch && copies.count > 1 &&
+                                (!opened.summary.missingDocuments.isEmpty || !opened.summary.historicalMissing.isEmpty) {
+                                supplementControls(opened)
+                            }
                             Button("关闭副本") { clear() }.frame(minHeight: 48)
                         }
                         if !opened.originalDigests.isEmpty {
@@ -163,6 +169,13 @@ struct BackupView: View {
         if let net = value.netAssets {
             LabeledContent("账面净资产", value: value.currency.rawValue + " " + value.currency.display(net))
         } else { Text("期初未知，净资产不完整。") }
+        Text("来源 \(value.sources.count) 个 · 银行已关联 \(value.bankTargets.count) 条 · 已解绑 \(value.detached.count) 条 · 待复核 \(value.unresolved.count) 条")
+        if !value.pendingOperations.isEmpty { Text("待封装记录仅供核对，不会恢复发送权限。") }
+        if !value.historicalMissing.isEmpty {
+            DisclosureGroup("仅历史引用的缺件 \(value.historicalMissing.count) 份") {
+                ForEach(value.historicalMissing, id: \.self) { id in Text(verbatim: id) }
+            }
+        }
         if value.missingSourceKey { Text("缺少来源身份密钥。") }
         if value.missingMappings { Text("仅有渠道映射摘要，重新导入时需重新指定。") }
         ForEach(value.missingDocuments, id: \.self) { Text("缺少原件 · " + $0) }
@@ -170,6 +183,8 @@ struct BackupView: View {
 
     private func clear() {
         generation = UUID()
+        donor = ""
+        donorMaterial = ""
         opened = nil
         material = ""
         file = nil
@@ -178,6 +193,41 @@ struct BackupView: View {
         message = ""
         busy = false
         Task { await service.cancel() }
+    }
+
+    @ViewBuilder private func supplementControls(_ target: ReadOnlyRestore) -> some View {
+        Picker("补件来源", selection: $donor) {
+            Text("选择同账本的联合副本").tag("")
+            ForEach(copies.filter { $0 != target.id }, id: \.self) { id in
+                Text(verbatim: id).tag(id)
+            }
+        }
+        SecureField("当前副本恢复码", text: $material)
+        SecureField("来源副本恢复码", text: $donorMaterial)
+        Text("只补入当前或历史记录引用的缺件。确认后另存新副本，沿用当前副本恢复码。")
+        Button("预览补件") { supplement(target.id) }
+            .disabled(donor.isEmpty || material.isEmpty || donorMaterial.isEmpty).frame(minHeight: 48)
+    }
+
+    private func supplement(_ id: String) {
+        let token = generation
+        busy = true
+        Task {
+            let result = try? await service.prepareSupplement(target: id, material: material,
+                                                              donor: donor, donorMaterial: donorMaterial)
+            guard token == generation else { return }
+            material = ""
+            donorMaterial = ""
+            donor = ""
+            busy = false
+            guard let result else {
+                message = "未补入原件。请检查恢复码、账本、代次和所缺原件。"
+                return
+            }
+            opened = nil
+            inspection = result
+            message = "已核对补件，确认后保存为独立副本。"
+        }
     }
 
     private func restore(_ id: String) {

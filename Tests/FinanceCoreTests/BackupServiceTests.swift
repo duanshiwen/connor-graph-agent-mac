@@ -19,6 +19,7 @@ final class BackupServiceTests: XCTestCase, @unchecked Sendable {
         let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
         let current = try AppleBackup(scope: scope, journal: journal, sourceKey: nil)
         XCTAssertEqual(try current.inspect(scope: scope).missingDocuments, ["d2"])
+        XCTAssertEqual(try current.inspect(scope: scope).historicalMissing, ["d1"])
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
         func inspect() throws -> [String] {
             let copy = try JSONDecoder().decode(AppleBackup.self, from: JSONSerialization.data(withJSONObject: fields))
@@ -174,6 +175,26 @@ final class BackupServiceTests: XCTestCase, @unchecked Sendable {
             do { _ = try await wrong.prepareReadOnlyRestore(archive, material: draft.material); XCTFail() }
             catch FinanceError.denied {}
         }
+        let isolated = try open("supplement")
+        let base = try await isolated.prepareReadOnlyRestore(package.archive, material: draft.material)
+        try await isolated.confirmReadOnlyRestore(id: base.id)
+        let donor = try await isolated.prepareReadOnlyRestore(archive, material: draft.material)
+        try await isolated.confirmReadOnlyRestore(id: donor.id)
+        do {
+            _ = try await isolated.prepareSupplement(target: base.id, material: draft.material,
+                                                    donor: donor.id, donorMaterial: "wrong")
+            XCTFail()
+        } catch {}
+        let repaired = try await isolated.prepareSupplement(target: base.id, material: draft.material,
+                                                           donor: donor.id, donorMaterial: draft.material)
+        XCTAssertEqual(repaired.preview.originalIDs, [document])
+        XCTAssertEqual(repaired.preview.missingDocuments, ["d1", "d2"])
+        try await isolated.confirmReadOnlyRestore(id: repaired.id)
+        let filled = try await isolated.openReadOnlyCopy(id: repaired.id, material: draft.material)
+        XCTAssertEqual(filled.statement, try journal.summary())
+        XCTAssertEqual(filled.originalDigests[document], Data(SHA256.hash(data: try XCTUnwrap(originals[document]))))
+        let untouched = try await isolated.openReadOnlyCopy(id: base.id, material: draft.material)
+        XCTAssertTrue(untouched.originalDigests.isEmpty)
         let destination = try open("destination", epoch: "2")
         let restore = try await destination.prepareReadOnlyRestore(archive, material: draft.material)
         XCTAssertTrue(restore.preview.olderEpoch)
