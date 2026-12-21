@@ -1498,8 +1498,18 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 FinanceInbox.Delivery(cursor: String(offset+i+1), deviceId: peer, recordId: record.recordId, envelope: record.envelope)
             }
             let count = String(offset+frames.count)
-            let page = FinanceInbox.Page(records: deliveries, nextCursor: count, highWater: count, hasMore: false)
-            try await host.receivePage(scope: host.session.scope, after: String(offset), data: JSONEncoder().encode(page))
+            if offset==5 {
+                let interrupted=FinanceInbox.Page(records:[deliveries[0]],nextCursor:"6",highWater:count,hasMore:true)
+                try await host.receivePage(scope:host.session.scope,after:"5",data:JSONEncoder().encode(interrupted))
+                let saved=try await host.browseSavedMonths(period,access:access)
+                XCTAssertTrue(saved.catchingUp)
+                XCTAssertEqual(saved.versions.count,1)
+                XCTAssertEqual(saved.versions.first?.totals.netAssets,440)
+                do { _=try await host.monthHistory(period,access:access);XCTFail() } catch FinanceError.denied {}
+                do { _=try await host.prepareMonth(period,access:access);XCTFail() } catch FinanceError.denied {}
+            }
+            let page = FinanceInbox.Page(records: offset==5 ? [deliveries[1]] : deliveries, nextCursor: count, highWater: count, hasMore: false)
+            try await host.receivePage(scope: host.session.scope, after: offset==5 ? "6" : String(offset), data: JSONEncoder().encode(page))
             offset += frames.count
             let next = try await host.prepareMonth(period, access: access)
             try await host.confirmMonth(next.ticket, access: access)

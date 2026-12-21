@@ -560,6 +560,19 @@ actor FinanceService {
         return result
     }
 
+    func browseSavedMonths(_ period:String,access:ImportSendAccess) throws -> (versions:[EntityStream.Month],catchingUp:Bool) {
+        let book=try snapshot().bookID
+        let result=try inboxTransaction(write:false) { inbox in
+            let partial=inbox.received<inbox.highWater
+            let cuts=inbox.monthCuts?[book]?[period] ?? []
+            let selected:Set<String>?=partial ? Set(cuts.last ?? []) : nil
+            let state=try projectEntities(inbox,book:book,access:access,frozenOnly:selected)
+            return (try state.months(period,cuts:cuts,book:book),partial)
+        }
+        try access.check(session,book:book)
+        return result
+    }
+
     func prepareMonth(_ period: String, access: ImportSendAccess) throws -> MonthPreview {
         monthDraft = nil
         let book = try snapshot().bookID
@@ -604,8 +617,9 @@ actor FinanceService {
     }
 
     private func projectEntities(_ inbox: FinanceInbox, book: String, access: ImportSendAccess,
-                                 candidate: FinanceRecord? = nil) throws -> EntityStream {
-        guard lockFD == -1, inbox.received == inbox.highWater, inbox.deviceSlot == nil else { throw FinanceError.denied }
+                                 candidate: FinanceRecord? = nil,frozenOnly:Set<String>?=nil) throws -> EntityStream {
+        guard lockFD == -1, inbox.deviceSlot == nil,
+              inbox.received == inbox.highWater || (candidate==nil && frozenOnly != nil) else { throw FinanceError.denied }
         try access.check(session, book: book)
         var raw = [Data]()
         defer { for i in raw.indices { raw[i].resetBytes(in: raw[i].indices) } }
@@ -631,10 +645,16 @@ actor FinanceService {
             if ["posting.create","posting.replace","posting.delete"].contains(kind) {
                 continue
             }
+            if let frozenOnly,let id=frame["op_id"] as? String,!frozenOnly.contains(id) { continue }
             raw.append(data)
         }
         _ = try inbox.evidence(book, device: session.scope.device)
-        for item in inbox.pendingEntities?[book] ?? [] { raw.append(try open(item)) }
+        for item in inbox.pendingEntities?[book] ?? [] {
+            var packet=try open(item)
+            defer { packet.resetBytes(in:packet.indices) }
+            if let frozenOnly,!frozenOnly.contains(try EntityStream.parse(packet,book:book).op_id) { continue }
+            raw.append(packet)
+        }
         var before = try EntityStream.replay(raw, book: book)
         if !batches.isEmpty {
             let journal = try snapshot()

@@ -83,6 +83,7 @@ private struct EntityMonthPanel: View {
     let access: ImportSendAccess
     @State private var period = ""
     @State private var versions = [EntityStream.Month]()
+    @State private var catchingUp=false
     @State private var draft: FinanceService.MonthPreview?
     @State private var errorText = ""
     @State private var busy = false
@@ -99,9 +100,11 @@ private struct EntityMonthPanel: View {
         draft = nil
         do {
             if let ticket { try await service.confirmMonth(ticket, access: access) }
-            let history = try await service.monthHistory(key, access: access)
+            let history = try await service.browseSavedMonths(key, access: access)
             guard generation == token else { return }
-            versions = history
+            versions = history.versions
+            catchingUp=history.catchingUp
+            if catchingUp { errorText="正在同步，仅显示已核验的历史版本。"; return }
             if preview {
                 let next = try await service.prepareMonth(key, access: access)
                 guard generation == token else { await service.cancelMonth(next.ticket); return }
@@ -133,7 +136,7 @@ private struct EntityMonthPanel: View {
                 let item = versions[index]
                 let old = index == 0 ? nil : versions[index - 1]
                 DisclosureGroup(summary(item, version: index + 1)) {
-                    ProtectedMonthQuestionView(source:.live(service,access),report:item,version:index+1)
+                    if !catchingUp { ProtectedMonthQuestionView(source:.live(service,access),report:item,version:index+1) }
                     EntityMonthAmounts(report: item)
                     ForEach(item.changes(from: old), id: \.self) { key in
                         Text(key + "\n" + (old?.rows[key]?.value ?? "无") + " → " + (item.rows[key]?.value ?? "已移出"))
@@ -466,6 +469,7 @@ struct EntityReviewPage: View {
         List {
             Text("独立核对，不修改当前账本。")
             if !status.isEmpty { Text(status) }
+            if preview==nil && view==nil { EntityMonthPanel(service:service,access:access) }
             if let preview {
                 if let subtotal = try? EntityLedger(preview.after,isolatedSubtotal:true), !subtotal.excluded.isEmpty {
                     Text("仍有超额退款，费用小计 \(subtotal.totals.expense)，暂不生成完整月报。")
