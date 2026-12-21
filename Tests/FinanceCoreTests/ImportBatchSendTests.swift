@@ -2257,7 +2257,26 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                     }
                     XCTAssertEqual(rows.count,192)
                     let second=SymmetricKey(data:Data(repeating:31,count:32))
-                    for order in [votes,Array(votes.reversed())] {
+                    let revote=scenarioEnv["CONNOR_REVOTE_READ"]
+                    var activeVotes=votes
+                    if let revote {
+                        activeVotes=[]
+                        for index in [2,1,0] {
+                            for (i,name) in names.enumerated() {
+                                let file=URL(fileURLWithPath:revote).appendingPathComponent(name+".json")
+                                let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                                guard batch.count==3 else { throw FinanceError.invalid }
+                                let packet=batch[index]
+                                if name=="windows" {
+                                    let result=try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:second),book:seed.bookID)
+                                    activeVotes.append(result.op_id)
+                                }
+                                rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                            }
+                        }
+                        XCTAssertEqual(rows.count,210)
+                    }
+                    for order in [activeVotes,Array(activeVotes.reversed())] {
                         let host=try service(at:root.appendingPathComponent(financeID()))
                         let auth=access(host)
                         try await receive(host,0,100,156)
@@ -2268,6 +2287,18 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         try await receive(host,186,192,192)
                         let rotated=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
                             enabled:true,version:2,keys:["1":key,"2":second])
+                        if revote != nil {
+                            let oldTicket=try await host.prepareEntityChoice(selected,access:rotated)
+                            for start in [192,198,204] { try await receive(host,start,start+6,210) }
+                            do { _=try await host.confirmEntity(oldTicket.ticket,access:rotated); XCTFail() } catch FinanceError.stale {}
+                            let disputed=try await host.inspectEntities(rotated)
+                            XCTAssertEqual(disputed.history.count,200)
+                            XCTAssertEqual(disputed.conflicts.count,3)
+                            for id in disputed.conflicts {
+                                XCTAssertEqual(disputed.heads[id]?.count,6)
+                                XCTAssertTrue(Set(disputed.heads[id] ?? []).isDisjoint(with:votes))
+                            }
+                        }
                         try await verifyMixedRollback(host,rotated,order)
                         for (i,candidate) in order.enumerated() {
                             let draft=try await host.prepareEntityChoice(candidate,access:rotated)
@@ -2279,7 +2310,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                             XCTAssertEqual(step.originalOffers.count,1)
                         }
                         let result=try await host.inspectEntities(rotated)
-                        XCTAssertEqual(try result.month("2024-03").operations.count,185)
+                        XCTAssertEqual(try result.month("2024-03").operations.count,revote==nil ? 185:203)
                         let ledger=try EntityLedger(result)
                         XCTAssertEqual(ledger.totals.knownAssets,72)
                         XCTAssertEqual(ledger.totals.balances["bank"],502)
@@ -2290,7 +2321,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                         XCTAssertEqual(try ledger.scenarios.values.first?.project().balances,[600,-50,-50])
                         await host.lock()
                     }
-                    print("Accepted 192 records and three independent decisions both ways")
+                    print("Accepted",rows.count,"records and three independent decisions both ways")
                 }
             }
             return
