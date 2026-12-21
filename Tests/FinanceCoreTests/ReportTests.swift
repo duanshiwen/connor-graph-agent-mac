@@ -89,6 +89,14 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(answer.contains(frozen.id))
         do { _ = try await service.oneTimeFXAnswer(ticket); XCTFail() } catch FinanceError.denied {}
         do { _ = try await service.authorizeFXFromNativeView(march,revision:revision); XCTFail() } catch FinanceError.stale {}
+        for metric in MonthReport.FXMetric.allCases {
+            let selection=try await service.authorizeFXFromNativeView(frozen,revision:revision,metric:metric)
+            let response=try await service.oneTimeFXAnswer(selection)
+            XCTAssertTrue(response.contains(metric.rawValue))
+            XCTAssertTrue(response.contains(frozen.id))
+        }
+        XCTAssertNil(partial.explain(.book))
+        XCTAssertNotNil(partial.explain(.closing))
         let cancelled=try await service.authorizeFXFromNativeView(frozen,revision:revision)
         await service.cancel()
         do { _ = try await service.oneTimeFXAnswer(cancelled); XCTFail() } catch FinanceError.denied {}

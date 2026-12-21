@@ -21,7 +21,7 @@ struct ReportsView: View {
                 ForEach(journal.reports) { report in
                     DisclosureGroup(report.inputs.month + " · " + String(report.id.prefix(8))) {
                         ReportDetail(report: report, journal: journal)
-                        if report.fxExplanation != nil {
+                        if report.currency != report.inputs.display, report.translation != nil {
                             FXQuestionView(service:service,journal:journal,report:report)
                         }
                         Button("保留原版并重新计算") {
@@ -40,18 +40,24 @@ private struct FXQuestionView: View {
     let service:FinanceService
     let journal:Journal
     let report:MonthReport
+    @State private var metric = MonthReport.FXMetric.difference
     @State private var answer = ""
     @State private var generation = UUID()
     @Environment(\.scenePhase) private var phase
     private func clear() { generation = UUID(); answer = "" }
 
     var body: some View {
-        Button("仅授权本次本机解释这版折算差额") {
+        Picker("本版私密问答", selection:$metric) {
+            ForEach(MonthReport.FXMetric.allCases,id:\.self) { item in
+                Text(item.rawValue + (report.explain(item) == nil ? "（缺项）" : "")).tag(item)
+            }
+        }.onChange(of:metric) { clear() }
+        Button("仅授权本次本机核对所选金额") {
             clear()
-            let token = generation
+            let token = generation, selection = metric
             Task { @MainActor in
                 do {
-                    let grant = try await service.authorizeFXFromNativeView(report,revision:journal.history.count)
+                    let grant = try await service.authorizeFXFromNativeView(report,revision:journal.history.count,metric:selection)
                     guard generation == token, phase == .active else { return }
                     let detail = try await service.oneTimeFXAnswer(grant)
                     if generation == token, phase == .active { answer = detail }
@@ -59,7 +65,7 @@ private struct FXQuestionView: View {
                     if generation == token { answer = "本次核对未完成，请重新查看已保存的月报。" }
                 }
             }
-        }.frame(minHeight:48).onDisappear { clear() }
+        }.frame(minHeight:48).disabled(report.explain(metric) == nil).onDisappear { clear() }
             .onChange(of:phase) { clear() }.onChange(of:journal.history.count) { clear() }
         if !answer.isEmpty { Text(answer).privacySensitive() }
     }

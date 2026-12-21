@@ -31,6 +31,28 @@ struct MonthReport: Codable, Equatable, Identifiable, Sendable {
     }
     var translation: Translation?
 
+    enum FXMetric: String, CaseIterable, Sendable {
+        case difference = "折算差额", income = "折算收入", expense = "折算净消费", opening = "折算期初"
+        case closing = "折算期末", book = "账面变动", valuation = "估值变动"
+    }
+
+    func explain(_ metric:FXMetric) -> String? {
+        guard currency != inputs.display, let fx = translation else { return nil }
+        let value:Int64?, basis:String
+        switch metric {
+        case .difference: return fxExplanation
+        case .income: value = fx.income; basis = "收入分录按业务日汇率逐行折算。"
+        case .expense: value = fx.expense; basis = "费用和退款按各自业务日逐行折算。"
+        case .opening: value = fx.opening; basis = "上月末余额和持仓按上月末汇率逐项折算。"
+        case .closing: value = fx.closing; basis = "月末余额中以市值替换持仓成本，再按月末汇率逐项折算。"
+        case .book: value = fx.bookChange; basis = "资产和负债分录按发生日汇率逐行折算。"
+        case .valuation: value = fx.valuation; basis = "各持仓期末与期初未实现损益之差按月末汇率逐项折算。"
+        }
+        guard let value else { return nil }
+        return "\(inputs.month) · \(id) · \(inputs.display.rawValue)\n\(metric.rawValue) \(inputs.display.display(value))\n" +
+            basis + " 请查看本版汇率、持仓和流水依据。"
+    }
+
     var fxExplanation: String? {
         guard currency != inputs.display, let fx = translation, let net = fx.closing, let start = fx.opening,
               let book = fx.bookChange, let gain = fx.valuation, let difference = fx.difference else { return nil }

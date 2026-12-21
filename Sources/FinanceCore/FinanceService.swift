@@ -638,6 +638,13 @@ actor FinanceService {
             raw.append(bytes)
         }
         var batches = [String:[(ImportBatchEvent,FinanceRecord)]]()
+        var opFamily = [String:String](), commandFamily = [String:String]()
+        func reserve(_ op:String,_ command:String,_ family:String) throws {
+            guard opFamily[op,default:family] == family, commandFamily[command,default:family] == family
+            else { throw FinanceError.duplicate }
+            opFamily[op] = family
+            commandFamily[command] = family
+        }
         for item in inbox.items.values {
             var data = try open(item.record)
             defer { data.resetBytes(in: data.indices) }
@@ -648,23 +655,27 @@ actor FinanceService {
             guard let kind = frame["kind"] as? String else { throw FinanceError.corrupt }
             if ["import.part","import.commit","import.cancel"].contains(kind) {
                 let event = try ImportBatchEvent(data)
+                try reserve(event.header.operation,event.header.command,"import")
                 batches[event.header.batch, default: []].append((event, item.record))
                 continue
             }
+            guard let id=frame["op_id"] as? String, let command=frame["command_id"] as? String else { throw FinanceError.corrupt }
             if ["posting.create","posting.replace","posting.delete"].contains(kind) {
+                try reserve(id,command,"posting")
                 continue
             }
-            guard let id=frame["op_id"] as? String else { throw FinanceError.corrupt }
             if let frozenOnly,!frozenOnly.contains(id) { continue }
+            try reserve(id,command,"entity")
             try append(data,id:id)
         }
         _ = try inbox.evidence(book, device: session.scope.device)
         for item in inbox.pendingEntities?[book] ?? [] {
             var packet=try open(item)
             defer { packet.resetBytes(in:packet.indices) }
-            let id=try EntityStream.parse(packet,book:book).op_id
-            if let frozenOnly,!frozenOnly.contains(id) { continue }
-            try append(packet,id:id)
+            let edit=try EntityStream.parse(packet,book:book)
+            if let frozenOnly,!frozenOnly.contains(edit.op_id) { continue }
+            try reserve(edit.op_id,edit.command_id,"entity")
+            try append(packet,id:edit.op_id)
         }
         var before = try EntityStream.replay(raw, book: book)
         if !batches.isEmpty {
@@ -692,6 +703,7 @@ actor FinanceService {
         guard let candidate else { return before }
         let body = try open(candidate)
         let edit = try EntityStream.parse(body, book: book)
+        try reserve(edit.op_id,edit.command_id,"entity")
         for row in edit.body.changes {
             guard EntityStream.parents(row) == before.heads[row[0], default: []] else { throw FinanceError.stale }
             if row[1] == "source" {
@@ -1791,19 +1803,19 @@ actor FinanceService {
     func failSummaryForTesting(_ text: String) { injectedError = text }
     #endif
 
-    private var fxQuestion: (ticket:String, report:String, book:String, revision:Int, expires:ContinuousClock.Instant)?
+    private var fxQuestion: (ticket:String, report:String, metric:MonthReport.FXMetric, book:String, revision:Int, expires:ContinuousClock.Instant)?
 
-    func authorizeFXFromNativeView(_ report:MonthReport, revision:Int) throws -> String {
+    func authorizeFXFromNativeView(_ report:MonthReport, revision:Int, metric:MonthReport.FXMetric = .difference) throws -> String {
         fxQuestion = nil
         localQuestion = nil
         let journal = try snapshot()
         guard journal.bookID == report.bookID, journal.history.count == revision,
               journal.history[report.id]?.command.report == report,
-              report.currency != report.inputs.display, report.translation?.difference != nil,
+              report.explain(metric) != nil,
               !Task.isCancelled else { throw FinanceError.stale }
         return try session.authorized {
             let ticket = financeID()
-            fxQuestion = (ticket,report.id,journal.bookID,revision,now().advanced(by:.seconds(60)))
+            fxQuestion = (ticket,report.id,metric,journal.bookID,revision,now().advanced(by:.seconds(60)))
             return ticket
         }
     }
@@ -1814,7 +1826,7 @@ actor FinanceService {
         let journal = try snapshot()
         guard journal.bookID == grant.book, journal.history.count == grant.revision,
               let snapshot = journal.history[grant.report]?.command.report,
-              let result = snapshot.fxExplanation else { throw FinanceError.stale }
+              let result = snapshot.explain(grant.metric) else { throw FinanceError.stale }
         return try session.authorized {
             try checkCurrentFile()
             guard !Task.isCancelled, now() < grant.expires else { throw FinanceError.stale }
