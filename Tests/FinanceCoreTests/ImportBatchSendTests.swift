@@ -1977,6 +1977,27 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(offered,[first,second])
     }
 
+    func testEntityEchoWithoutMatchingLookupDoesNotResubmit() async throws {
+        let local=try service(), access=grant(local), server=Server()
+        let draft=try await local.prepareSharedEntry(EntityEntry(kind:.setup),access:access)
+        let packet=try await local.confirmEntity(draft.ticket,access:access)
+        let client=SyntheticFinancePull(scope:local.session.scope,signer:signer) { try await server.transport($0) }
+        let row=FinanceInbox.Delivery(cursor:"1",deviceId:device,recordId:packet.recordId,envelope:packet.envelope)
+        let page=FinanceInbox.Page(records:[row],nextCursor:"1",highWater:"1",hasMore:false)
+        try await local.receivePage(scope:local.session.scope,after:"0",data:JSONEncoder().encode(page))
+        do { _=try await local.sendEntity(access:access,transport:client); XCTFail() } catch FinanceError.stale {}
+        let other=FinanceRecord(recordId:financeID(),envelope:packet.envelope)
+        await server.replaceHistory([other,packet])
+        do { _=try await local.sendEntity(access:access,transport:client); XCTFail() } catch FinanceError.corrupt {}
+        let box=try await local.inboxSnapshot()
+        XCTAssertEqual(box.pendingEntities?[seed.bookID],[packet])
+        await server.replaceHistory([packet])
+        let result=try await local.sendEntity(access:access,transport:client)
+        XCTAssertEqual(result,.verified)
+        let offered=await server.offered
+        XCTAssertTrue(offered.isEmpty)
+    }
+
     func testEntityLostReceiptAndAuthenticatedEcho() async throws {
         let local = try service(), access = grant(local), server = Server()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
@@ -2276,6 +2297,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         var probes = [String]()
         var failNext = false
         var loseReceipt = false
+        func replaceHistory(_ records: [FinanceRecord]) { accepted = records }
         func interrupt() { failNext = true }
         func interruptAfterAccepting() { loseReceipt = true }
         func transport(_ request: SyntheticFinancePull.Request) throws -> Data {

@@ -1010,8 +1010,15 @@ actor FinanceService {
         try grant.authorized(writing: true) {}
         try access.check(grant, book: book, transport: transport)
         let inbox = try inboxSnapshot()
-        let canOffer = canOfferEntities(try projectEntities(inbox, book: book, access: access))
+        let state = try projectEntities(inbox, book: book, access: access)
         guard let packet = inbox.pendingEntities?[book]?.first else { return nil }
+        let matches = inbox.items.filter { $0.value.record.recordId == packet.recordId }
+        guard matches.count <= 1 else { throw FinanceError.corrupt }
+        let echo = matches.first
+        if let echo {
+            guard echo.value.record == packet, echo.value.deviceId == scope.device else { throw FinanceError.corrupt }
+        }
+        let canOffer = echo == nil && inbox.entityReceipts?[book]?[packet.recordId] == nil && canOfferEntities(state)
         if let reviewed, reviewed != packet { throw FinanceError.stale }
         guard let content = access.keys[packet.envelope.keyVersion] else { throw FinanceError.denied }
         let ledger = file, stamp = fileStamp
@@ -1040,7 +1047,7 @@ actor FinanceService {
         case .needsRotation:
             // A newer grant performs lookup only. Require both authenticated absence
             // and a durable unspent first-offer marker before changing the envelope.
-            guard packet.envelope.keyVersion != current, inbox.neverOffered?.contains(packet.recordId) == true,
+            guard canOffer, packet.envelope.keyVersion != current, inbox.neverOffered?.contains(packet.recordId) == true,
                   let next = access.keys[current], next != content else { return .attempted }
             var body = try packet.open(owner: scope.owner, epoch: scope.epoch, key: content)
             defer { body.resetBytes(in: body.indices) }
@@ -1062,6 +1069,7 @@ actor FinanceService {
                 }
             }
         case .received(let cursor):
+            if let echo, echo.key != cursor { throw FinanceError.corrupt }
             return try Self.publication.withLock {
                 try inboxTransaction(write: true) { latest -> PostingOutbox.Stage in
                     try checkCurrentFile()
