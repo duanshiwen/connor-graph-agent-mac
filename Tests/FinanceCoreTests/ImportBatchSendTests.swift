@@ -183,6 +183,49 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(untouched.history.isEmpty)
     }
 
+    func testEntityRotationRequiresUnspentOfferAfterRestart() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self, from: Data(contentsOf: url))
+        let draft = try await local.prepareEntity(JSONEncoder().encode(sample.operations[0]), access: access)
+        let old = try await local.confirmEntity(draft.ticket, access: access)
+        await local.lock()
+        let next = try service(), updated = grant(next, version: 2)
+        let client = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        let phase = try await next.sendEntity(access: updated, transport: client)
+        XCTAssertEqual(phase, .sealed)
+        let probes = await server.probes, offered = await server.offered
+        XCTAssertEqual(probes, [old.recordId])
+        XCTAssertTrue(offered.isEmpty)
+        let sent = try await next.sendEntity(access: updated, transport: client)
+        XCTAssertEqual(sent, .receipt)
+        let records = await server.accepted
+        let replacement = try XCTUnwrap(records.first)
+        XCTAssertNotEqual(replacement.recordId, old.recordId)
+        XCTAssertEqual(replacement.envelope.keyVersion, "2")
+        XCTAssertEqual(try old.open(owner: "42", epoch: "1", key: keys["1"]!),
+                       try replacement.open(owner: "42", epoch: "1", key: keys["2"]!))
+    }
+
+    func testAttemptWithoutReceiptCannotRotateAfterRestart() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(EntityStreamTests.Sample.self, from: Data(contentsOf: url))
+        let draft = try await local.prepareEntity(JSONEncoder().encode(sample.operations[0]), access: access)
+        let old = try await local.confirmEntity(draft.ticket, access: access)
+        let client = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        await server.interrupt()
+        do { _ = try await local.sendEntity(access: access, transport: client); XCTFail() } catch is CancellationError {}
+        await local.lock()
+        let next = try service(), updated = grant(next, version: 2)
+        let retry = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        let phase = try await next.sendEntity(access: updated, transport: retry)
+        XCTAssertEqual(phase, .attempted)
+        let probes = await server.probes, offered = await server.offered
+        XCTAssertEqual(probes, [old.recordId, old.recordId])
+        XCTAssertEqual(offered, [old])
+    }
+
     func testEntityLostReceiptAndAuthenticatedEcho() async throws {
         let local = try service(), access = grant(local), server = Server()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

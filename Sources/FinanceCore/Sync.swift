@@ -72,6 +72,8 @@ struct FinanceInbox: Codable, Sendable {
     #if FINANCE_ISOLATED_TESTS
     var isolatedBatches: [String: Data]?
     var deviceSlot: DeviceSlot?
+    // Absence (including a legacy queue) is never permission to reissue a record.
+    var neverOffered: Set<String>?
     var pendingEntities: [String:[FinanceRecord]]?
     var entityReceipts: [String:[String:FrozenEntityEvidence.Receipt]]?
 

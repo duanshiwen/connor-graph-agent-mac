@@ -712,6 +712,8 @@ actor FinanceService {
                 guard draft.expires > now() else { throw FinanceError.stale }
                 if inbox.pendingEntities == nil { inbox.pendingEntities = [:] }
                 inbox.pendingEntities?[book, default: []].append(draft.record)
+                if inbox.neverOffered == nil { inbox.neverOffered = [] }
+                inbox.neverOffered?.insert(draft.record.recordId)
             }
         }
         return draft.record
@@ -730,6 +732,18 @@ actor FinanceService {
         guard let packet = inbox.pendingEntities?[book]?.first else { return nil }
         guard let content = access.keys[packet.envelope.keyVersion] else { throw FinanceError.denied }
         let ledger = file, stamp = fileStamp
+        let current = String(access.version)
+        // Persist before any push. A crash or canceled request must keep the original ID.
+        if packet.envelope.keyVersion == current && inbox.neverOffered?.contains(packet.recordId) == true {
+            try Self.publication.withLock {
+                try inboxTransaction(write: true) { latest in
+                    try access.check(grant, book: book, transport: transport)
+                    try checkCurrentFile()
+                    guard latest.pendingEntities?[book]?.first == packet,
+                          latest.neverOffered?.remove(packet.recordId) != nil else { throw FinanceError.stale }
+                }
+            }
+        }
         let result = try await uploadSynthetic(packet, key: content, currentVersion: access.version,
                                                scope: scope, transport: transport, uncertain: true) {
             try access.check(grant, book: book, transport: transport)
@@ -737,6 +751,30 @@ actor FinanceService {
         }
         switch result {
         case .conflict: return .conflict
+        case .needsRotation:
+            // A newer grant performs lookup only. Require both authenticated absence
+            // and a durable unspent first-offer marker before changing the envelope.
+            guard packet.envelope.keyVersion != current, inbox.neverOffered?.contains(packet.recordId) == true,
+                  let next = access.keys[current] else { return .attempted }
+            var body = try packet.open(owner: scope.owner, epoch: scope.epoch, key: content)
+            defer { body.resetBytes(in: body.indices) }
+            let replacement = try FinanceRecord.seal(body, owner: scope.owner, epoch: scope.epoch, version: current, key: next)
+            return try Self.publication.withLock {
+                try inboxTransaction(write: true) { latest -> PostingOutbox.Stage in
+                    try checkCurrentFile()
+                    try Task.checkCancellation()
+                    try access.check(grant, book: book, transport: transport)
+                    guard latest.pendingEntities?[book]?.first == packet,
+                          latest.entityReceipts?[book]?[packet.recordId] == nil,
+                          !latest.items.values.contains(where: { $0.record.recordId == packet.recordId }),
+                          latest.neverOffered?.remove(packet.recordId) != nil else { throw FinanceError.stale }
+                    let before = try projectEntities(latest, book: book, access: access)
+                    latest.pendingEntities?[book]?[0] = replacement
+                    latest.neverOffered?.insert(replacement.recordId)
+                    guard try projectEntities(latest, book: book, access: access) == before else { throw FinanceError.stale }
+                    return .sealed
+                }
+            }
         case .received(let cursor):
             return try Self.publication.withLock {
                 try inboxTransaction(write: true) { latest -> PostingOutbox.Stage in
@@ -744,6 +782,7 @@ actor FinanceService {
                     try Task.checkCancellation()
                     try access.check(grant, book: book, transport: transport)
                     guard latest.pendingEntities?[book]?.first == packet else { throw FinanceError.stale }
+                    latest.neverOffered?.remove(packet.recordId)
                     let verified = latest.received >= cursor
                     if let old = latest.entityReceipts?[book]?[packet.recordId] {
                         guard old.cursor == cursor, old.device == scope.device, !old.verified else { throw FinanceError.corrupt }
