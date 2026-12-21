@@ -343,6 +343,44 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testSharedClaimExchange() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let dir = env["CONNOR_CLAIM_PATH"] else { return }
+        let key = SymmetricKey(data:Data(repeating:10,count:32))
+        func read(_ name:String) throws -> [Data] {
+            let file = URL(fileURLWithPath:dir).appendingPathComponent(name+".json")
+            return try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file)).map {
+                try $0.open(owner:"42",epoch:"1",key:key)
+            }
+        }
+        let frames = try read("base")
+        let id = try EntityStream.parse(frames[1],book:seed.bookID).affected_ids[0]
+        for (n,balance) in [(3,80000),(5,30000),(7,0)] {
+            let view = try EntityStream.replay(Array(frames.prefix(n).reversed()),book:seed.bookID)
+            let ledger = try EntityLedger(view)
+            XCTAssertEqual(ledger.claims[id]?.outstanding,Int64(balance))
+            XCTAssertEqual(ledger.totals.expense,0)
+        }
+        let state = try EntityStream.replay(frames,book:seed.bookID)
+        if let file = env["CONNOR_CLAIM_EXPORT"] {
+            let edit = try EntityLedger.link(state,advance:id,repayments:env["CONNOR_CLAIM_WRITER"] == "mac" ? nil : [])
+            let raw = try JSONEncoder().encode(edit)
+            _ = try EntityStream.replay(frames+[raw],book:seed.bookID)
+            let packet = try FinanceRecord.seal(raw,owner:"42",epoch:"1",version:"1",key:key)
+            try JSONEncoder().encode([packet]).write(to:URL(fileURLWithPath:file),options:.withoutOverwriting)
+        } else {
+            let peer = try ["windows","android","mac","ios","harmony","linux"].flatMap(read)
+            let mixed = try EntityStream.replay(peer+frames,book:seed.bookID)
+            let first = try EntityStream.parse(peer[0],book:seed.bookID)
+            XCTAssertEqual(mixed.conflicts.count,1)
+            let pick = try mixed.combine([first.affected_ids[0]:first.op_id],book:seed.bookID)
+            XCTAssertEqual(pick.parents.count,6)
+            let final = try EntityStream.replay(peer+frames+[JSONEncoder().encode(pick)],book:seed.bookID)
+            XCTAssertEqual(try EntityLedger(final).claims[id]?.outstanding,30000)
+        }
+        print("Accepted shared claim")
+    }
+
     func testRepeatedNativeBudgetDecisions() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let votes = env["CONNOR_BUDGET_VOTES"] else { return }

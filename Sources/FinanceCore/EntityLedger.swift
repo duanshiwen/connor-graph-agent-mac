@@ -16,6 +16,45 @@ struct EntityLedger: Sendable {
             }
         }.joined(separator: "\n")
     }
+    private(set) var claims = [String:ClaimBalance]()
+    private(set) var suspended = Set<String>()
+    var claimSummary:String {
+        let rows = claims.keys.sorted().compactMap { id -> String? in
+            guard let item = claims[id] else { return nil }
+            return "垫付 \(id) · 金额 \(item.advanced) · 已收 \(item.received) · 待收 \(item.outstanding)"
+        }
+        return (rows + suspended.sorted().map { "垫付 \($0) · 关联失效，需复核" }).joined(separator:"\n")
+    }
+
+    static func link(_ view:EntityStream, advance:String, repayments:[String]?) throws -> EntityStream.Edit {
+        let key = try EntityEntry.identity(view.bookID,"claim",advance)
+        let heads = view.heads[key] ?? []
+        guard heads.count <= 1 else { throw FinanceError.stale }
+        var fields = [String](), deps = Set<String>()
+        if let repayments {
+            let ids = [advance]+repayments.sorted()
+            guard ids.count <= 64, Set(ids).count == ids.count else { throw FinanceError.duplicate }
+            for tx in ids {
+                guard let cell = view.values[tx], cell.kind == "posting",cell.value != #"["void"]"# else { throw FinanceError.invalid }
+                fields += [tx,cell.operation]
+                deps.insert(cell.operation)
+            }
+        } else {
+            guard heads.count == 1 else { throw FinanceError.stale }
+            fields = [advance]
+        }
+        let value = try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
+        guard view.values[key]?.value != value else { throw FinanceError.duplicate }
+        let op = financeID()
+        var next = view
+        next.values[key] = .init(kind:"claim",value:value,operation:op)
+        let ledger = try EntityLedger(next)
+        guard repayments == nil || ledger.claims[advance] != nil else { throw FinanceError.invalid }
+        return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:op,command_id:financeID(),
+                     kind:"entity.write",affected_ids:[key],parents:heads,dependencies:deps.sorted(),
+                     body:.init(changes:[[key,"claim",heads.joined(separator:","),value]]))
+    }
+
     let excluded: [String:Int64]
 
     static func correct(_ view: EntityStream, book: String, id: String, parent: String,
@@ -45,7 +84,7 @@ struct EntityLedger: Sendable {
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
         var currency: Currency?
-        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" {
+        for cell in view.values.values where cell.kind != "posting" && cell.kind != "source" && cell.kind != "budget" && cell.kind != "claim" {
             let data = Data(cell.value.utf8)
             let fields = try JSONDecoder().decode([String].self, from: data)
             guard fields.count >= 2, try PostingDigests.entityCanonical(data) == cell.value,
@@ -118,6 +157,34 @@ struct EntityLedger: Sendable {
         self.rules = rules
         self.mappings = mappings
         self.archived = archived
+        let rows = try view.values.values.filter { $0.kind == "claim" }.map {
+            try JSONDecoder().decode([String].self,from:Data($0.value.utf8))
+        }.filter { $0.count > 1 }
+        if !rows.isEmpty {
+            var journal = Journal(currency:currency,timezone:"Asia/Shanghai",accounts:accounts,liquid:[],bookID:view.bookID)
+            journal.ledger = ledger
+            var used = Set<String>(), shared = Set<String>()
+            for row in rows {
+                for i in stride(from:0,to:row.count,by:2) where !used.insert(row[i]).inserted { shared.insert(row[i]) }
+            }
+            for row in rows {
+                let id = row[0]
+                do {
+                    guard let advance = byId[id], let due = advance.entries.first(where:{ $0.amount > 0 }) else { throw FinanceError.invalid }
+                    var amounts = [ExpenseClaim.Allocation]()
+                    for i in stride(from:0,to:row.count,by:2) {
+                        let tx = row[i]
+                        guard !shared.contains(tx),let p = byId[tx], p.original_tx_id == nil,
+                              p.entries.count == 2, p.entries.allSatisfy({ accounts[$0.account] == .asset }),
+                              p.business_date >= advance.business_date, let credit = p.entries.first(where:{ $0.amount > 0 }),
+                              view.values[tx]?.operation == (view.aliases[row[i+1]] ?? row[i+1]) else { throw FinanceError.invalid }
+                        amounts.append(.init(transaction:tx,minor:String(credit.amount)))
+                    }
+                    let claim = ExpenseClaim(id:id,receivable:due.account,lines:[amounts[0]],settlements:Array(amounts.dropFirst()),documents:[])
+                    claims[id] = try journal.claimBalances([claim])[id]
+                } catch { suspended.insert(id) }
+            }
+        }
         if blocked.isEmpty {
             for (id, cell) in view.values where cell.kind == "budget" {
                 let plan = try EntityEntry.readBudget(cell.value, id: id, book: view.bookID)

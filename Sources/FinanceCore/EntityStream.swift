@@ -132,13 +132,24 @@ struct EntityStream: Equatable, Sendable {
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
             guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
-                  ["account","category","mapping","rule","preference","posting","source","budget"].contains(row[1]),
+                  ["account","category","mapping","rule","preference","posting","source","budget","claim"].contains(row[1]),
                   !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
             if row[1] == "source" {
                 guard e.affected_ids.count == 1, e.dependencies.isEmpty else { throw FinanceError.invalid }
                 _ = try SourceRevision(row[3], id: row[0])
+            }
+            if row[1] == "claim" {
+                let f = try JSONDecoder().decode([String].self, from:Data(row[3].utf8))
+                let tx = stride(from:0,to:f.count,by:2).map { f[$0] }
+                let deps = Set(stride(from:1,to:f.count,by:2).map { f[$0] })
+                guard e.affected_ids.count == 1, f.allSatisfy(PostingDigests.validID),
+                      (f.count == 1 && !e.parents.isEmpty) || ((2...128).contains(f.count) && f.count % 2 == 0),
+                      try PostingDigests.entityCanonical(Data(row[3].utf8)) == row[3],
+                      try EntityEntry.identity(book,"claim",f[0]) == row[0],
+                      Set(tx).count == tx.count, Array(tx.dropFirst()) == tx.dropFirst().sorted(),
+                      e.dependencies == (e.kind == "entity.resolve" ? [] : deps.sorted()) else { throw FinanceError.invalid }
             }
             if row[1] == "budget" {
                 guard e.affected_ids.count == 1,
@@ -244,6 +255,18 @@ struct EntityStream: Equatable, Sendable {
                     for p in ps {
                         guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
                         else { throw FinanceError.invalid }
+                    }
+                    if row[1] == "claim" {
+                        if ops[id]!.kind == "entity.resolve" {
+                            guard ps.contains(where:{ ops[$0]?.body.changes.first?[3] == row[3] }) else { throw FinanceError.invalid }
+                        } else {
+                            let f = try JSONDecoder().decode([String].self,from:Data(row[3].utf8))
+                            for i in stride(from:1,to:f.count,by:2) {
+                                guard ops[root(f[i])]?.body.changes.contains(where:{
+                                    $0[0] == f[i-1] && $0[1] == "posting" && $0[3] != #"["void"]"#
+                                }) == true else { throw FinanceError.invalid }
+                            }
+                        }
                     }
                     if row[1] == "budget" {
                         let plan = try EntityEntry.readBudget(row[3], id: row[0], book: book)
