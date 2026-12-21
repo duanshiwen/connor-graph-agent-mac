@@ -57,6 +57,8 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
         let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
         for (destination,expected) in [(ids[0],300),(nil as String?,308),(ids[1],299)] {
             let preview=try await reopened.prepareRollback(material:resumed,destination:destination)
+            XCTAssertTrue(preview.projectionDetail.contains("当前分支"))
+            XCTAssertTrue(preview.projectionDetail.components(separatedBy:"目标分支").last?.contains("净资产 \(expected)") == true)
             try await reopened.confirm(preview.token)
             let bytes=try await reopened.exportGraphs(material:pass,includeFrozen:true)
             let data=try codec.readFrozen(bytes,material:pass)

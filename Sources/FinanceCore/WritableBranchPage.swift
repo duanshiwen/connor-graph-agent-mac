@@ -65,6 +65,7 @@ struct WritableBranchPage: View {
                 Text("待封装 \(summary.pendingCount) 项，冻结密文 \(summary.frozenCount) 条，其中待核对 \(summary.frozenAwaiting) 条、原设备已核验 \(summary.frozenVerified) 条。仅保留历史，不发送。")
                 Text("操作 \(summary.operationCount) 项 · 有效流水 \(summary.postingCount) 笔 · 原件 \(summary.originalIDs?.count ?? 0) 件")
                 Text("目标分支 " + preview.destination).privacySensitive()
+                Text(preview.projectionDetail).privacySensitive()
                 Button(preview.rollback ? "确认切回所选分支" : "确认切换到可写副本") {
                     perform {
                         try await branches.confirm(preview.token)

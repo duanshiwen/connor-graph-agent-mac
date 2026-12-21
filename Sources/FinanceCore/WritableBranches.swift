@@ -35,6 +35,7 @@ actor WritableBranches {
         let summary: BackupSummary
         let rollback: Bool
         let destination: String
+        let projectionDetail: String
     }
     private let session: FinanceSession
     private let root: URL
@@ -546,8 +547,23 @@ actor WritableBranches {
     }
 
     private func stage(_ next: FinanceService, _ entry: Entry, _ prior: Data?, _ rollback: Bool) async throws -> Preview {
-        let summary = try await next.verifyBranch(entry.documents)
-        let preview = Preview(token: financeID(), summary: summary, rollback: rollback, destination: entry.id)
+        func describe(_ view: EntityStream?) -> String {
+            guard let view else { return "无共享复核记录" }
+            guard view.waiting.isEmpty, view.conflicts.isEmpty, let ledger = try? EntityLedger(view)
+            else { return "暂不能完整核算，等待 \(view.waiting.count) 项，冲突 \(view.conflicts.count) 项" }
+            return "\(ledger.ledger.currency.rawValue) 最小单位 · 净资产 \(ledger.totals.knownAssets) · 欠款 \(ledger.totals.debt) · 费用 \(ledger.totals.expense)"
+        }
+        let snapshot = try await next.verifiedBranchSnapshot(entry.documents)
+        var detail = "目标分支 · " + describe(snapshot.view)
+        if let previous = head?.current {
+            let current = try service(previous)
+            defer { current.session.revoke() }
+            let source = try await current.verifiedBranchSnapshot(previous.documents)
+            detail = "当前分支 · " + describe(source.view) + "\n" + detail
+        }
+        try session.authorized(writing:true) {}
+        let preview = Preview(token: financeID(), summary: snapshot.summary, rollback: rollback,
+                              destination: entry.id, projectionDetail: detail)
         draft = (preview, entry, prior, try Self.digest(folder(entry)), .now.advanced(by: .seconds(300)))
         return preview
     }
