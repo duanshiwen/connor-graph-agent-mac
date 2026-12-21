@@ -26,7 +26,11 @@ if [[ "${CONNOR_FINANCE_PERFORMANCE:-0}" = 1 ]]; then
     swift test -c release -Xswiftc -enable-testing -Xswiftc -DFINANCE_ISOLATED_TESTS -Xswiftc -DFINANCE_PERFORMANCE --filter FinancePerformanceTests
     exit 0
 fi
-swift test -Xswiftc -DFINANCE_ISOLATED_TESTS
+if [[ "${CONNOR_FINANCE_OPTIMIZED:-0}" = 1 ]]; then
+    swift test -c release -Xswiftc -enable-testing -Xswiftc -DFINANCE_ISOLATED_TESTS
+else
+    swift test -Xswiftc -DFINANCE_ISOLATED_TESTS
+fi
 for sdk in iphoneos iphonesimulator; do
     target=arm64-apple-ios17.0
     if [[ $sdk = iphonesimulator ]]; then target=$target-simulator; fi

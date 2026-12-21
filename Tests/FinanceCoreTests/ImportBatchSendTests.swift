@@ -665,6 +665,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         }
         rows.append(try JSONEncoder().encode(EntitySaving.revise(view(),"bank","0",[])))
         XCTAssertEqual(try EntityLedger(view()).savings["bank"]?.reserved,0)
+        let released=try view().month("2024-02")
+        XCTAssertThrowsError(try ProtectedMonthQuestion.savingAmount(origin.month("2024-02"),page:0))
+        XCTAssertTrue(try ProtectedMonthQuestion.savingAmount(released,page:0).contains("期末预留 0"))
+        XCTAssertTrue(try ProtectedMonthQuestion.savingAmount(released,page:1).contains("bank · 已释放"))
+        XCTAssertThrowsError(try ProtectedMonthQuestion.savingAmount(released,page:2))
         print("Accepted shared saving")
     }
 

@@ -49,6 +49,14 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
             let account=try await lab.current()
             do { _=try await account.prepareProofOriginal(wrong,material:code,proof:proof);XCTFail() } catch {}
             do { _=try await account.prepareProofOriginal(file,material:pass,proof:proof);XCTFail() } catch {}
+            if let directory=env["CONNOR_RECEIPT_PATH"] {
+                for source in names {
+                    let input=try read(directory,source+".bin")
+                    let cross=try await account.prepareProofOriginal(input,material:code,proof:proof)
+                    XCTAssertEqual(cross.byteCount,receipt.count)
+                    await account.cancelOriginal(cross.id)
+                }
+            }
             let cancelled=try await account.prepareProofOriginal(file,material:code,proof:proof)
             await account.cancelOriginal(cancelled.id)
             do { try await account.confirmProofOriginal(cancelled.id);XCTFail() } catch {}
@@ -80,7 +88,7 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
             func verify(_ count:Int,_ balance:Int64) async throws {
                 try await again.verifyLocalProof(proof,document:preview.id)
                 let reports=try await again.localMonths("2024-02")
-                XCTAssertEqual(reports,old)
+                XCTAssertEqual(Array(reports.prefix(3)),old)
                 let bytes=try await again.exportGraphs(material:pass,includeFrozen:true)
                 let copy=try codec.readFrozen(bytes,material:pass)
                 XCTAssertEqual(copy.history.rows.count,count)
@@ -102,6 +110,74 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
             let forward=try await again.prepareRollback(material:draft.material)
             try await again.confirm(forward.token)
             try await verify(140,328)
+            do { _=try await again.prepareLocalSaving(["bank","1095","reserve","100"]); XCTFail() } catch {}
+            let reserve=try await again.prepareLocalSaving(["bank","1078","reserve","100"])
+            try await again.confirmLocal(reserve.token)
+            let fourth=try await again.prepareLocalMonth("2024-02")
+            try await again.confirmLocal(fourth.token)
+            let release=try await again.prepareLocalSaving(["bank","0"])
+            try await again.confirmLocal(release.token)
+            let fifth=try await again.prepareLocalMonth("2024-02")
+            try await again.confirmLocal(fifth.token)
+            try await verify(142,328)
+            let versions=try await again.localMonths("2024-02")
+            let ask=ProtectedMonthQuestion()
+            for (index,expected) in [(5,"期末预留 0"),(4,"可分配 978")] {
+                let query=try await ask.prepare(.branch(again),report:versions[index-1],version:index,metric:.saving,page:0)
+                let answer=try await ask.answer(query)
+                XCTAssertTrue(answer.contains(expected))
+            }
+            let oldService=try await again.current()
+            let pending=try await oldService.prepareProofOriginal(file,material:code,proof:proof)
+            let unlink=try await again.prepareLocalProof(proof,document:nil)
+            try await again.confirmLocal(unlink.token)
+            do { try await again.verifyLocalProof(proof,document:preview.id);XCTFail() } catch {}
+            let target=try XCTUnwrap(ledger.proofs[proof]?.tx)
+            let link=try await again.prepareLocalProof(target,document:preview.id)
+            try await again.confirmLocal(link.token)
+            do { try await oldService.confirmProofOriginal(pending.id);XCTFail() } catch {}
+            let price=try await again.prepareLocalPosition(["bank","fund","0","2024-03-01","quote","0","1300","0","manual"])
+            XCTAssertTrue(price.detail.contains("市值 7800"))
+            try await again.confirmLocal(price.token)
+            let paid=try XCTUnwrap(ledger.dues.values.first)
+            XCTAssertEqual(paid.fields[4],"paid")
+            let due=try await again.prepareLocalDue(Array(paid.fields.prefix(4))+["open"])
+            try await again.confirmLocal(due.token)
+            let match=try await again.prepareLocalDue(Array(paid.fields.prefix(6)))
+            try await again.confirmLocal(match.token)
+            let budget=try await again.prepareLocalBudget(["food","2024-02","positive","80","180","100"])
+            try await again.confirmLocal(budget.token)
+            try await verify(148,328)
+            let end=try await again.localSummary()
+            XCTAssertTrue(end.contains("已用 137，剩余 43"))
+            XCTAssertTrue(end.contains("可用 143"))
+            let finalReports=try await again.localMonths("2024-02")
+            XCTAssertEqual(versions,finalReports)
+            XCTAssertTrue(finalReports[4].positions.contains("市值 7200"))
+            let advance=try XCTUnwrap(ledger.claimLinks.keys.first)
+            let repayments=Array(try XCTUnwrap(ledger.claimLinks[advance]).dropFirst())
+            let clear=try await again.prepareLocalClaim(advance,payments:nil)
+            try await again.confirmLocal(clear.token)
+            let sixth=try await again.prepareLocalMonth("2024-02")
+            try await again.confirmLocal(sixth.token)
+            let renew=try await again.prepareLocalClaim(advance,payments:repayments)
+            try await again.confirmLocal(renew.token)
+            let seventh=try await again.prepareLocalMonth("2024-02")
+            try await again.confirmLocal(seventh.token)
+            try await verify(150,328)
+            let all=try await again.localMonths("2024-02")
+            XCTAssertEqual(all.count,7)
+            for (number,page,text) in [(6,0,"期末待收 0"),(7,0,"期末待收 30000"),(7,1,advance)] {
+                let token=try await ask.prepare(.branch(again),report:all[number-1],version:number,metric:.receivable,page:page)
+                let value=try await ask.answer(token)
+                XCTAssertTrue(value.contains(text))
+                if page==1 {
+                    for key in [advance]+repayments {
+                        let op=try XCTUnwrap(all[6].rows[key]?.operation)
+                        XCTAssertTrue(value.contains(op))
+                    }
+                }
+            }
             try await again.close()
         }
         if let out=env["CONNOR_RECEIPT_OUTPUT"] { try own.write(to:URL(fileURLWithPath:out),options:.withoutOverwriting) }

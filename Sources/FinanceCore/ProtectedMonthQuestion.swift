@@ -18,7 +18,7 @@ actor ProtectedMonthQuestion {
         }
     }
     enum Metric:String,CaseIterable,Sendable {
-        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留"
+        case income="当月收入",expense="当月费用",surplus="当月结余",net="期末净资产",debt="期末欠款",saving="期末预留",receivable="期末待收"
     }
     private struct Request {
         let identity:UUID?
@@ -58,6 +58,32 @@ actor ProtectedMonthQuestion {
         generation+=1
         current=nil
     }
+    static func savingAmount(_ report:EntityStream.Month,page:Int) throws -> String {
+        let all=report.savings.keys.sorted().compactMap { report.savings[$0] }
+        let active=all.filter { $0.reserved>0 }
+        guard !all.isEmpty,active.allSatisfy({ !$0.suspended && !report.totals.missingOpenings.contains($0.fields[0]) &&
+            report.totals.balances[$0.fields[0]]==$0.verified }) else { throw FinanceError.stale }
+        if page==0 {
+            guard !active.isEmpty else { return "\n期末预留 0，全部已释放。未重新核对账户余额。" }
+            let reserved=active.reduce(Decimal.zero) { $0+Decimal($1.reserved) }
+            let verified=active.reduce(Decimal.zero) { $0+Decimal($1.verified) }
+            return "\n已分配账户核对余额 \(verified) − 预留 \(reserved) = 可分配 \(verified-reserved)。预留不改变净资产。"
+        }
+        guard (1...100000).contains(page) else { throw FinanceError.invalid }
+        var rows=[String]()
+        for plan in all {
+            if plan.reserved==0 {
+                rows.append(plan.fields[0]+" · 已释放")
+                continue
+            }
+            rows.append("\(plan.fields[0]) · 已核对 \(plan.verified) · 预留 \(plan.reserved) · 可分配 \(plan.verified-plan.reserved)")
+            for i in stride(from:4,to:plan.fields.count,by:2) { rows.append(plan.fields[i]+" · "+plan.fields[i+1]) }
+            rows += plan.basis.map { "依据操作 "+$0 }
+        }
+        let start=(page-1)*20
+        guard rows.indices.contains(start) else { throw FinanceError.invalid }
+        return " · 第 \(page) 页\n"+rows.dropFirst(start).prefix(20).joined(separator:"\n")
+    }
     func answer(_ token:String) async throws -> String {
         let saved=current
         cancel()
@@ -65,25 +91,18 @@ actor ProtectedMonthQuestion {
         let report=request.report, metric=request.metric
         let prefix="\(report.period) · 第 \(request.version) 版 · \(metric.rawValue) · \(report.currency.rawValue) 最小单位"
         let result:String
-        if metric == .saving {
-            let plans=report.savings.keys.sorted().compactMap { report.savings[$0] }.filter { $0.reserved>0 }
-            guard !plans.isEmpty,plans.allSatisfy({ !$0.suspended && !report.totals.missingOpenings.contains($0.fields[0]) &&
-                report.totals.balances[$0.fields[0]]==$0.verified }) else { throw FinanceError.stale }
+        if metric == .receivable {
+            guard let total=report.receivable else { throw FinanceError.stale }
             if request.page==0 {
-                let reserved=plans.reduce(Decimal.zero) { $0+Decimal($1.reserved) }
-                let verified=plans.reduce(Decimal.zero) { $0+Decimal($1.verified) }
-                result=prefix+"\n已分配账户核对余额 \(verified) − 预留 \(reserved) = 可分配 \(verified-reserved)。预留不改变净资产。"
+                result=prefix+"\n期末待收 \(total)，垫付款扣除本版已收款，不重复计入净资产。"
             } else {
-                var rows=[String]()
-                for plan in plans {
-                    rows.append("\(plan.fields[0]) · 已核对 \(plan.verified) · 预留 \(plan.reserved) · 可分配 \(plan.verified-plan.reserved)")
-                    for i in stride(from:4,to:plan.fields.count,by:2) { rows.append(plan.fields[i]+" · "+plan.fields[i+1]) }
-                    rows += plan.basis.map { "依据操作 "+$0 }
-                }
+                let rows=report.claimRows
                 let start=(request.page-1)*20
-                guard rows.indices.contains(start) else { throw FinanceError.invalid }
-                result=prefix+" · 第 \(request.page) 页\n"+rows.dropFirst(start).prefix(20).joined(separator:"\n")
+                guard rows.indices.contains(start) || (rows.isEmpty && start==0) else { throw FinanceError.invalid }
+                result=prefix+" · 第 \(request.page) 页\n"+(rows.isEmpty ? "本版无关联垫付" : rows.dropFirst(start).prefix(20).joined(separator:"\n"))
             }
+        } else if metric == .saving {
+            result=prefix+(try Self.savingAmount(report,page:request.page))
         } else if let amount=EntityStream.Month.Metric(rawValue:metric.rawValue),report.available(amount) {
             if request.page==0 {
                 result=prefix+"\n"+String(report.amount(amount))

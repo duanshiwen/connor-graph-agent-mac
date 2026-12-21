@@ -206,6 +206,8 @@ struct EntityStream: Equatable, Sendable {
             if metric == .net { return totals.missingOpenings.isEmpty }
             return metric != .debt || !unknownDebt
         }
+        let receivable: Decimal?
+        let claimRows: [String]
         let claimSummary: String
         let positions: String
         let currency:Currency
@@ -313,6 +315,7 @@ struct EntityStream: Equatable, Sendable {
                 try show(row.ids)
             }
         }
+        let firstClaim = details.count
         for id in projection.claimLinks.keys.sorted() {
             details.append("垫付及回款 "+id)
             try show(projection.claimLinks[id] ?? [])
@@ -334,7 +337,10 @@ struct EntityStream: Equatable, Sendable {
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: totals,
             rows: values.filter { keys.contains($0.key) }, contributions: evidence,
-            unknownDebt: totals.missingOpenings.contains(where:{ledger.accounts[$0] == .liability}), claimSummary: projection.claimSummary, positions:EntityLedger.describePositions(positions), currency:ledger.currency,
+            unknownDebt: totals.missingOpenings.contains(where:{ledger.accounts[$0] == .liability}),
+            receivable:projection.suspended.isEmpty ? projection.claims.values.reduce(Decimal.zero) { $0+Decimal($1.outstanding) } : nil,
+            claimRows:Array(details.dropFirst(firstClaim)),
+            claimSummary: projection.claimSummary, positions:EntityLedger.describePositions(positions), currency:ledger.currency,
             eligible:projection.suspended.isEmpty ? eligible : [], allocations:details, dues:projection.dues,savings:savings)
         for metric in Month.Metric.allCases where report.available(metric) {
             let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
