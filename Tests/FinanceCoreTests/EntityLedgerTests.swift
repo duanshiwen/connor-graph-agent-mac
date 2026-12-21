@@ -44,6 +44,25 @@ final class EntityLedgerTests: XCTestCase {
         if groups.count == 6 { print("Accepted six refund streams") }
     }
 
+    func testManualCorrectionRequiresCurrentRefund() throws {
+        struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit] }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))
+        let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
+        let packets = try sample.operations.prefix(4).map { try JSONEncoder().encode($0) }
+        let view = try EntityStream.replay(packets, book: sample.book)
+        let id = sample.operations[3].affected_ids[0]
+        let parent = sample.operations[3].op_id
+        for (input, expected) in [("0",420),("100",320),("120",300),("145",500)] {
+            let edit = try EntityLedger.correct(view, book: sample.book, id: id, parent: parent, minor: input)
+            let after = try EntityStream.replay(packets + [JSONEncoder().encode(edit)], book: sample.book)
+            let totals = try EntityLedger(after, isolatedSubtotal: true)
+            XCTAssertEqual(totals.totals.expense, Int64(expected))
+            XCTAssertEqual(totals.excluded.count, input == "145" ? 2 : 0)
+        }
+        XCTAssertThrowsError(try EntityLedger.correct(view, book: sample.book, id: id, parent: financeID(), minor: "100"))
+        XCTAssertThrowsError(try EntityLedger.correct(view, book: sample.book, id: id, parent: parent, minor: "151"))
+    }
+
     func testConcurrentRefundAndVoid() throws {
         struct Sample: Decodable { let book: String; let operations: [EntityStream.Edit]; let expense: [String?] }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-refund-v1", withExtension: "json"))

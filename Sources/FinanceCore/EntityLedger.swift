@@ -9,6 +9,28 @@ struct EntityLedger: Sendable {
 
     let excluded: [String:Int64]
 
+    static func correct(_ view: EntityStream, book: String, id: String, parent: String,
+                        minor: String) throws -> EntityStream.Edit {
+        let review = try EntityLedger(view, isolatedSubtotal: true)
+        guard let old = review.excluded[id], let cell = view.values[id], cell.operation == parent,
+              view.heads[id] == [parent], let amount = Int64(minor), String(amount) == minor,
+              amount >= 0, amount < old else { throw FinanceError.stale }
+        var value = #"["void"]"#
+        if amount > 0 {
+            guard var row = try JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any], row.count == 4,
+                  var lines = row[2] as? [[String]], lines.count == 2 else { throw FinanceError.corrupt }
+            for i in lines.indices {
+                guard lines[i].count == 2 else { throw FinanceError.corrupt }
+                lines[i][1] = lines[i][1].hasPrefix("-") ? "-"+minor : minor
+            }
+            row[2] = lines
+            value = try PostingDigests.entityCanonical(JSONSerialization.data(withJSONObject: row))
+        }
+        return EntityStream.Edit(schema_version: "1", rules_version: "1", book_id: book, op_id: financeID(),
+            command_id: financeID(), kind: "entity.write", affected_ids: [id], parents: [parent],
+            dependencies: [], body: .init(changes: [[id, "posting", parent, value]]))
+    }
+
     init(_ view: EntityStream, isolatedSubtotal: Bool = false) throws {
         guard view.waiting.isEmpty, view.conflicts.isEmpty else { throw FinanceError.stale }
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()

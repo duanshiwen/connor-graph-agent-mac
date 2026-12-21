@@ -7,10 +7,11 @@ struct EntityReviewPage: View {
     @State private var view: EntityStream?
     @State private var preview: FinanceService.EntityPreview?
     @State private var status = ""
+    @State private var correction = ""
     @State private var busy = false
     @State private var generation = 0
 
-    private func perform(_ operation: String? = nil, ticket: String? = nil) async {
+    private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -18,7 +19,14 @@ struct EntityReviewPage: View {
         preview = nil
         do {
             if let ticket { _ = try await service.confirmEntity(ticket, access: access) }
-            if let operation {
+            if let refund, let parent = view?.values[refund]?.operation {
+                let result = try await service.prepareRefundCorrection(id: refund, parent: parent, minor: correction, access: access)
+                guard token == generation else { return }
+                let subtotal = try EntityLedger(result.after, isolatedSubtotal: true)
+                preview = result
+                correction = ""
+                status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let operation {
                 let result = try await service.prepareEntityChoice(operation, access: access)
                 guard token == generation else { return }
                 preview = result
@@ -42,6 +50,7 @@ struct EntityReviewPage: View {
             if let preview {
                 ForEach(preview.after.values.keys.sorted(), id: \.self) { id in
                     if let item = preview.after.values[id], item != preview.before.values[id] {
+                        if let previous = preview.before.values[id] { Text("原值 " + previous.value) }
                         Text("\(id.suffix(8)) · \(item.kind)\n\(item.value)")
                     }
                 }
@@ -52,8 +61,12 @@ struct EntityReviewPage: View {
                 if let result = try? EntityLedger(view, isolatedSubtotal: true) {
                     if !result.excluded.isEmpty {
                         Text("以下仅为排除争议退款后的小计")
+                        TextField("输入较小的最小单位金额，撤销填 0", text: $correction)
                         ForEach(result.excluded.keys.sorted(), id: \.self) { id in
                             Text("\(id.suffix(8)) 排除 \(result.ledger.currency.display(result.excluded[id] ?? 0))")
+                            Button("预览更正或撤销 " + String(id.suffix(8))) {
+                                Task { await perform(refund: id) }
+                            }.disabled(correction.isEmpty).frame(minHeight: 48)
                         }
                     }
                     let totals = result.totals, unit = result.ledger.currency
@@ -74,6 +87,7 @@ struct EntityReviewPage: View {
             Button("重新核验") { Task { await perform() } }.frame(minHeight: 48)
         }.disabled(busy).task { await perform() }.onDisappear {
             generation += 1
+            correction = ""
             preview = nil
             view = nil
             status = ""

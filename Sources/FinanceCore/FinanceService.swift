@@ -588,6 +588,14 @@ actor FinanceService {
         return view
     }
 
+    func prepareRefundCorrection(id: String, parent: String, minor: String, access: ImportSendAccess) throws -> EntityPreview {
+        let view = try inspectEntities(access)
+        let edit = try EntityLedger.correct(view, book: snapshot().bookID, id: id, parent: parent, minor: minor)
+        let result = try prepareEntity(JSONEncoder().encode(edit), access: access)
+        _ = try EntityLedger(result.after, isolatedSubtotal: true)
+        return result
+    }
+
     func prepareEntityChoice(_ operation: String, access: ImportSendAccess) throws -> EntityPreview {
         let view = try inspectEntities(access)
         let book = try snapshot().bookID
