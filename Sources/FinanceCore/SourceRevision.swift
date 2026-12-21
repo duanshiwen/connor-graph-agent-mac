@@ -78,13 +78,17 @@ extension FrozenEntityEvidence.Audit {
                 batches[event.header.batch, default: []].append((event,item.record))
             }
         }
+        var localSources = [SourceRevision]()
         if let localChanges {
             guard !localChanges.isEmpty, inputs.count + localChanges.count <= 16384 else { throw FinanceError.corrupt }
             let base = try EntityStream.replay(edits, book: journal.bookID)
             guard base.waiting.isEmpty else { throw FinanceError.stale }
             var unresolved = base.conflicts
             var blocked = false
-            if unresolved.isEmpty { blocked = try !EntityLedger(base, isolatedSubtotal: true).excluded.isEmpty }
+            let hasChart = base.values.values.contains { $0.kind == "preference" }
+            var decisionHeads = base.heads
+            var sourceValues = base.values.mapValues { $0.value }
+            if hasChart && unresolved.isEmpty { blocked = try !EntityLedger(base, isolatedSubtotal: true).excluded.isEmpty }
             var current = base.values.mapValues { $0.operation }
             var revisions = [String]()
             let original = try edits.map { try EntityStream.parse($0, book: journal.bookID) }
@@ -92,6 +96,26 @@ extension FrozenEntityEvidence.Audit {
             for bytes in localChanges {
                 let edit = try EntityStream.parse(bytes, book: journal.bookID)
                 let row = edit.body.changes[0]
+                if row[1] == "source" {
+                    let decision = try SourceRevision(row[3],id:row[0])
+                    let heads = decisionHeads[row[0]] ?? []
+                    guard edit.dependencies.isEmpty, edit.body.changes.count == 1,
+                          edit.kind == (heads.count > 1 ? "entity.resolve" : "entity.write"),
+                          heads == EntityStream.parents(row), operations.insert(edit.op_id).inserted,
+                          commands.insert(edit.command_id).inserted else { throw FinanceError.corrupt }
+                    if decision.selected.isEmpty {
+                        guard heads.count == 1, let old = sourceValues[row[0]] else { throw FinanceError.stale }
+                        let previous = try SourceRevision(old,id:row[0])
+                        guard !previous.selected.isEmpty, previous.members == decision.members else { throw FinanceError.stale }
+                    }
+                    localSources.append(decision)
+                    decisionHeads[row[0]] = [edit.op_id]
+                    sourceValues[row[0]] = row[3]
+                    unresolved.remove(row[0])
+                    revisions.append(edit.op_id)
+                    continue
+                }
+                guard hasChart else { throw FinanceError.corrupt }
                 if edit.kind == "entity.resolve" {
                     guard edit.dependencies.isEmpty, !unresolved.isDisjoint(with: edit.affected_ids),
                           Set(edit.affected_ids) == base.linked(row[0]),
@@ -141,9 +165,9 @@ extension FrozenEntityEvidence.Audit {
                 }
             }
             edits += localChanges
-            if !blocked && unresolved.isEmpty { _ = try EntityLedger(EntityStream.replay(edits,book:journal.bookID)) }
+            if hasChart && !blocked && unresolved.isEmpty { _ = try EntityLedger(EntityStream.replay(edits,book:journal.bookID)) }
         }
-        let view = try EntityStream.replay(edits, book: journal.bookID)
+        var view = try EntityStream.replay(edits, book: journal.bookID)
         for (period, cuts) in monthCuts ?? [:] {
             guard !cuts.isEmpty else { throw FinanceError.corrupt }
             _ = try view.months(period, cuts: cuts, book: journal.bookID)
@@ -174,7 +198,15 @@ extension FrozenEntityEvidence.Audit {
         for group in groups {
             if let row = group.representative { try ImportBatchEvent.add(row.amount, to: &base) }
         }
-        let result = try complete && view.waiting.isEmpty ? ImportSourceReview(groups: groups,total: base).reviewedTotal(view) : nil
+        if complete && view.waiting.isEmpty {
+            view.verifiedImports = ImportSourceReview(groups: groups,total: base)
+        }
+        for decision in localSources {
+            guard view.verifiedImports?.groups.contains(where: {
+                $0.source == decision.source && $0.disputed == decision.members
+            }) == true else { throw FinanceError.corrupt }
+        }
+        let result = try view.verifiedImports?.reviewedTotal(view)
         guard result == reviewed else { throw FinanceError.corrupt }
         return view
     }

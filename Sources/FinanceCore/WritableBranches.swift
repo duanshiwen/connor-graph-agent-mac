@@ -127,6 +127,14 @@ actor WritableBranches {
         defer { copy.session.revoke() }
         _ = try await copy.verifyBranch(entry.documents)
         let projection = try audit.projection(await copy.snapshot())
+        let sources = try (projection.verifiedImports?.groups ?? []).flatMap { group -> [String] in
+            let key = try SourceRevision.entity(group.source)
+            return group.disputed.map { "\(key)=\($0.operation) · \($0.day) · \($0.amount) 分" }
+        }
+        if !sources.isEmpty && !projection.values.values.contains(where: { $0.kind == "preference" }) {
+            try session.authorized {}
+            return "仅复核，不入账。当前 \(audit.reviewed ?? 0) 分。\n"+sources.joined(separator:"\n")
+        }
         if !projection.conflicts.isEmpty {
             var lines = ["仅在本机裁决，原始争议记录保留。"]
             for id in projection.options.keys.sorted() {
@@ -154,7 +162,7 @@ actor WritableBranches {
         let names = ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0]!)" }
         let chart = (names + maps + rules).joined(separator: "\n")
         return "本机续记 \(audit.localChanges?.count ?? 0) 条。隔离费用 \(ledger.totals.expense) 最小单位。\n" +
-            chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary
+            sources.joined(separator:"\n") + "\n" + chart + "\n" + rows.joined(separator: "\n") + "\n" + ledger.budgetSummary
     }
 
     func localMonths(_ period: String) async throws -> [EntityStream.Month] {
@@ -214,11 +222,15 @@ actor WritableBranches {
         try await prepareLocalChange(EntityEntry(), fields: nil, selection: selection)
     }
 
+    func prepareLocalSource(_ id:String, selected:String) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,source:(id,selected))
+    }
+
     func prepareLocalRefund(_ input: EntityEntry) async throws -> LocalPreview {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, selection: [String:String]? = nil, repair: Bool = false, source:(String,String)? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -233,7 +245,16 @@ actor WritableBranches {
         let journal = try await copy.snapshot()
         let before = try audit.projection(journal)
         let edit: EntityStream.Edit
-        if repair {
+        if let (id,selected) = source {
+            guard let group = try before.verifiedImports?.groups.first(where:{ try SourceRevision.entity($0.source) == id }),
+                  !group.disputed.isEmpty else { throw FinanceError.stale }
+            let heads = before.heads[id] ?? []
+            let rows = group.disputed.map { [$0.operation,$0.transaction,$0.day,$0.expense,$0.funding,String($0.amount)] }
+            let value = try PostingDigests.entityCanonical(JSONSerialization.data(withJSONObject:[group.source,rows,selected] as [Any]))
+            edit = EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:financeID(),command_id:financeID(),
+                kind:heads.count > 1 ? "entity.resolve" : "entity.write",affected_ids:[id],parents:heads,dependencies:[],
+                body:.init(changes:[[id,"source",heads.joined(separator:","),value]]))
+        } else if repair {
             guard let parent = before.values[input.original]?.operation else { throw FinanceError.invalid }
             edit = try EntityLedger.correct(before, book:book, id:input.original, parent:parent, minor:input.minor)
         } else if let selection { edit = try before.combine(selection, book: book) }
@@ -242,6 +263,15 @@ actor WritableBranches {
         var changes = audit.localChanges ?? []
         changes.append(try JSONEncoder().encode(edit))
         audit.localChanges = changes
+        if source != nil {
+            let inputs = try audit.inputs.filter { item in
+                let json = try JSONSerialization.jsonObject(with:item.body) as? [String:Any]
+                return (json?["kind"] as? String)?.hasPrefix("entity.") == true
+            }.map { $0.body }
+            let revised = try EntityStream.replay(inputs + changes,book:book)
+            let amount = try before.verifiedImports?.reviewedTotal(revised)
+            audit = .init(inputs:audit.inputs,reviewed:amount,localChanges:changes,monthCuts:audit.monthCuts)
+        }
         let projection = try audit.projection(journal)
         let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit)
         try updated.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
@@ -252,7 +282,9 @@ actor WritableBranches {
             return "\(row[0]) · \(previous) → \(row[3])"
         }.joined(separator: "\n")
         detail += "\n争议 \(before.conflicts.count) → \(projection.conflicts.count)。仅在独立副本保存，不会发送。"
-        if projection.conflicts.isEmpty {
+        if let (id,selected) = source {
+            detail = "仅在副本复核 \(id) · \(selected.isEmpty ? "撤回" : selected)，复核额 \(frozen.audit?.reviewed ?? 0) → \(audit.reviewed ?? 0) 分。不入账、不发送。"
+        } else if projection.conflicts.isEmpty {
             let after = try EntityLedger(projection,isolatedSubtotal:repair || selection != nil)
             guard after.ledger.currency == journal.ledger.currency else { throw FinanceError.invalid }
             detail += "\n\(after.ledger.currency.rawValue) 最小单位，收入 \(after.totals.income)，费用 \(after.totals.expense)。"

@@ -147,14 +147,22 @@ private struct BranchEntryPage: View {
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Bool = false, repair: Bool = false, source:Bool = false) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
         defer { busy = false }
         do {
             if let confirm { try await branches.confirmLocal(confirm) }
-            if choose {
+            if source {
+                let pair = picks.components(separatedBy:"=")
+                guard pair.count == 2, !pair[1].isEmpty else { throw FinanceError.invalid }
+                let next = try await branches.prepareLocalSource(pair[0],selected:pair[1] == "0" ? "" : pair[1])
+                guard current == generation else { await branches.cancelLocal(next.token); return }
+                picks = ""
+                draft = next
+                issue = ""
+            } else if choose {
                 var values = [String:String]()
                 for field in picks.components(separatedBy: ",") {
                     let pair = field.components(separatedBy: "=")
@@ -205,6 +213,7 @@ private struct BranchEntryPage: View {
                 Text(detail).textSelection(.enabled)
                 DisclosureGroup("裁决本分支争议") {
                     TextField("实体=操作，关联组用英文逗号分隔", text: $picks)
+                    Button("预览来源复核，填 来源组=0 撤回") { Task { await run(source:true) } }.frame(minHeight:48)
                     Button("预览候选版本") { Task { await run(choose: true) } }.frame(minHeight: 48)
                 }
                 Section("本分支月报 · 最小单位") {
