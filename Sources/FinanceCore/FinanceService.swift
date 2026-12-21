@@ -90,7 +90,13 @@ public final class FinanceSelectedMail: @unchecked Sendable {
     let owner, epoch, sessionID, mailbox, sender: String
     let date: Date
     private let mutex = NSLock()
-    private var reader: (@MainActor @Sendable () async throws -> String)?
+    struct Attachment: Sendable {
+        let book, name, mime: String
+        let size: Int
+        let digest: Data
+    }
+    let attachment: Attachment?
+    private var reader: (@MainActor @Sendable () async throws -> Data)?
     private var active = true
     private var package: FinanceBlob.Package?
     private var reuseID: String?
@@ -104,7 +110,43 @@ public final class FinanceSelectedMail: @unchecked Sendable {
         self.mailbox = mailbox
         self.sender = sender
         self.date = date
-        reader = localPlainText
+        attachment = nil
+        reader = {
+            let text = try await localPlainText()
+            guard (1...(1 << 20)).contains(text.utf8.count),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw FinanceError.denied }
+            return Data(text.utf8)
+        }
+    }
+
+    // An independent capability for one cached file. No message body, path or downloader.
+    public init(owner: String, epoch: String, sessionID: String, mailbox: String, sender: String, date: Date,
+                book: String, filename: String, mime: String, size: Int, sha256: Data,
+                localAttachment: @escaping @MainActor @Sendable () async throws -> Data) throws {
+        guard (1...(16 << 20)).contains(size), sha256.count == 32, !book.isEmpty,
+              !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, filename.utf8.count <= 255,
+              filename.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil,
+              ["image/png","image/jpeg","application/pdf","text/plain"].contains(mime) else { throw FinanceError.invalid }
+        self.owner = owner
+        self.epoch = epoch
+        self.sessionID = sessionID
+        self.mailbox = mailbox
+        self.sender = sender
+        self.date = date
+        attachment = Attachment(book: book, name: filename, mime: mime, size: size, digest: sha256)
+        reader = localAttachment
+    }
+
+    fileprivate func checkData(_ data: Data) throws {
+        guard let file = attachment else { return }
+        guard file.size == data.count, Data(SHA256.hash(data: data)) == file.digest else { throw FinanceError.corrupt }
+        switch file.mime {
+        case "image/jpeg" where data.starts(with: [255,216,255]): break
+        case "image/png" where data.starts(with: [137,80,78,71,13,10,26,10]): break
+        case "application/pdf" where data.starts(with: Data("%PDF-".utf8)): break
+        case "text/plain" where !data.contains(0) && String(data: data, encoding: .utf8) != nil: break
+        default: throw FinanceError.invalid
+        }
     }
 
     public func revoke() {
@@ -118,7 +160,7 @@ public final class FinanceSelectedMail: @unchecked Sendable {
         }
     }
 
-    fileprivate func takeReader() throws -> @MainActor @Sendable () async throws -> String {
+    fileprivate func takeReader() throws -> @MainActor @Sendable () async throws -> Data {
         try checked {
             guard let reader else { throw FinanceError.denied }
             self.reader = nil
@@ -1555,7 +1597,7 @@ actor FinanceService {
 
     func acceptsMail(_ mail: FinanceSelectedMail) -> Bool {
         let scope = session.scope
-        return scope.owner == mail.owner && scope.epoch == mail.epoch && scope.session == mail.sessionID &&
+        return (mail.attachment == nil || mail.attachment?.book == state?.bookID) && scope.owner == mail.owner && scope.epoch == mail.epoch && scope.session == mail.sessionID &&
             [mail.sender, mail.mailbox].allSatisfy { !$0.isEmpty && $0.utf8.count <= 320 &&
                 $0.rangeOfCharacter(from: .controlCharacters) == nil } &&
             (try? session.authorized(writing: true) { try mail.checked { true } }) == true
@@ -1568,18 +1610,19 @@ actor FinanceService {
         do {
             let read = try mail.takeReader()
             let current = session
-            let text = try await Task { @MainActor in
+            var bytes = try await Task { @MainActor in
                 try current.authorized(writing: true) { try mail.checked {} }
                 return try await read()
             }.value
             try Task.checkCancellation()
-            guard selectedMail === mail, acceptsMail(mail), (1...(1 << 20)).contains(text.utf8.count),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw FinanceError.denied }
+            defer { bytes.resetBytes(in: bytes.indices) }
+            guard selectedMail === mail, acceptsMail(mail) else { throw FinanceError.denied }
+            try mail.checkData(bytes)
             let store = try originals()
-            let package = try FinanceBlob.seal(Data(text.utf8), scope: store.scope, contentKey: store.contentKey)
-            let reuse = try store.match(Data(text.utf8))
+            let package = try FinanceBlob.seal(bytes, scope: store.scope, contentKey: store.contentKey)
+            let reuse = try store.match(bytes)
             try session.authorized(writing: true) { try mail.stage(package, reuse: reuse) }
-            return OriginalPreview(id: package.blobId, byteCount: text.utf8.count, partCount: package.parts.count, reuseID: reuse)
+            return OriginalPreview(id: package.blobId, byteCount: bytes.count, partCount: package.parts.count, reuseID: reuse)
         } catch {
             revokeSelectedMail(mail)
             throw error

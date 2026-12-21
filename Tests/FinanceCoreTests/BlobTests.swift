@@ -70,6 +70,44 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func testSingleBoundAttachment() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let journal = Journal(currency: .CNY, timezone: "Asia/Shanghai", accounts: ["bank": .asset], liquid: ["bank"])
+        let service = FinanceService(isolated: journal, file: dir.appendingPathComponent("ledger"), session: session)
+        let data = Data("synthetic".utf8)
+        var calls = 0
+        func source(_ bytes: Data, wrong: Bool = false) throws -> FinanceSelectedMail {
+            try FinanceSelectedMail(owner: "42", epoch: "1", sessionID: "s", mailbox: "test@example.invalid",
+                sender: "test@example.invalid", date: Date(), book: wrong ? financeID() : journal.bookID,
+                filename: "sample.txt", mime: "text/plain", size: data.count, sha256: Data(SHA256.hash(data: data))) {
+                calls += 1
+                return bytes
+            }
+        }
+        do { _ = try await service.authorizeSelectedMail(source(data, wrong: true)); XCTFail() } catch {}
+        XCTAssertEqual(calls, 0)
+        do { _ = try await service.authorizeSelectedMail(source(Data("different".utf8))); XCTFail() } catch {}
+        let revoked = try source(data)
+        let preview = try await service.authorizeSelectedMail(revoked)
+        revoked.revoke()
+        do { try await service.confirmSelectedMail(revoked, id: preview.id); XCTFail() } catch {}
+        await service.revokeSelectedMail(revoked)
+        for i in 0...1 {
+            let file = try source(data)
+            let draft = try await service.authorizeSelectedMail(file)
+            XCTAssertEqual(draft.reuseID != nil, i == 1)
+            try await service.confirmSelectedMail(file, id: draft.id)
+            do { _ = try await service.authorizeSelectedMail(file); XCTFail() } catch {}
+        }
+        let ids = try await service.originalIDs()
+        XCTAssertEqual(ids.count, 1)
+        XCTAssertEqual(calls, 4)
+    }
+
+    @MainActor
     func testSingleMailAuthorizationAndIndependentSave() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         defer { try? FileManager.default.removeItem(at: root) }

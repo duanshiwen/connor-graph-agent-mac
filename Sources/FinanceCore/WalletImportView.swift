@@ -258,20 +258,26 @@ struct OriginalLibrary: View {
                         LabeledContent("邮箱", value: mail.mailbox)
                         LabeledContent("发件人", value: mail.sender)
                         LabeledContent("日期", value: mail.date.formatted())
-                        Text("仅读取选中这一封邮件在本机的完整纯文本正文，最多 1 MiB。不含附件，不联网，不更改已读状态，不自动入账。")
+                        if let file = mail.attachment {
+                            LabeledContent("附件", value: file.name)
+                            Text(file.mime + " · " + String(file.size) + " 字节")
+                            Text("仅核对这一个本机缓存附件，不读取正文，不下载或解析，不改变已读状态。")
+                        } else {
+                            Text("仅读取选中这一封邮件在本机的完整纯文本正文，最多 1 MiB。不含附件，不联网，不更改已读状态，不自动入账。")
+                        }
                         if let mailDraft {
-                            Text("正文 " + String(mailDraft.byteCount) + " 字节，尚未保存。")
+                            Text("内容 " + String(mailDraft.byteCount) + " 字节，尚未保存。")
                             if let id = mailDraft.reuseID { Text("内容一致，将复用原件 " + id) }
-                            Button(mailDraft.reuseID == nil ? "确认加密保存正文" : "确认复用") {
+                            Button(mailDraft.reuseID == nil ? "确认加密保存原件" : "确认复用") {
                                 run {
                                     defer { self.mailDraft = nil; mailAvailable = false }
                                     try await service.confirmSelectedMail(mail, id: mailDraft.id)
                                     ids = try await service.originalIDs()
-                                    status = mailDraft.reuseID == nil ? "正文已作为原件保存。" : "已复用原件。"
+                                    status = mailDraft.reuseID == nil ? "已作为原件保存。" : "已复用原件。"
                                 }
                             }.frame(minHeight: 48)
                         } else {
-                            Button("仅授权读取这封邮件") {
+                            Button(mail.attachment == nil ? "仅授权读取这封邮件" : "仅授权读取这个附件") {
                                 run {
                                     do { mailDraft = try await service.authorizeSelectedMail(mail) }
                                     catch { mailAvailable = false; throw error }
