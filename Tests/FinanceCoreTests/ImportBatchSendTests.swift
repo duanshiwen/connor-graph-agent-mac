@@ -1785,6 +1785,60 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(try view().month("2024-03").refunds.isEmpty)
     }
 
+    private func verifyHistoricalDelivery(_ bytes:Data,_ second:SymmetricKey) async throws {
+        let codec=EntityArchive(owner:"42",epoch:"1",book:seed.bookID)
+        let material=Data(repeating:33,count:32).base64EncodedString()
+        let snapshot=try codec.readFrozen(bytes,material:material)
+        XCTAssertEqual(snapshot.packets.count,3)
+        XCTAssertEqual(snapshot.history.rows.count,203)
+        XCTAssertEqual(snapshot.history.imports.count,4)
+        XCTAssertEqual(snapshot.history.cuts["2024-03"]?.first?.count,152)
+        XCTAssertEqual(snapshot.history.cuts["2024-04"]?.first?.count,203)
+        for packet in snapshot.packets {
+            let body=try packet.open(owner:"42",epoch:"1",key:second)
+            XCTAssertTrue(snapshot.history.rows.contains(body))
+            XCTAssertEqual(try EntityStream.parse(body,book:seed.bookID).parents.count,6)
+        }
+        let directory=root.appendingPathComponent(financeID())
+        let host=try service(at:root.appendingPathComponent(financeID()))
+        let lab=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        do { _=try await lab.prepareGraphs([bytes,bytes],material:material,template:seed,includeFrozen:true);XCTFail() }
+        catch FinanceError.invalid {}
+        for _ in 0..<2 {
+            let preview=try await lab.prepareGraphs([bytes],material:material,template:seed,includeFrozen:true)
+            XCTAssertEqual(preview.summary.frozenVerified,1)
+            XCTAssertEqual(preview.summary.frozenAwaiting,1)
+            try await lab.confirm(preview.token)
+        }
+        var broken=bytes
+        broken[broken.count-1] ^= 1
+        do { _=try await lab.prepareGraphs([broken],material:material,template:seed,includeFrozen:true);XCTFail() } catch {}
+        let fresh=Data(repeating:34,count:32).base64EncodedString()
+        do { _=try await lab.prepareGraphs([bytes],material:fresh,template:seed,includeFrozen:true);XCTFail() } catch {}
+        let next=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-08",funding:"bank",other:"food",minor:"2"))
+        try await lab.confirmLocal(next.token)
+        try await lab.close()
+        let reopened=try WritableBranches(session:host.session,root:directory,master:master,book:seed.bookID)
+        do { _=try await reopened.exportGraphs(material:fresh);XCTFail() } catch FinanceError.denied {}
+        for count in [203,204] {
+            let swap=try await reopened.prepareRollback(material:material)
+            try await reopened.confirm(swap.token)
+            let output=try await reopened.exportGraphs(material:fresh,includeFrozen:true)
+            let current=try codec.readFrozen(output,material:fresh)
+            XCTAssertEqual(current.packets,snapshot.packets)
+            XCTAssertEqual(current.receipts,snapshot.receipts)
+            XCTAssertEqual(current.history.rows.count,count)
+            XCTAssertTrue(Set(snapshot.history.rows).isSubset(of:Set(current.history.rows)))
+            XCTAssertEqual(current.history.imports,snapshot.history.imports)
+            XCTAssertEqual(current.history.cuts,snapshot.history.cuts)
+            let state=try current.history.audit(seed).projection(seed)
+            XCTAssertEqual(try EntityLedger(state).totals.knownAssets,count==203 ? 72:70)
+        }
+        try await reopened.close()
+        await host.lock()
+        print("Historical delivery restored")
+    }
+
     private func verifyThreeDeliveries(_ host:FinanceService,_ grant:ImportSendAccess,_ path:URL,
         _ rows:[FinanceInbox.Delivery],_ votes:[FinanceRecord],_ first:SymmetricKey,_ second:SymmetricKey) async throws {
         let server=Server()
@@ -2445,6 +2499,12 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                             }
                         }
                         XCTAssertEqual(rows.count,210)
+                        if let dir=scenarioEnv["CONNOR_DELIVERY_READ"] {
+                            for name in names {
+                                let path=URL(fileURLWithPath:dir).appendingPathComponent(name+".bin")
+                                try await verifyHistoricalDelivery(Data(contentsOf:path),second)
+                            }
+                        }
                     }
                     for order in [activeVotes,Array(activeVotes.reversed())] {
                         let location=root.appendingPathComponent(financeID())
