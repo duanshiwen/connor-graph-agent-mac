@@ -2460,9 +2460,10 @@ actor FinanceService {
             return try store.receiver(store.directory(id),id:id)
         }
         guard file.missing==review.missing,file.transferCount==review.total else { throw FinanceError.stale }
-        let book=try snapshot().bookID, owner=session
+        let book=try snapshot().bookID, owner=session, clock=now
         try await transport.transfer(&file,upload:review.upload,permission:grant,activeVersion:{
             try access.check(owner,book:book,transport:transport)
+            guard clock()<expiry else { throw FinanceError.stale }
             return String(access.version)
         },checkpoint:{ part in
             if let remote { try await self.checkpointPart(part,record:remote,permission:grant,access:access,expiry:expiry) }
@@ -2496,6 +2497,7 @@ actor FinanceService {
             try Task.checkCancellation()
             try access.check(session,book:book,transport:transport)
             try grant.check(transport,id,false)
+            guard now()<expiry else { throw FinanceError.stale }
             try repairOriginal(id,part:file.verifiedPart(index))
         }
         try session.authorized(writing:true) {}

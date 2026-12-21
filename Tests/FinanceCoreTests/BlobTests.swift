@@ -441,6 +441,13 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
     }
 
     func testApprovedPartRepairSurvivesLocalRestart() async throws {
+        final class ReviewClock: @unchecked Sendable {
+            private let lock=NSLock()
+            private var instant=ContinuousClock.now
+            func read()->ContinuousClock.Instant { lock.withLock { instant } }
+            func expire() { lock.withLock { instant=instant.advanced(by:.seconds(300)) } }
+        }
+        let clock=ReviewClock()
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
         let manager=FileManager.default
         try manager.createDirectory(at:root,withIntermediateDirectories:true)
@@ -450,7 +457,7 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
         func open() throws -> FinanceService {
             let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
-            return FinanceService(isolated:journal,file:root.appendingPathComponent("book"),session:session,testKey:key)
+            return FinanceService(isolated:journal,file:root.appendingPathComponent("book"),session:session,testKey:key,now:{clock.read()})
         }
         let host=try open()
         let bytes=Data(repeating:45,count:300000)
@@ -472,6 +479,16 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(parts.map { $0.envelope.keyVersion },["2","2"])
         let server=PartServer(parts,signer.publicKey)
         let client=SyntheticFinancePull(scope:scope,signer:signer) { try await server.call($0) }
+        let expired=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub,access:access())
+        let slow=SyntheticFinancePull(scope:scope,signer:signer) { request in
+            XCTAssertTrue(request.path.hasSuffix("/challenge"))
+            let result=try await server.call(request)
+            clock.expire()
+            return result
+        }
+        do { try await host.confirmPartTransfer(expired.ticket,transport:slow); XCTFail() } catch FinanceError.stale {}
+        let requests=await server.paths
+        XCTAssertTrue(requests.isEmpty)
         let offer=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub,access:access())
         do { try await host.confirmPartTransfer(offer.ticket,transport:client); XCTFail() } catch is CancellationError {}
         let retry=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub,access:access())
