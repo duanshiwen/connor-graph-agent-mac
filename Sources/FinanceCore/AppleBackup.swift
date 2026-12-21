@@ -6,6 +6,44 @@ struct BackupSummary: Sendable, Equatable {
     let olderEpoch: Bool
     let currency: Currency
     let operationCount, postingCount, pendingCount: Int
+    let timeline: [HistoryItem]
+    let outstanding: [String: Int64]
+    let reviewClaims: Bool
+    let positions: [HoldingValue]
+    let costMismatch: Bool
+
+    struct HistoryItem: Equatable, Sendable, Identifiable {
+        let id, action: String
+        let date: Date
+        let changes, reversals: Int
+        let pending: Bool
+
+        static func label(_ command: Mutation) -> String {
+            if let investment = command.investment {
+                switch investment.trade?.kind {
+                case .buy: return "买入"
+                case .sell: return "卖出"
+                case .dividend: return "股息"
+                case nil: return "持仓报价"
+                }
+            }
+            if command.claims != nil { return "报销分摊" }
+            if command.originalLink != nil { return "原件关联变更" }
+            if command.withdrawal != nil { return "批次撤回" }
+            if command.walletImport != nil { return "批次导入" }
+            if command.bankEvidence != nil { return "银行来源变更" }
+            if command.account != nil { return "账户" }
+            if command.reconciliation != nil || command.adjustment != nil { return "余额核对" }
+            if command.savings != nil { return "储蓄分配" }
+            if command.schedule != nil { return "付款计划" }
+            if command.scenario != nil { return "现金情景" }
+            if command.budget != nil { return "预算" }
+            if command.observation != nil { return "自选" }
+            if command.preferences != nil { return "偏好" }
+            if command.report != nil { return "月报" }
+            return "流水变更"
+        }
+    }
     let missingDocuments: [String]
     let originalIDs: [String]?
     let missingSourceKey, missingMappings: Bool
@@ -51,7 +89,23 @@ struct BackupSummary: Sendable, Equatable {
             for claim in operation.command.claims?.claims ?? [] { historical.formUnion(claim.documents) }
         }
         historicalMissing = historical.subtracting(originalIDs ?? []).subtracting(missingDocuments).sorted()
-        netAssets = try journal.summary().netAssets
+        let pending = Set(journal.pendingSeal)
+        timeline = journal.history.values.sorted { ($0.sequence ?? 0, $0.id) < ($1.sequence ?? 0, $1.id) }
+            .map { op in HistoryItem(id: op.id, action: HistoryItem.label(op.command), date: op.time,
+                                    changes: op.command.changes.count, reversals: op.reversals.count,
+                                    pending: pending.contains(op.id)) }
+        let reviewState = try journal.currentClaims(available: Set(originalIDs ?? []))
+        reviewClaims = !reviewState.staleTransactions.isEmpty
+        outstanding = reviewClaims ? [:] : reviewState.balances.mapValues(\.outstanding)
+        let summary = try journal.summary()
+        netAssets = summary.netAssets
+        let end = "9999-12-30"
+        positions = try journal.investedHoldings(through: end).map { holding in
+            try Holding(key: holding.key, unitScale: holding.unitScale, events: holding.events, price: nil).project(through: end)
+        }
+        costMismatch = Dictionary(grouping: positions, by: { $0.key.account }).contains { account, group in
+            group.reduce(Decimal.zero) { $0 + Decimal($1.cost) } != Decimal(summary.balances[account] ?? 0)
+        }
     }
 }
 

@@ -33,6 +33,10 @@ final class InvestmentTests: XCTestCase {
             XCTAssertEqual(statement.expense, 0)
         }
         XCTAssertEqual(try journal.summary().cashFlow, 16)
+        let recovery = try BackupSummary(journal: journal.verifiedReplay(), sourceAvailable: false, epoch: "1", olderEpoch: false)
+        XCTAssertEqual(recovery.timeline.map(\.action), ["买入", "买入", "卖出", "卖出", "卖出"])
+        XCTAssertEqual(recovery.positions.first?.realized, 16)
+        XCTAssertFalse(recovery.costMismatch)
         let edit = Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY,
                             changes: [.init(txID: "r1", parent: journal.heads["r1"], replacement: nil)])
         XCTAssertThrowsError(try journal.apply(edit, sync: false))

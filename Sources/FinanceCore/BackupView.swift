@@ -194,6 +194,7 @@ struct BackupView: View {
             LabeledContent("账面净资产", value: value.currency.rawValue + " " + value.currency.display(net))
         } else { Text("期初未知，净资产不完整。") }
         Text("来源 \(value.sources.count) 个 · 银行已关联 \(value.bankTargets.count) 条 · 已解绑 \(value.detached.count) 条 · 待复核 \(value.unresolved.count) 条")
+        RecoveryHistory(value: value).id(value.timeline.last?.id)
         if !value.pendingOperations.isEmpty { Text("待封装记录仅供核对，不会恢复发送权限。") }
         if !value.historicalMissing.isEmpty {
             DisclosureGroup("仅历史引用的缺件 \(value.historicalMissing.count) 份") {
@@ -371,6 +372,46 @@ struct BackupView: View {
             busy = false
             inspection = value
             message = value == nil ? "无法验证文件、账号或恢复码，账本未改动。" : "已在隔离区核对，账本未改动。"
+        }
+    }
+}
+
+private struct RecoveryHistory: View {
+    let value: BackupSummary
+    @State private var page = 0
+
+    var body: some View {
+        if value.reviewClaims { Text("报销引用已变化，待复核。") }
+        ForEach(value.outstanding.keys.sorted(), id: \.self) { id in
+            if let amount = value.outstanding[id] {
+                LabeledContent("报销待收 · " + id, value: value.currency.display(amount))
+            }
+        }
+        if value.costMismatch { Text("持仓成本与账面余额不符。") }
+        ForEach(value.positions, id: \.key) { p in
+            DisclosureGroup(p.key.account + " · " + p.key.instrument) {
+                LabeledContent("剩余成本", value: value.currency.display(p.cost))
+                LabeledContent("已实现", value: value.currency.display(p.realized))
+                LabeledContent("股息", value: value.currency.display(p.dividends))
+            }
+        }
+        if !value.timeline.isEmpty {
+            DisclosureGroup("操作历史") {
+                let pages = (value.timeline.count + 24) / 25
+                HStack {
+                    Button("上一页") { page -= 1 }.disabled(page == 0).frame(minHeight: 48)
+                    Text("\(page + 1) / \(pages)")
+                    Button("下一页") { page += 1 }.disabled(page + 1 >= pages).frame(minHeight: 48)
+                }.buttonStyle(.borderless)
+                ForEach(Array(value.timeline.dropFirst(page * 25).prefix(25))) { entry in
+                    VStack(alignment: .leading) {
+                        Text(entry.action + (entry.pending ? " · 原日志待封装" : "")).bold()
+                        Text(entry.date, format: .dateTime.year().month().day().hour().minute())
+                        Text("流水 \(entry.changes) 笔 · 冲销 \(entry.reversals) 笔")
+                        Text(entry.id).font(.caption)
+                    }
+                }
+            }
         }
     }
 }

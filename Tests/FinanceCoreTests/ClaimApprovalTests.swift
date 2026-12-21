@@ -79,6 +79,10 @@ final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
         let partial = try reopen().currentClaims(available: ["d1","d2"])
         XCTAssertEqual(partial.balances["trip"]?.outstanding, 30000)
         XCTAssertEqual(partial.staleTransactions, ["r2"])
+        let recovery = try BackupSummary(journal: reopen().verifiedReplay(), sourceAvailable: false, epoch: "1", olderEpoch: false)
+        XCTAssertTrue(recovery.reviewClaims)
+        XCTAssertTrue(recovery.outstanding.isEmpty)
+        XCTAssertEqual(recovery.timeline.last?.reversals, 1)
         XCTAssertEqual(partial.balances["trip"]?.progress, "部分到账")
         XCTAssertTrue(try XCTUnwrap(partial.balances["trip"]).completeDocuments)
         do { _ = try await service.prepareClaims(claims); XCTFail() } catch FinanceError.invalid {}
