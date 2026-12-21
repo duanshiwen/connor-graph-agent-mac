@@ -124,6 +124,22 @@ struct EntityEntry: Sendable {
                      kind:"entity.write",affected_ids:[id],parents:parents,dependencies:correcting ? [] : refs.sorted(),body:.init(changes:[[id,"posting",parents.first ?? "",value]]))
     }
 
+    static func amendTogether(_ changes:[EntityEntry],in view:EntityStream,journal:Journal) throws -> EntityStream.Edit {
+        guard (2...64).contains(changes.count),Set(changes.map { $0.original }).count==changes.count else { throw FinanceError.invalid }
+        var rows=[[String]](),parents=Set<String>(),dependencies=Set<String>()
+        for part in changes {
+            guard part.kind == .amend,part.other.contains("=") else { throw FinanceError.invalid }
+            let edit=try part.edit(view,journal:journal)
+            rows.append(edit.body.changes[0])
+            parents.formUnion(edit.parents)
+            dependencies.formUnion(edit.dependencies)
+        }
+        rows.sort { $0[0]<$1[0] }
+        return .init(schema_version:"1",rules_version:"1",book_id:journal.bookID,op_id:financeID(),command_id:financeID(),
+                     kind:"entity.write",affected_ids:rows.map { $0[0] },parents:parents.sorted(),
+                     dependencies:dependencies.subtracting(parents).sorted(),body:.init(changes:rows))
+    }
+
     private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
         let ledger = try EntityLedger(view)
         guard ledger.ledger.currency == journal.ledger.currency, let cell = view.values[original],

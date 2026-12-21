@@ -932,6 +932,18 @@ actor FinanceService {
         } catch { entityDraft = nil; throw error }
     }
 
+    func prepareSharedCorrections(_ updates:[EntityEntry],access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
+        entityDraft=nil
+        guard try inspectEntities(access)==displayed else { throw FinanceError.stale }
+        let edit=try EntityEntry.amendTogether(updates,in:displayed,journal:snapshot())
+        let preview=try prepareEntity(JSONEncoder().encode(edit),access:access)
+        do {
+            guard preview.before==displayed else { throw FinanceError.stale }
+            _=try EntityLedger(preview.after)
+            return preview
+        } catch { entityDraft=nil;throw error }
+    }
+
     func prepareSharedEntry(_ input: EntityEntry, access: ImportSendAccess, displayed: EntityStream? = nil) throws -> EntityPreview {
         let state = try inspectEntities(access)
         if let displayed, displayed != state { throw FinanceError.stale }

@@ -2374,6 +2374,32 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(totals.debt,490)
             XCTAssertEqual(try ready.verifiedImports?.reviewedTotal(ready),100)
             print("Accepted six native split pairs")
+            if let destination=ProcessInfo.processInfo.environment["CONNOR_PAIRED_OUTPUT"] {
+                let author=try XCTUnwrap(ProcessInfo.processInfo.environment["CONNOR_PAIRED_AUTHOR"])
+                let step=author=="mac" ? 5 : 6
+                var values=[EntityEntry]()
+                for name in ["windows","android"] {
+                    let index=try XCTUnwrap(names.firstIndex(of:name))
+                    let op=try EntityStream.parse(pairs[index][1].open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+                    let n=name=="windows" ? 40+step:40-step
+                    values.append(EntityEntry(kind:.amend,other:"fees=9,food="+String(n-9),minor:String(n),original:op.affected_ids[0]))
+                }
+                let first=try await end.prepareSharedCorrections(values,access:grant,displayed:ready)
+                await end.cancelEntity(first.ticket)
+                do { _=try await end.confirmEntity(first.ticket,access:grant);XCTFail() } catch {}
+                XCTAssertThrowsError(try EntityEntry.amendTogether([values[0],values[0]],in:ready,journal:seed))
+                let batch=try await end.prepareSharedCorrections(values,access:grant,displayed:ready)
+                XCTAssertEqual(try EntityLedger(batch.after).totals.knownAssets,68)
+                let packet=try await end.confirmEntity(batch.ticket,access:grant)
+                let check=try EntityStream.parse(packet.open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+                XCTAssertEqual(check.parents.count,2)
+                XCTAssertEqual(check.body.changes.count,2)
+                let saved=try await end.inboxSnapshot()
+                XCTAssertEqual(saved.pendingEntities?[seed.bookID]?.count,1)
+                try JSONEncoder().encode([packet]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+                print("Paired draft saved")
+                return
+            }
             if let edits=ProcessInfo.processInfo.environment["CONNOR_BUSINESS_EDITS"] {
                 var selected=""
                 var wave=[FinanceInbox.Delivery]()
