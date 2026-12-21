@@ -451,25 +451,34 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         }
         let host=try open()
         let bytes=Data(repeating:45,count:300000)
-        let original=try await host.prepareOriginal(bytes)
+        let signer=Curve25519.Signing.PrivateKey()
+        let pub=signer.publicKey.rawRepresentation
+        func access()->ImportSendAccess {
+            ImportSendAccess(session:host.session,book:journal.bookID,signingKey:pub,enabled:true,version:2,keys:["2":key])
+        }
+        let denied=access()
+        let draft=try await host.prepareVersionedOriginal(bytes,access:denied)
+        denied.revoke()
+        do { try await host.confirmOriginal(draft.id); XCTFail() } catch FinanceError.denied {}
+        do { try await host.confirmOriginal(draft.id); XCTFail() } catch FinanceError.stale {}
+        let original=try await host.prepareVersionedOriginal(bytes,access:access())
         try await host.confirmOriginal(original.id)
         let parent=try XCTUnwrap(manager.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).first { $0.lastPathComponent.hasPrefix("originals-") })
         let path=parent.appendingPathComponent(original.id)
         let parts=try ["0","1"].map { try JSONDecoder().decode(Blob.Part.self,from:Data(contentsOf:path.appendingPathComponent($0))) }
-        let signer=Curve25519.Signing.PrivateKey()
+        XCTAssertEqual(parts.map { $0.envelope.keyVersion },["2","2"])
         let server=PartServer(parts,signer.publicKey)
         let client=SyntheticFinancePull(scope:scope,signer:signer) { try await server.call($0) }
-        let pub=signer.publicKey.rawRepresentation
-        let offer=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub)
+        let offer=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub,access:access())
         do { try await host.confirmPartTransfer(offer.ticket,transport:client); XCTFail() } catch is CancellationError {}
-        let retry=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub)
+        let retry=try await host.preparePartTransfer(original.id,upload:true,activeDeviceKey:pub,access:access())
         try await host.confirmPartTransfer(retry.ticket,transport:client)
         try manager.removeItem(at:path.appendingPathComponent("1"))
-        let repair=try await host.preparePartTransfer(original.id,upload:false,activeDeviceKey:pub)
+        let repair=try await host.preparePartTransfer(original.id,upload:false,activeDeviceKey:pub,access:access())
         XCTAssertEqual(repair.missing,[1])
         await host.cancel()
         do { try await host.confirmPartTransfer(repair.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
-        let fresh=try await host.preparePartTransfer(original.id,upload:false,activeDeviceKey:pub)
+        let fresh=try await host.preparePartTransfer(original.id,upload:false,activeDeviceKey:pub,access:access())
         try await host.confirmPartTransfer(fresh.ticket,transport:client)
         do { try await host.confirmPartTransfer(fresh.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
         await host.lock()

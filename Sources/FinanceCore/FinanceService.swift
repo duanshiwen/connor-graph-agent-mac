@@ -391,6 +391,7 @@ actor FinanceService {
 
     func lock() {
         #if FINANCE_ISOLATED_TESTS
+        originalGrant=nil
         cancelPartReview()
         #endif
         #if FINANCE_ISOLATED_TESTS
@@ -1970,6 +1971,7 @@ actor FinanceService {
     func cancel() {
         #if FINANCE_ISOLATED_TESTS
         cancelPartReview()
+        originalGrant=nil
         #endif
         fxQuestion = nil
         localQuestion = nil
@@ -2040,7 +2042,11 @@ actor FinanceService {
                 throw FinanceError.corrupt
             }
             let header = try readFile(folder.appendingPathComponent("metadata"), limit: 1 << 20)
-            var receiver = try FinanceBlob.Receiver(blobId: id, sealedMetadata: header, scope: scope, contentKey: contentKey)
+            let label=folder.appendingPathComponent("version")
+            let version=FileManager.default.fileExists(atPath:label.path)
+                ? String(decoding:try readFile(label,limit:20),as:UTF8.self) : "1"
+            let actual=try FinanceBlob.Scope(owner:scope.owner,epoch:scope.epoch,version:version)
+            var receiver = try FinanceBlob.Receiver(blobId: id, sealedMetadata: header, scope: actual, contentKey: contentKey)
             guard receiver.missing.count <= 64 else { throw FinanceError.invalid }
             if metadataOnly { return receiver }
             for i in receiver.missing {
@@ -2090,6 +2096,9 @@ actor FinanceService {
                                         attributes: [.posixPermissions: 0o700])
             defer { try? manager.removeItem(at: stage) }
             try package.sealedMetadata.write(to: stage.appendingPathComponent("metadata"), options: .atomic)
+            if let version=package.parts.first?.envelope.keyVersion,version != "1" {
+                try Data(version.utf8).write(to:stage.appendingPathComponent("version"),options:.atomic)
+            }
             for part in package.parts {
                 try JSONEncoder().encode(part).write(to: stage.appendingPathComponent(part.index), options: .atomic)
             }
@@ -2147,6 +2156,9 @@ actor FinanceService {
     }
 
     func cancelOriginal(_ id: String) {
+        #if FINANCE_ISOLATED_TESTS
+        if originalGrant?.0==id { originalGrant=nil }
+        #endif
         if originalDraft?.preview.id == id { originalDraft = nil }
     }
 
@@ -2219,6 +2231,26 @@ actor FinanceService {
         return preview
     }
 
+    #if FINANCE_ISOLATED_TESTS
+    private var originalGrant:(String,ImportSendAccess)?
+    func prepareVersionedOriginal(_ bytes:Data,access:ImportSendAccess) throws -> OriginalPreview {
+        cancel()
+        guard !recoveredLocalOnly,(1...(16<<20)).contains(bytes.count) else { throw FinanceError.denied }
+        let book=try snapshot().bookID
+        try access.check(session,book:book)
+        let store=try originals()
+        let identity=try FinanceBlob.Scope(owner:store.scope.owner,epoch:store.scope.epoch,version:String(access.version))
+        let package=try FinanceBlob.seal(bytes,scope:identity,contentKey:store.contentKey)
+        let preview=OriginalPreview(id:package.blobId,byteCount:bytes.count,partCount:package.parts.count,reuseID:nil,independentCopy:true)
+        try session.authorized(writing:true) {
+            try access.check(session,book:book)
+            originalGrant=(preview.id,access)
+            originalDraft=(preview,package,nil,now().advanced(by:.seconds(300)))
+        }
+        return preview
+    }
+    #endif
+
     func confirmOriginal(_ id: String) throws {
         try commitOriginal(id,proofRestore:false)
     }
@@ -2231,6 +2263,16 @@ actor FinanceService {
             }
             #if FINANCE_ISOLATED_TESTS
             guard !proofRestore || frozenEvidence == draft.evidence else { throw FinanceError.stale }
+            if let grant=originalGrant,grant.0==id {
+                originalGrant=nil
+                originalDraft=nil
+                guard let book=state?.bookID else { throw FinanceError.locked }
+                try grant.1.check(session,book:book)
+                try grant.1.whileEnabled {
+                    try originals().commit(draft.package,reuse:nil,independent:true)
+                }
+                return
+            }
             #endif
             try originals().commit(draft.package, reuse: draft.preview.reuseID, independent: draft.preview.independentCopy)
             originalDraft = nil
@@ -2324,7 +2366,7 @@ actor FinanceService {
         let total:Int
         let missing:[Int]
     }
-    private var partReview:(PartReview,SyntheticPartAccess,ContinuousClock.Instant)?
+    private var partReview:(PartReview,SyntheticPartAccess,ContinuousClock.Instant,ImportSendAccess)?
     private var partTransfer:SyntheticPartAccess?
 
     func cancelPartReview() {
@@ -2333,7 +2375,8 @@ actor FinanceService {
         partTransfer?.revoke()
     }
 
-    func preparePartTransfer(_ id:String,upload:Bool,activeDeviceKey:Data) throws -> PartReview {
+    func preparePartTransfer(_ id:String,upload:Bool,activeDeviceKey:Data,access:ImportSendAccess) throws -> PartReview {
+        try access.check(session,book:snapshot().bookID)
         guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
         cancelPartReview()
         return try session.authorized(writing:true) {
@@ -2343,13 +2386,13 @@ actor FinanceService {
             else if file.missing.isEmpty { throw FinanceError.stale }
             let review=PartReview(ticket:financeID(),document:id,upload:upload,total:file.transferCount,missing:file.missing)
             let grant=SyntheticPartAccess(session,activeDeviceKey:activeDeviceKey,blobID:id,upload:upload)
-            partReview=(review,grant,now().advanced(by:.seconds(300)))
+            partReview=(review,grant,now().advanced(by:.seconds(300)),access)
             return review
         }
     }
 
     func confirmPartTransfer(_ ticket:String,transport:SyntheticFinancePull) async throws {
-        guard let (review,grant,expiry)=partReview else { throw FinanceError.stale }
+        guard let (review,grant,expiry,access)=partReview else { throw FinanceError.stale }
         partReview=nil
         defer { grant.revoke(); partTransfer=nil }
         guard review.ticket==ticket,expiry>now(),partTransfer==nil,!recoveredLocalOnly else { throw FinanceError.stale }
@@ -2360,7 +2403,11 @@ actor FinanceService {
             return try store.receiver(store.directory(id),id:id)
         }
         guard file.missing==review.missing,file.transferCount==review.total else { throw FinanceError.stale }
-        try await transport.transfer(&file,upload:review.upload,permission:grant)
+        let book=try snapshot().bookID, owner=session
+        try await transport.transfer(&file,upload:review.upload,permission:grant,activeVersion:{
+            try access.check(owner,book:book,transport:transport)
+            return String(access.version)
+        })
         try Task.checkCancellation()
         try grant.check(transport,id,review.upload)
         guard expiry>now() else { throw FinanceError.stale }
@@ -2374,6 +2421,7 @@ actor FinanceService {
         _=try current.read()
         for index in review.missing {
             try Task.checkCancellation()
+            try access.check(session,book:book,transport:transport)
             try grant.check(transport,id,false)
             try repairOriginal(id,part:file.verifiedPart(index))
         }
