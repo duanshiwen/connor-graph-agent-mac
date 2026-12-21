@@ -40,6 +40,7 @@ enum FinanceBlob {
     private struct Metadata: Codable, Sendable {
         let fileKey: Data
         let manifest: Manifest
+        var downloadOnly: Bool? = nil
     }
 
     private struct Manifest: Codable, Sendable {
@@ -119,6 +120,9 @@ enum FinanceBlob {
             guard decoded.fileKey.count == 32 else { throw FinanceError.invalid }
             try decoded.manifest.validate()
             manifest = decoded.manifest
+            #if FINANCE_ISOLATED_TESTS
+            downloadOnly = decoded.downloadOnly == true
+            #endif
             key = SymmetricKey(data: decoded.fileKey)
             self.scope = scope
         }
@@ -164,6 +168,16 @@ enum FinanceBlob {
             guard try manifestBytes(book)==raw else { throw FinanceError.corrupt }
         }
 
+        func localCopy(_ localKey:SymmetricKey) throws -> Package {
+            guard downloadOnly,localKey.bitCount==256 else { throw FinanceError.denied }
+            _=try read()
+            let meta=Metadata(fileKey:key.withUnsafeBytes { Data($0) },manifest:manifest,downloadOnly:true)
+            var bytes=try JSONEncoder().encode(meta)
+            defer { bytes.resetBytes(in:bytes.indices) }
+            let sealed=try AES.GCM.seal(bytes,using:localKey,authenticating:scope.aad(manifest.blobId))
+            guard let data=sealed.combined else { throw FinanceError.corrupt }
+            return Package(blobId:manifest.blobId,sealedMetadata:data,parts:try manifest.parts.indices.map(verifiedPart))
+        }
         var transferScope: Scope { scope }
         var transferID: String { manifest.blobId }
         var transferCount: Int { manifest.parts.count }

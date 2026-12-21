@@ -2366,7 +2366,7 @@ actor FinanceService {
         let total:Int
         let missing:[Int]
     }
-    private var partReview:(PartReview,SyntheticPartAccess,ContinuousClock.Instant,ImportSendAccess)?
+    private var partReview:(PartReview,SyntheticPartAccess,ContinuousClock.Instant,ImportSendAccess,FinanceRecord?)?
     private var partTransfer:SyntheticPartAccess?
 
     func cancelPartReview() {
@@ -2382,23 +2382,50 @@ actor FinanceService {
         return try session.authorized(writing:true) {
             let store=try originals()
             let file=try store.receiver(store.directory(id),id:id)
-            if upload { _=try file.read() }
+            if upload {
+                guard !file.downloadOnly else { throw FinanceError.denied }
+                _=try file.read()
+            }
             else if file.missing.isEmpty { throw FinanceError.stale }
             let review=PartReview(ticket:financeID(),document:id,upload:upload,total:file.transferCount,missing:file.missing)
             let grant=SyntheticPartAccess(session,activeDeviceKey:activeDeviceKey,blobID:id,upload:upload)
-            partReview=(review,grant,now().advanced(by:.seconds(300)),access)
+            partReview=(review,grant,now().advanced(by:.seconds(300)),access,nil)
+            return review
+        }
+    }
+
+    private func remoteOriginal(_ record:FinanceRecord,_ access:ImportSendAccess) throws -> FinanceBlob.Receiver {
+        guard let book=state?.bookID,let key=access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
+        try access.check(session,book:book)
+        let scope=try FinanceBlob.Scope(owner:session.scope.owner,epoch:session.scope.epoch,version:record.envelope.keyVersion)
+        let remote=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
+        let folder=try originals().directory(remote.transferID)
+        guard !FileManager.default.fileExists(atPath:folder.path) else { throw FinanceError.duplicate }
+        return remote
+    }
+
+    func prepareManifestDownload(_ packet:FinanceRecord,activeDeviceKey:Data,access:ImportSendAccess) throws -> PartReview {
+        guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
+        cancelPartReview()
+        return try session.authorized(writing:true) {
+            let remote=try remoteOriginal(packet,access)
+            let id=remote.transferID
+            let review=PartReview(ticket:financeID(),document:id,upload:false,total:remote.transferCount,missing:remote.missing)
+            let grant=SyntheticPartAccess(session,activeDeviceKey:activeDeviceKey,blobID:id,upload:false)
+            partReview=(review,grant,now().advanced(by:.seconds(300)),access,packet)
             return review
         }
     }
 
     func confirmPartTransfer(_ ticket:String,transport:SyntheticFinancePull) async throws {
-        guard let (review,grant,expiry,access)=partReview else { throw FinanceError.stale }
+        guard let (review,grant,expiry,access,remote)=partReview else { throw FinanceError.stale }
         partReview=nil
         defer { grant.revoke(); partTransfer=nil }
         guard review.ticket==ticket,expiry>now(),partTransfer==nil,!recoveredLocalOnly else { throw FinanceError.stale }
         partTransfer=grant
         let id=review.document
         var file=try session.authorized(writing:true) {
+            if let remote { return try remoteOriginal(remote,access) }
             let store=try originals()
             return try store.receiver(store.directory(id),id:id)
         }
@@ -2412,6 +2439,17 @@ actor FinanceService {
         try grant.check(transport,id,review.upload)
         guard expiry>now() else { throw FinanceError.stale }
         let store=try originals()
+        if remote != nil {
+            let package=try file.localCopy(store.contentKey)
+            try session.authorized(writing:true) {
+                try access.whileEnabled {
+                    try Task.checkCancellation()
+                    guard expiry>now() else { throw FinanceError.stale }
+                    try store.save(package)
+                }
+            }
+            return
+        }
         var current=try store.receiver(store.directory(id),id:id)
         guard current.missing==review.missing,current.transferCount==review.total else { throw FinanceError.stale }
         for index in review.missing { try current.receive(file.verifiedPart(index)) }

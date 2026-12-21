@@ -531,6 +531,32 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
             do { try await client.transfer(&remote,upload:true,permission:grant(true)); XCTFail() } catch FinanceError.denied {}
             try await client.transfer(&remote,upload:false,permission:grant(false))
             XCTAssertEqual(try remote.read(),v.plaintext)
+            let path=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+            defer { try? FileManager.default.removeItem(at:path) }
+            let localKey=SymmetricKey(size:.bits256)
+            let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset],liquid:["bank"],bookID:book)
+            func open() throws -> FinanceService {
+                let next=try FinanceSession(scope:session.scope,foreground:true,unlocked:true,writable:true)
+                return FinanceService(isolated:journal,file:path.appendingPathComponent("book"),session:next,testKey:localKey)
+            }
+            let host=try open(), pub=signer.publicKey.rawRepresentation
+            func access(_ service:FinanceService)->ImportSendAccess {
+                ImportSendAccess(session:service.session,book:book,signingKey:pub,enabled:true,version:2,keys:["2":content])
+            }
+            let first=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host))
+            await host.cancelPartReview()
+            do { try await host.confirmPartTransfer(first.ticket,transport:client); XCTFail() } catch FinanceError.stale {}
+            let next=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host))
+            try await host.confirmPartTransfer(next.ticket,transport:client)
+            do { _=try await host.prepareManifestDownload(record,activeDeviceKey:pub,access:access(host)); XCTFail() }
+            catch FinanceError.duplicate {}
+            await host.lock()
+            let reopened=try open()
+            let verified=try await reopened.readOriginal(id)
+            XCTAssertEqual(verified,v.plaintext)
+            do { _=try await reopened.preparePartTransfer(id,upload:true,activeDeviceKey:pub,access:access(reopened)); XCTFail() }
+            catch FinanceError.denied {}
+            await reopened.lock()
         }
         print("Accepted manifest records",records.count)
         let prior=await server.paths.count
