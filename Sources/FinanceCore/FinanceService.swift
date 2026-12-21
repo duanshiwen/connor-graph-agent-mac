@@ -634,6 +634,21 @@ actor FinanceService {
         return result
     }
 
+    func prepareSharedEntry(_ input: EntityEntry, access: ImportSendAccess) throws -> EntityPreview {
+        let state = try inspectEntities(access)
+        let edit = try input.edit(state, journal: snapshot())
+        let preview = try prepareEntity(JSONEncoder().encode(edit), access: access)
+        do {
+            guard preview.before == state else { throw FinanceError.stale }
+            _ = try EntityLedger(preview.after)
+            return preview
+        } catch { entityDraft = nil; throw error }
+    }
+
+    func cancelEntity(_ ticket: String) {
+        if entityDraft?.preview.ticket == ticket { entityDraft = nil }
+    }
+
     func prepareSharedSource(_ group: ImportSourceReview.Group, selected: String, access: ImportSendAccess) throws -> EntityPreview {
         let view = try inspectEntities(access)
         guard view.verifiedImports?.groups.contains(group) == true, !group.disputed.isEmpty else { throw FinanceError.stale }

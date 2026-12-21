@@ -154,6 +154,35 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await fresh.close()
     }
 
+    func testProtectedSharedEntriesFromEmptyChart() async throws {
+        let local = try service(), access = grant(local)
+        let setup = try await local.prepareSharedEntry(.init(kind: .setup), access: access)
+        await local.cancelEntity(setup.ticket)
+        do { _ = try await local.confirmEntity(setup.ticket, access: access); XCTFail() } catch {}
+        let again = try await local.prepareSharedEntry(.init(kind: .setup), access: access)
+        _ = try await local.confirmEntity(again.ticket, access: access)
+        func add(_ kind: EntityEntry.Kind, _ other: String, _ minor: String, _ id: String = "") async throws -> String {
+            let entry = EntityEntry(kind: kind, date: "2024-02-29", funding: "bank", other: other, minor: minor, original: id)
+            let draft = try await local.prepareSharedEntry(entry, access: access)
+            let key = try XCTUnwrap(draft.after.values.keys.first { draft.before.values[$0] == nil })
+            _ = try await local.confirmEntity(draft.ticket, access: access)
+            return key
+        }
+        let id = try await add(.expense,"food","100")
+        _ = try await add(.income,"salary","500")
+        _ = try await add(.transfer,"cash","50")
+        _ = try await add(.refund,"food","40",id)
+        do { _ = try await add(.refund,"food","61",id); XCTFail() } catch {}
+        do { _ = try await add(.income,"food","5"); XCTFail() } catch {}
+        let view = try await local.inspectEntities(access)
+        let ledger = try EntityLedger(view)
+        XCTAssertEqual(ledger.totals.expense, 60)
+        XCTAssertEqual(ledger.totals.netAssets, 440)
+        XCTAssertEqual(ledger.totals.balances["cash"], 50)
+        let untouched = try await local.snapshot()
+        XCTAssertTrue(untouched.history.isEmpty)
+    }
+
     func testEntityLostReceiptAndAuthenticatedEcho() async throws {
         let local = try service(), access = grant(local), server = Server()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))

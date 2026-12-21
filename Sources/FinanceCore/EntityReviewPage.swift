@@ -8,15 +8,17 @@ struct EntityReviewPage: View {
     @State private var preview: FinanceService.EntityPreview?
     @State private var status = ""
     @State private var correction = ""
+    @State private var input = EntityEntry()
     @State private var busy = false
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "") async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
         defer { busy = false }
+        if ticket == nil, let old = preview { await service.cancelEntity(old.ticket) }
         preview = nil
         do {
             if let ticket { _ = try await service.confirmEntity(ticket, access: access) }
@@ -27,6 +29,14 @@ struct EntityReviewPage: View {
                 preview = result
                 correction = ""
                 status = "请核对退款变化。变更后隔离费用 \(subtotal.ledger.currency.display(subtotal.totals.expense))，仍排除 \(subtotal.excluded.count) 笔。"
+            } else if let entry {
+                let draft = try await service.prepareSharedEntry(entry, access: access)
+                guard token == generation else { await service.cancelEntity(draft.ticket); return }
+                let ledger = try EntityLedger(draft.after)
+                let currency = ledger.ledger.currency
+                input = EntityEntry()
+                preview = draft
+                status = "隔离预览 · 收入 \(currency.display(ledger.totals.income)) · 费用 \(currency.display(ledger.totals.expense))。确认后仅进入隔离待发区。"
             } else if let group {
                 let result = try await service.prepareSharedSource(group, selected: selected, access: access)
                 guard token == generation, let imports = result.after.verifiedImports else { return }
@@ -65,6 +75,35 @@ struct EntityReviewPage: View {
                 Button("取消") { Task { await perform() } }.frame(minHeight: 48)
             } else if let view {
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
+                if view.waiting.isEmpty && view.conflicts.isEmpty {
+                    Section("独立录入") {
+                        if view.values.values.allSatisfy({ $0.kind == "source" }) {
+                            Button("预览建立银行、现金、餐饮和工资科目") {
+                                Task { await perform(entry: EntityEntry(kind: .setup)) }
+                            }.frame(minHeight: 48)
+                        } else if let ledger = try? EntityLedger(view) {
+                            Text(ledger.names.keys.sorted().map { "\($0) · \(ledger.names[$0] ?? "")" }.joined(separator: "，"))
+                            Picker("类型", selection: $input.kind) {
+                                ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }
+                            }.onChange(of: input.kind) { _,_ in input.original = "" }
+                            TextField("业务日期 YYYY-MM-DD", text: $input.date)
+                            TextField("资金科目代码，转账填转出方", text: $input.funding)
+                            TextField("分类或转入科目代码", text: $input.other)
+                            TextField("金额（最小单位）", text: $input.minor)
+                            if input.kind == .refund {
+                                Picker("原单", selection: $input.original) {
+                                    Text("请选择").tag("")
+                                    ForEach(ledger.ledger.transactions.filter { row in
+                                        row.original_tx_id == nil && row.entries.contains { ledger.ledger.accounts[$0.account] == .expense }
+                                    }) { tx in
+                                        Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
+                                    }
+                                }
+                            }
+                            Button("预览录入") { Task { await perform(entry: input) } }.frame(minHeight: 48)
+                        }
+                    }
+                }
                 if let imports = view.verifiedImports, view.waiting.isEmpty, let amount = try? imports.reviewedTotal(view) {
                     Text("已验证导入复核额 \(amount) 分，未计入当前账本。")
                     ForEach(imports.groups.filter { !$0.disputed.isEmpty }, id: \.source) { group in
@@ -111,6 +150,8 @@ struct EntityReviewPage: View {
             Button("重新核验") { Task { await perform() } }.frame(minHeight: 48)
         }.disabled(busy).task { await perform() }.onDisappear {
             generation += 1
+            input = EntityEntry()
+            if let preview { Task { await service.cancelEntity(preview.ticket) } }
             correction = ""
             preview = nil
             view = nil
