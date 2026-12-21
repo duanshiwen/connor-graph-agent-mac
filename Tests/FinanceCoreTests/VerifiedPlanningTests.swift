@@ -24,6 +24,34 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
                      target: 50000, allocated: reserve, due: "2027-02-28")]
     }
 
+    func testPlanReferencesAreRestrictedToNativeInputs() throws {
+        var journal=try reconciled(100000)
+        let aliases=BookingIntent.Aliases(book:"b1",revision:"r17",funding:[:],categories:[:])
+        let device=financeID()
+        let scenario=CashScenario(id:financeID(),name:"出行",currency:.CNY,opening:"80",verified:true,
+                                  months:[[.init(id:financeID(),kind:.expense,amount:"100",settled:false)],[]])
+        var grant=PlanAuthority(budgets:false,device:device,reference:.scenario("s1",.init(scenario:scenario,parent:nil)))
+        let raw=#"{"tool":"finance.plan.prepare","arguments":{"expected_revision":"r17","kind":"scenario","fields":{"book_id":"b1","assumptions_ref":"s1"}}}"#
+        let freeze=#"{"tool":"finance.plan.prepare","arguments":{"expected_revision":"r17","kind":"report","fields":{"book_id":"b1","evidence_ref":"ev1"}}}"#
+        func review(_ text:String) throws -> PlanIntent {
+            try PlanIntent(Data(text.utf8),names:aliases,grant:grant,device:device,journal:journal)
+        }
+        XCTAssertThrowsError(try review(freeze))
+        XCTAssertThrowsError(try review(raw.replacingOccurrences(of:"s1",with:"s2")))
+        let first=try review(raw)
+        XCTAssertTrue(first.detail.contains("结余 -20"))
+        _=try journal.apply(first.mutation,sync:false)
+        XCTAssertEqual(journal.scenarioHistory(scenario.id).count,1)
+        grant.reference = .report("ev1",.init(month:"2026-12",display:.CNY))
+        XCTAssertThrowsError(try review(raw))
+        XCTAssertThrowsError(try review(freeze.replacingOccurrences(of:"ev1",with:"ev2")))
+        let month=try review(freeze)
+        XCTAssertTrue(month.detail.contains("2026-12"))
+        _=try journal.apply(month.mutation,sync:false)
+        XCTAssertEqual(journal.history.values.compactMap { $0.command.report }.count,1)
+        XCTAssertEqual(journal.ledger.transactions.count,1)
+    }
+
     func testGoalAuthorityKeepsReviewedAllocations() throws {
         struct Fixture:Decodable { let goal:String;let invalid:[String] }
         let url=try XCTUnwrap(Bundle.module.url(forResource:"goal-intent-v1",withExtension:"json"))
