@@ -385,6 +385,40 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let final = try await last.inspectEntities(access(last))
         XCTAssertEqual(try EntityLedger(final).budgets["food"]?.first?.remaining,-20)
         print("Accepted six native decisions")
+        if let natural = env["CONNOR_NATURAL_INTEROP"] {
+            let mappings = try writers.flatMap { try read(natural,$0) }
+            let mapping = try edit(mappings[0])
+            let wallet = mapping.affected_ids[0]
+            let directory = root.appendingPathComponent("mixed")
+            let second = try service(at: root.appendingPathComponent("mixed-origin"))
+            let frames = mappings + decisions + plans + entries
+            try await receive(second,frames,offset:0)
+            let secondGrant = access(second)
+            let combined = try await second.beginReviewedBackup(includingOriginals:true, access:secondGrant)
+            let bundle = try await second.confirmLocalBackup(id:combined.id,reentered:combined.material)
+            let box = try WritableBranches(session: second.session, root: directory, master: master, book: seed.bookID)
+            let restored = try await box.prepare(bundle, material: combined.material)
+            try await box.confirm(restored.token)
+            do { _ = try await box.prepareLocalDecision([id:winner,wallet:mapping.op_id]); XCTFail() } catch {}
+            let firstPick = try await box.prepareLocalDecision([wallet:mapping.op_id])
+            try await box.confirmLocal(firstPick.token)
+            do { _ = try await box.prepareLocalMonth("2024-02"); XCTFail() } catch {}
+            try await box.close()
+            let again = try WritableBranches(session: second.session, root: directory, master: master, book: seed.bookID)
+            let remaining = try await again.localSummary()
+            XCTAssertTrue(remaining.contains(winner))
+            let budgetPick = try await again.prepareLocalDecision([id:winner])
+            try await again.confirmLocal(budgetPick.token)
+            let resolved = try await again.localSummary()
+            XCTAssertTrue(resolved.contains("→ bank"))
+            XCTAssertTrue(resolved.contains("剩余 -20"))
+            let month = try await again.prepareLocalMonth("2024-02")
+            try await again.confirmLocal(month.token)
+            let originalState = try await second.inspectEntities(secondGrant)
+            XCTAssertEqual(originalState.conflicts.count,2)
+            try await again.close()
+            print("Accepted mixed recovery")
+        }
     }
 
     func testBudgetPeerExchange() throws {
