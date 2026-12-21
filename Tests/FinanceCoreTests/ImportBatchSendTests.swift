@@ -1913,8 +1913,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(decision.before.heads[decision.before.conflicts.first ?? ""]?.count,6)
             _=try await end.confirmEntity(decision.ticket,access:auth)
             let agreed=try await end.inspectEntities(auth)
-            let off=try EntityWatch.revise(agreed,["XNAS","DEMO","USD","off","reviewed","2024-03-02","1234","windows"])
-            let draft=try await end.prepareEntity(JSONEncoder().encode(off),access:auth)
+            let off=["XNAS","DEMO","USD","off","reviewed","2024-03-02","1234","windows"]
+            let draft=try await end.prepareSharedWatch(off,access:auth,displayed:agreed)
             _=try await end.confirmEntity(draft.ticket,access:auth)
             let result=try EntityLedger(await end.inspectEntities(auth))
             let watch=try XCTUnwrap(result.watches.values.first)
@@ -1924,6 +1924,31 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(result.totals.knownAssets,308)
             XCTAssertEqual(result.totals.debt,490)
             XCTAssertEqual(result.totals.balances["bank"],748)
+            let backup=try await end.beginReviewedBackup(includingOriginals:false,access:auth)
+            let secret=backup.material
+            let bytes=try await end.confirmSharedHistory(id:backup.id,reentered:secret,includeFrozen:false)
+            let directory=root.appendingPathComponent(financeID())
+            let lab=try WritableBranches(session:end.session,root:directory,master:master,book:seed.bookID)
+            for _ in 0..<2 {
+                let review=try await lab.prepareGraphs([bytes],material:secret,template:seed)
+                try await lab.confirm(review.token)
+            }
+            var follow=off
+            follow[3]="on"
+            follow[4]="branch-note"
+            let edit=try await lab.prepareLocalWatch(follow)
+            XCTAssertTrue(edit.detail.contains("reviewed"))
+            try await lab.confirmLocal(edit.token)
+            try await lab.close()
+            let reopened=try WritableBranches(session:end.session,root:directory,master:master,book:seed.bookID)
+            let after=try await reopened.localSummary()
+            XCTAssertTrue(after.contains("branch-note"))
+            let back=try await reopened.prepareRollback(material:secret)
+            try await reopened.confirm(back.token)
+            let prior=try await reopened.localSummary()
+            XCTAssertTrue(prior.contains("reviewed"))
+            XCTAssertFalse(prior.contains("branch-note"))
+            try await reopened.close()
             print("watch decision checked after six heads")
             return
         }

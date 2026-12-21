@@ -82,6 +82,14 @@ enum EntityWatch {
 
 struct EntityLedger: Sendable {
     private(set) var watches=[String:WatchSnapshot]()
+    var watchSummary:String {
+        watches.keys.sorted().compactMap { id in
+            guard let item=watches[id] else { return nil }
+            var line="\(item.market)/\(item.instrument) · \(item.currency.rawValue) · \(item.watch ? "自选":"仅观察") · \(item.note) · \(item.quotes.count) 条报价"
+            if let q=item.quotes.last { line+="\n\(q.date) · \(q.price_minor) · \(q.source)" }
+            return line
+        }.joined(separator:"\n")
+    }
     var positionSummary:String { Self.describePositions(positions) }
     static func describePositions(_ positions:[String:EntityPosition])->String {
         positions.keys.sorted().compactMap { id -> String? in

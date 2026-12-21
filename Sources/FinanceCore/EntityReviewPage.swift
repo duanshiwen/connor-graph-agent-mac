@@ -215,6 +215,41 @@ struct SharedSavingEditor:View {
     }
 }
 
+struct SharedWatchEditor:View {
+    let submit:([String])->Void
+    @State private var market=""
+    @State private var symbol=""
+    @State private var unit="CNY"
+    @State private var followed=true
+    @State private var note=""
+    @State private var quotes=""
+    @State private var warning=""
+    var body:some View {
+        DisclosureGroup("自选与投资笔记") {
+            TextField("市场代码（大写）",text:$market)
+            TextField("标的代码（大写）",text:$symbol)
+            Picker("报价币种",selection:$unit) {
+                ForEach(["CNY","USD","EUR","HKD","JPY"],id:\.self) { Text($0).tag($0) }
+            }
+            Toggle("加入自选，关闭后仍保留观察记录",isOn:$followed)
+            TextField("投资笔记",text:$note)
+            Text("填写完整报价，每行按日期、最小单位价格、来源填写，用空格分隔。留空会清除本版报价。")
+            TextEditor(text:$quotes).frame(minHeight:96)
+            if !warning.isEmpty { Text(warning) }
+            Button("预览完整记录") {
+                var data=[market,symbol,unit,followed ? "on":"off",note]
+                for line in quotes.split(whereSeparator:\.isNewline) {
+                    let row=line.split(separator:" ",maxSplits:2).map(String.init)
+                    guard row.count==3 else { warning="请逐行检查日期、价格和来源。";return }
+                    data+=row
+                }
+                warning=""
+                submit(data)
+            }.frame(minHeight:48)
+        }
+    }
+}
+
 struct SharedPositionEditor:View {
     let submit:([String])->Void
     @State private var account=""
@@ -342,7 +377,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil, claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -379,6 +414,11 @@ struct EntityReviewPage: View {
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
                 preview=draft
                 status="请核对整组预留。确认后仅写入隔离待发区，不转账。"
+            } else if let watch,let view {
+                let draft=try await service.prepareSharedWatch(watch,access:access,displayed:view)
+                guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                preview=draft
+                status="请核对完整自选记录。报价不计入持仓及净资产。"
             } else if let position,let view {
                 let draft=try await service.prepareSharedPosition(position,access:access,displayed:view)
                 guard token==generation else { await service.cancelEntity(draft.ticket); return }
@@ -533,12 +573,14 @@ struct EntityReviewPage: View {
                             ForEach(ledger.rules.keys.sorted(), id: \.self) { code in Text("规则 \(code) → \(ledger.rules[code] ?? "")") }
                             if !ledger.claimSummary.isEmpty { Text(ledger.claimSummary) }
                             if !ledger.dues.isEmpty { Text(ledger.dueSummary).textSelection(.enabled) }
+                            if !ledger.watches.isEmpty { Text(ledger.watchSummary).textSelection(.enabled) }
                             if !ledger.positions.isEmpty { Text(ledger.positionSummary).textSelection(.enabled) }
                             if !ledger.savings.isEmpty { Text(ledger.savingSummary) }
                             if !ledger.proofs.isEmpty { Text(ledger.proofSummary) }
                             SharedProofEditor { data in Task { await perform(attachment:data) } }
                             SharedRepaymentEditor { data in Task { await perform(repayment:data) } }
                 SharedSavingEditor { data in Task { await perform(saving:data) } }
+                            SharedWatchEditor { data in Task { await perform(watch:data) } }
                             SharedPositionEditor { data in Task { await perform(position:data) } }
                             SharedDueEditor { data in Task { await perform(due:data) } }
                             SharedClaimEditor { id,payments in Task { await perform(claim:(id,payments)) } }
