@@ -1759,6 +1759,66 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(ledger.totals.balances["bank"],748)
         XCTAssertEqual(ledger.claims.values.first?.outstanding,30000)
         print("Accepted 156 business records with delayed import parts")
+        let env=ProcessInfo.processInfo.environment
+        guard let writer=env["CONNOR_BUSINESS_WRITER"],
+              env["CONNOR_BUSINESS_EDITS"] != nil || env["CONNOR_BUSINESS_EDIT_OUTPUT"] != nil else { return }
+        let grant=access(end)
+        let month=try await end.prepareMonth("2024-03",access:grant)
+        try await end.confirmMonth(month.ticket,access:grant)
+        let principal=writer=="mac" ? 360 : 370
+        let parts=["2024-03","2024-03-01","bank","loan",String(principal),"interest","15","fees","1"]
+        let change=try await end.prepareSharedRepayment(parts,correcting:true,access:grant,displayed:view)
+        let own=try await end.confirmEntity(change.ticket,access:grant)
+        let changed=try EntityLedger(change.after)
+        XCTAssertEqual(changed.totals.knownAssets,312)
+        XCTAssertEqual(changed.totals.debt,Int64(800-principal))
+        let stored=try await end.inboxSnapshot()
+        XCTAssertEqual(stored.pendingEntities?[seed.bookID]?.first,own)
+        if let destination=env["CONNOR_BUSINESS_EDIT_OUTPUT"] {
+            try JSONEncoder().encode([own]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+        }
+        if let directory=env["CONNOR_BUSINESS_EDITS"] {
+            var selected=""
+            for name in names where name != writer {
+                let file=URL(fileURLWithPath:directory).appendingPathComponent(name+".json")
+                let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                XCTAssertEqual(batch.count,1)
+                let packet=try XCTUnwrap(batch.first)
+                if name=="windows" {
+                    let original=try packet.open(owner:"42",epoch:"1",key:key)
+                    selected=try EntityStream.parse(original,book:seed.bookID).op_id
+                }
+                rows.append(.init(cursor:String(rows.count+1),deviceId:financeID(),recordId:packet.recordId,envelope:packet.envelope))
+            }
+            try await receive(end,156,160,160)
+            let localEdit=try EntityStream.parse(own.open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+            let oldChoice=try await end.prepareEntityChoice(localEdit.op_id,access:grant)
+            XCTAssertEqual(oldChoice.before.heads[localEdit.affected_ids[0]]?.count,5)
+            try await receive(end,160,161,161)
+            do { _=try await end.confirmEntity(oldChoice.ticket,access:grant);XCTFail() } catch FinanceError.stale {}
+            let pending=try await end.inboxSnapshot()
+            XCTAssertEqual(pending.pendingEntities?[seed.bookID]?.count,1)
+            let fork=try await end.inspectEntities(grant)
+            let id=try XCTUnwrap(fork.conflicts.first)
+            XCTAssertEqual(fork.heads[id]?.count,6)
+            XCTAssertThrowsError(try EntityLedger(fork))
+            let old=try await end.monthHistory("2024-03",access:grant)
+            XCTAssertEqual(old.last?.totals.debt,490)
+            let choice=try await end.prepareEntityChoice(selected,access:grant)
+            let vote=try await end.confirmEntity(choice.ticket,access:grant)
+            let decision=try EntityStream.parse(vote.open(owner:"42",epoch:"1",key:key),book:seed.bookID)
+            XCTAssertEqual(decision.parents.count,6)
+            await end.lock()
+            let reopened=try service()
+            let merged=try await reopened.inspectEntities(access(reopened))
+            let final=try EntityLedger(merged)
+            XCTAssertEqual(final.totals.balances["bank"],742)
+            XCTAssertEqual(final.totals.debt,480)
+            XCTAssertEqual(final.totals.knownAssets,312)
+            XCTAssertEqual(final.claims.values.first?.outstanding,30000)
+            XCTAssertEqual(try merged.verifiedImports?.reviewedTotal(merged),100)
+            print("Accepted explicit six-parent March correction after restart")
+        }
     }
 
     func testEntityRotationRequiresUnspentOfferAfterRestart() async throws {
