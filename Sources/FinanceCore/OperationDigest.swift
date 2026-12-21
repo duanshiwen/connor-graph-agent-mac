@@ -55,7 +55,16 @@ struct PostingDigests: Sendable {
         source = Value.object(fields.filter { business.contains($0.key) }).hash
     }
 
-    private static func validID(_ text: String?) -> Bool {
+    static func entityCanonical(_ data: Data) throws -> String {
+        guard data.count <= 1 << 20 else { throw FinanceError.invalid }
+        var reader = Reader(bytes: Array(data))
+        let root = try reader.value(depth: 0)
+        reader.space()
+        guard reader.index == data.count else { throw FinanceError.invalid }
+        return root.canonical
+    }
+
+    static func validID(_ text: String?) -> Bool {
         guard let text, let id = UUID(uuidString: text), id.uuidString.lowercased() == text else { return false }
         return id.uuid.6 >> 4 == 4 && id.uuid.8 >> 6 == 2
     }

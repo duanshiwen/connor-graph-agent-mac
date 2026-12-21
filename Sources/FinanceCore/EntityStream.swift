@@ -1,0 +1,151 @@
+#if FINANCE_ISOLATED_TESTS
+import Foundation
+
+struct EntityStream: Sendable {
+    struct Edit: Codable, Equatable, Sendable {
+        struct Body: Codable, Equatable, Sendable { let changes: [[String]] }
+        let schema_version, rules_version, book_id: String
+        var op_id: String
+        let command_id, kind: String
+        let affected_ids, parents, dependencies: [String]
+        let body: Body
+    }
+    struct Cell: Equatable, Sendable { let kind, value, operation: String }
+    var values = [String:Cell]()
+    var heads = [String:[String]]()
+    var conflicts = Set<String>()
+    var waiting = Set<String>()
+    var aliases = [String:String]()
+
+    static func parents(_ row: [String]) -> [String] {
+        row[2].isEmpty ? [] : row[2].components(separatedBy: ",")
+    }
+
+    static func parse(_ raw: Data, book: String) throws -> Edit {
+        let canonical = try PostingDigests.entityCanonical(raw)
+        let e = try JSONDecoder().decode(Edit.self, from: raw)
+        func ids(_ list: [String]) -> Bool {
+            list.count <= 4096 && list.allSatisfy(PostingDigests.validID) && Set(list).sorted() == list
+        }
+        guard try PostingDigests.entityCanonical(JSONEncoder().encode(e)) == canonical,
+              e.schema_version == "1", e.rules_version == "1", e.book_id == book,
+              [book,e.op_id,e.command_id].allSatisfy(PostingDigests.validID),
+              ["entity.write","entity.resolve"].contains(e.kind),
+              (1...64).contains(e.affected_ids.count), ids(e.affected_ids), ids(e.dependencies), ids(e.parents),
+              Set(e.parents).isDisjoint(with: e.dependencies), !e.parents.contains(e.op_id), !e.dependencies.contains(e.op_id),
+              e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
+        for (index,row) in e.body.changes.enumerated() {
+            guard row.count == 4, row[0] == e.affected_ids[index], ids(parents(row)),
+                  ["account","category","mapping","rule","preference","posting"].contains(row[1]),
+                  !row[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
+                  row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
+            if row[1] != "posting" { continue }
+            let data = Data(row[3].utf8)
+            guard try PostingDigests.entityCanonical(data) == row[3],
+                  let body = try JSONSerialization.jsonObject(with: data) as? [Any], body.count == 3,
+                  let day = body[0] as? String, validDate(day), let code = body[1] as? String,
+                  Currency(rawValue: code) != nil, let lines = body[2] as? [[String]], lines.count >= 2
+            else { throw FinanceError.invalid }
+            var total = Decimal.zero
+            for line in lines {
+                guard line.count == 2, !line[0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let amount = Int64(line[1]), String(amount) == line[1], amount != 0, amount != .min
+                else { throw FinanceError.invalid }
+                total += Decimal(amount)
+            }
+            guard total == 0 else { throw FinanceError.invalid }
+        }
+        guard Set(e.body.changes.flatMap(parents)).sorted() == e.parents,
+              e.body.changes.contains(where: { parents($0).count > 1 }) == (e.kind == "entity.resolve")
+        else { throw FinanceError.invalid }
+        return e
+    }
+
+    static func replay(_ packets: [Data], book: String) throws -> Self {
+        var view = Self(), all = [String:Edit](), commands = [String:Edit]()
+        for raw in packets {
+            try Task.checkCancellation()
+            let e = try parse(raw, book: book)
+            if let old = all[e.op_id], old != e { throw FinanceError.duplicate }
+            all[e.op_id] = e
+            if var old = commands[e.command_id] {
+                let previous = old.op_id
+                old.op_id = e.op_id
+                guard old == e else { throw FinanceError.duplicate }
+                if previous < e.op_id { continue }
+            }
+            commands[e.command_id] = e
+        }
+        func root(_ id: String) -> String {
+            guard let e = all[id] else { return id }
+            return commands[e.command_id]!.op_id
+        }
+        var ops = [String:Edit](), edges = [String:Set<String>]()
+        for (id,e) in all {
+            if root(id) != id { view.aliases[id] = root(id); continue }
+            ops[id] = e
+            edges[id] = Set((e.parents + e.dependencies).map(root))
+        }
+        var children = [String:[String]](), degrees = [String:Int]()
+        var graph = [String:[String:[String]]]()
+        for (id,refs) in edges {
+            degrees[id] = refs.filter { ops[$0] != nil }.count
+            for ref in refs { children[ref, default: []].append(id) }
+        }
+        var queue = degrees.filter { $0.value == 0 }.map(\.key), ordered = [String]()
+        while let id = queue.popLast() {
+            try Task.checkCancellation()
+            ordered.append(id)
+            if edges[id]!.contains(where: { ops[$0] == nil || view.waiting.contains($0) }) {
+                view.waiting.insert(id)
+            } else {
+                for row in ops[id]!.body.changes {
+                    let ps = parents(row).map(root)
+                    guard Set(ps).count == ps.count else { throw FinanceError.invalid }
+                    for p in ps {
+                        guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
+                        else { throw FinanceError.invalid }
+                    }
+                    graph[row[0], default: [:]][id] = ps
+                }
+            }
+            for next in children[id] ?? [] {
+                degrees[next]! -= 1
+                if degrees[next] == 0 { queue.append(next) }
+            }
+        }
+        guard ordered.count == ops.count else { throw FinanceError.corrupt }
+        var frozen = Set<String>()
+        for (entity,versions) in graph {
+            func tips(_ ids: Set<String>) -> [String] {
+                ids.subtracting(ids.flatMap { versions[$0] ?? [] }).sorted()
+            }
+            func past(_ id: String) -> Set<String> {
+                var seen = Set<String>(), todo = [id]
+                while let next = todo.popLast() {
+                    if seen.insert(next).inserted { todo += versions[next] ?? [] }
+                }
+                return seen
+            }
+            var leaves = tips(Set(versions.keys))
+            view.heads[entity] = leaves
+            if leaves.count == 1 { continue }
+            view.conflicts.insert(entity)
+            while leaves.count > 1 {
+                var common = past(leaves[0])
+                for leaf in leaves.dropFirst() { common.formIntersection(past(leaf)) }
+                leaves = tips(common)
+            }
+            frozen.formUnion(Set(versions.keys).subtracting(leaves.first.map(past) ?? []))
+        }
+        for id in ordered where !view.waiting.contains(id) {
+            if frozen.contains(id) || !edges[id]!.isDisjoint(with: frozen) { frozen.insert(id); continue }
+            for row in ops[id]!.body.changes {
+                view.values[row[0]] = Cell(kind: row[1], value: row[3], operation: id)
+            }
+        }
+        return view
+    }
+}
+#endif
