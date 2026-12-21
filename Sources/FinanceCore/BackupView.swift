@@ -40,6 +40,9 @@ extension FinanceService {
 struct BackupView: View {
     let service: FinanceService
     let hidden: Bool
+    #if FINANCE_ISOLATED_TESTS
+    var entityAccess: ImportSendAccess? = nil
+    #endif
     @State private var draft: FinanceService.BackupDraft?
     @State private var file: EncryptedJournalFile?
     @State private var inspection: FinanceService.RestoreDraft?
@@ -183,6 +186,10 @@ struct BackupView: View {
     }
 
     @ViewBuilder private func summary(_ value: BackupSummary) -> some View {
+        if !hidden, value.frozenInputCount > 0 {
+            Text("冻结复核输入 \(value.frozenInputCount) 条，恢复时不会发送。")
+            if let amount = value.frozenReview { Text("导入复核额 \(amount) 分，未计入当前账本。") }
+        }
         if let ids = value.originalIDs {
             DisclosureGroup("随附本机原件 " + String(ids.count) + " 份") {
                 ForEach(ids, id: \.self) { id in Text(verbatim: id) }
@@ -341,7 +348,11 @@ struct BackupView: View {
         message = ""
         inspection = nil
         Task {
+            #if FINANCE_ISOLATED_TESTS
+            let result = try? await service.beginReviewedBackup(includingOriginals: includingOriginals, access: entityAccess)
+            #else
             let result = try? await service.beginLocalBackup(includingOriginals: includingOriginals)
+            #endif
             guard token == generation else { return }
             busy = false
             draft = result

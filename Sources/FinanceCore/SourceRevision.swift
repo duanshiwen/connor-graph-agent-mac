@@ -57,4 +57,53 @@ extension ImportSourceReview {
         return amount
     }
 }
+
+extension FrozenEntityEvidence.Audit {
+    // Replay stored, authenticated inputs without loading or issuing a device credential.
+    func verify(_ journal: Journal) throws {
+        let seed = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
+                           accounts: journal.ledger.accounts, liquid: journal.liquid, bookID: journal.bookID)
+        var edits = [Data](), batches = [String:[(ImportBatchEvent,String)]]()
+        for item in inputs {
+            try Task.checkCancellation()
+            guard PostingDigests.validID(item.record),
+                  let object = try JSONSerialization.jsonObject(with: item.body) as? [String:Any],
+                  let kind = object["kind"] as? String, object["book_id"] as? String == journal.bookID
+            else { throw FinanceError.corrupt }
+            if kind.hasPrefix("entity.") { edits.append(item.body) }
+            else {
+                let event = try ImportBatchEvent(item.body)
+                batches[event.header.batch, default: []].append((event,item.record))
+            }
+        }
+        let view = try EntityStream.replay(edits, book: journal.bookID)
+        var sources = [String:[ImportSourceReview.Member]]()
+        var seen = Set<String>(), operations = Set<String>(), commands = Set<String>()
+        var complete = !batches.isEmpty
+        for (id, items) in batches {
+            var batch = try ImportBatchProjection(seed: seed)
+            for (event, record) in items {
+                if case .commit(_,nil) = event.payload { throw FinanceError.corrupt }
+                _ = try batch.consume(event, recordID: record)
+            }
+            if batch.status(id) == .cancelled { continue }
+            guard batch.status(id) == .committed, let header = items.first?.0.header else { complete = false; continue }
+            guard operations.insert(header.operation).inserted, commands.insert(header.command).inserted
+            else { throw FinanceError.duplicate }
+            for row in batch.journal.ledger.transactions {
+                guard let key = row.strong_key, seen.insert(row.id).inserted else { throw FinanceError.duplicate }
+                sources[key,default: []].append(.init(operation: header.operation, transaction: row.id,
+                    day: row.business_date, expense: row.entries[0].account, funding: row.entries[1].account,
+                    amount: row.entries[0].amount))
+            }
+        }
+        let groups = try sources.map { try ImportSourceReview.resolve($0.key, members: $0.value) }
+        var base: Int64 = 0
+        for group in groups {
+            if let row = group.representative { try ImportBatchEvent.add(row.amount, to: &base) }
+        }
+        let result = try complete && view.waiting.isEmpty ? ImportSourceReview(groups: groups,total: base).reviewedTotal(view) : nil
+        guard result == reviewed else { throw FinanceError.corrupt }
+    }
+}
 #endif

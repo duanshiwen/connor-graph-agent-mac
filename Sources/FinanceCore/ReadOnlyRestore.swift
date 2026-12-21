@@ -95,6 +95,9 @@ struct RestoreStore {
         var summary = try BackupSummary(journal: replay, sourceAvailable: false, epoch: copy.originalEpoch,
                                         olderEpoch: epoch < current, originalIDs: copy.originals?.keys.sorted())
         try copy.frozen?.verify(replay.bookID, owner: scope.owner, epoch: copy.originalEpoch)
+        #if FINANCE_ISOLATED_TESTS
+        try copy.frozen?.audit?.verify(replay)
+        #endif
         summary.include(copy.frozen)
         return (Copy(originalEpoch: copy.originalEpoch, journal: replay, originals: copy.originals, frozen: copy.frozen), summary)
     }

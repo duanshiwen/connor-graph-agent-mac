@@ -5,11 +5,15 @@ struct BackupSummary: Sendable, Equatable {
     let epoch: String
     let olderEpoch: Bool
     let currency: Currency
+    var frozenReview: Int64?
+    var frozenInputCount = 0
     var frozenCount = 0
     var frozenVerified = 0
     var frozenAwaiting = 0
     mutating func include(_ evidence: FrozenEntityEvidence?) {
         frozenCount = evidence?.packets.count ?? 0
+        frozenReview = evidence?.audit?.reviewed
+        frozenInputCount = evidence?.audit?.inputs.count ?? 0
         frozenVerified = evidence?.receipts?.filter { $0.verified }.count ?? 0
         frozenAwaiting = (evidence?.receipts?.count ?? 0) - frozenVerified
     }
@@ -129,10 +133,20 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
         let cursor: Int64
         let verified: Bool
     }
+    struct Audit: Codable, Equatable, Sendable {
+        struct Input: Codable, Equatable, Sendable {
+            let record: String
+            let body: Data
+        }
+        let inputs: [Input]
+        let reviewed: Int64?
+    }
+    let audit: Audit?
     let receipts: [Receipt]?
     let digest: Data
 
-    init(book: String, packets: [FinanceRecord], receipts: [Receipt]? = nil) throws {
+    init(book: String, packets: [FinanceRecord], receipts: [Receipt]? = nil, audit: Audit? = nil) throws {
+        self.audit = audit
         self.receipts = receipts
         self.book = book
         self.packets = packets
@@ -140,13 +154,21 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
         encoder.outputFormatting = [.sortedKeys,.withoutEscapingSlashes]
         var bytes = try encoder.encode(packets)
         if let receipts { bytes.append(try encoder.encode(receipts)) }
+        if let audit { bytes.append(try encoder.encode(audit)) }
         digest = Data(SHA256.hash(data: bytes))
     }
 
     func verify(_ expected: String, owner: String, epoch: String) throws {
-        guard book == expected, (1...4096).contains(packets.count),
+        guard book == expected, packets.count <= 4096, !packets.isEmpty || audit != nil,
               Set(packets.map(\.recordId)).count == packets.count,
-              try FrozenEntityEvidence(book: book, packets: packets, receipts: receipts) == self else { throw FinanceError.corrupt }
+              try FrozenEntityEvidence(book: book, packets: packets, receipts: receipts, audit: audit) == self else { throw FinanceError.corrupt }
+        if let audit {
+            guard (1...16384).contains(audit.inputs.count),
+                  Set(audit.inputs.map(\.record)).count == audit.inputs.count else { throw FinanceError.corrupt }
+            #if !FINANCE_ISOLATED_TESTS
+            throw FinanceError.denied
+            #endif
+        }
         if let receipts {
             var ids = Set(packets.map(\.recordId)), cursors = Set<Int64>()
             guard !receipts.isEmpty else { throw FinanceError.corrupt }
@@ -215,6 +237,9 @@ struct AppleBackup: Codable {
         }
         var summary = try BackupSummary(journal: rebuilt, sourceAvailable: sourceKey != nil,
                                         epoch: epoch, olderEpoch: archived < current)
+        #if FINANCE_ISOLATED_TESTS
+        try frozen?.audit?.verify(journal)
+        #endif
         summary.include(frozen)
         let expected: [String]
         switch documentIndexVersion {

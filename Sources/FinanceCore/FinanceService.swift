@@ -753,6 +753,47 @@ actor FinanceService {
     }
 
     private var sourceTicket: ImportSourceReview.Ticket?
+    private weak var backupAccess: ImportSendAccess?
+
+    private func mixedEvidence(_ access: ImportSendAccess) throws -> FrozenEntityEvidence? {
+        let journal = try snapshot(), book = journal.bookID
+        let inbox = try inboxSnapshot()
+        let view = try projectEntities(inbox, book: book, access: access)
+        let marks = try inbox.evidence(book, device: session.scope.device)
+        var records = [String:FinanceRecord]()
+        for item in inbox.items.values { records[item.record.recordId] = item.record }
+        for packet in inbox.pendingEntities?[book] ?? [] { records[packet.recordId] = packet }
+        var inputs = [FrozenEntityEvidence.Audit.Input]()
+        for record in records.values.sorted(by: { $0.recordId < $1.recordId }) {
+            try Task.checkCancellation()
+            guard let key = access.keys[record.envelope.keyVersion] else { throw FinanceError.denied }
+            let body = try record.open(owner: inbox.owner, epoch: inbox.epoch, key: key)
+            guard let root = try JSONSerialization.jsonObject(with: body) as? [String:Any],
+                  root["book_id"] as? String == book, let kind = root["kind"] as? String,
+                  kind.hasPrefix("entity.") || kind.hasPrefix("import.") else { continue }
+            inputs.append(.init(record: record.recordId, body: body))
+        }
+        if inputs.isEmpty { return marks }
+        let reviewed = try view.waiting.isEmpty ? view.verifiedImports?.reviewedTotal(view) : nil
+        let audit = FrozenEntityEvidence.Audit(inputs: inputs, reviewed: reviewed)
+        try audit.verify(journal)
+        try access.check(session, book: book)
+        return try FrozenEntityEvidence(book: book, packets: marks?.packets ?? [], receipts: marks?.receipts, audit: audit)
+    }
+
+    func beginReviewedBackup(includingOriginals: Bool, access: ImportSendAccess?) throws -> BackupDraft {
+        let base = try beginLocalBackup(includingOriginals: includingOriginals)
+        guard let access else { return base }
+        backupDraft = nil
+        guard !recoveredLocalOnly else { throw FinanceError.denied }
+        let evidence = try mixedEvidence(access)
+        var summary = base.preview
+        summary.include(evidence)
+        let draft = BackupDraft(frozen: evidence, id: base.id, material: base.material, preview: summary, expires: base.expires)
+        backupAccess = access
+        backupDraft = draft
+        return draft
+    }
 
     private func sourceAudit(_ input: ImportSourceReview.Inputs, journal: Journal,
                              inbox: FinanceInbox) throws -> ImportSourceReview.Audit {
@@ -1503,6 +1544,7 @@ actor FinanceService {
     func cancel() {
         #if FINANCE_ISOLATED_TESTS
         entityDraft = nil
+        backupAccess = nil
         sourceTicket = nil
         deviceDraft = nil
         #endif
@@ -1644,6 +1686,7 @@ actor FinanceService {
         for id in ids { _ = try readOriginal(id) }
         var summary = try BackupSummary(journal: snapshot().verifiedReplay(), sourceAvailable: sourceKey?.bitCount == 256,
                                         epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
+        try frozenEvidence?.audit?.verify(snapshot())
         summary.include(frozenEvidence)
         guard summary.missingDocuments.isEmpty, summary.historicalMissing.isEmpty, !summary.missingMappings,
               !summary.missingSourceKey else { throw FinanceError.denied }
@@ -1989,7 +2032,16 @@ actor FinanceService {
         portableDraft = nil
         restoreDraft = nil
         backupDraft = nil
+        #if FINANCE_ISOLATED_TESTS
+        defer { backupAccess = nil }
+        if draft.frozen?.audit != nil && !recoveredLocalOnly {
+            guard let backupAccess, try mixedEvidence(backupAccess) == draft.frozen else { throw FinanceError.stale }
+        } else {
+            guard try entityEvidence(state.bookID) == draft.frozen else { throw FinanceError.stale }
+        }
+        #else
         guard try entityEvidence(state.bookID) == draft.frozen else { throw FinanceError.stale }
+        #endif
         let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey, frozen: draft.frozen)
         var archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
         if let ids = draft.preview.originalIDs {

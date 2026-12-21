@@ -550,7 +550,12 @@ struct FinanceWorkspace: View {
                             case .sync:
                                 if model.hidden { Text("显示金额后可查看同步进度。") }
                                 else { SyncCenter(service: model.service, book: j.bookID) }
-                            case .backup: BackupView(service: model.service, hidden: model.hidden)
+                            case .backup:
+                                #if FINANCE_ISOLATED_TESTS
+                                BackupView(service: model.service, hidden: model.hidden, entityAccess: model.entityAccess)
+                                #else
+                                BackupView(service: model.service, hidden: model.hidden)
+                                #endif
                             case .portable: PortableWorkspace(service: model.service, hidden: model.hidden)
                             }
                         }
