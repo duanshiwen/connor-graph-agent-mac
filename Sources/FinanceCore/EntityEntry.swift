@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
+import CryptoKit
 
 struct EntityEntry: Sendable {
     enum Kind: String, CaseIterable, Sendable {
@@ -22,6 +23,20 @@ struct EntityEntry: Sendable {
     var date = "", funding = "", other = "", minor = "", original = ""
 
     var archived = false
+
+    static func identity(_ book: String, _ type: String, _ key: String) throws -> String {
+        guard PostingDigests.validID(book), ["preference","account","category","mapping","rule"].contains(type),
+              !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              key.utf8.elementsEqual(key.precomposedStringWithCanonicalMapping.utf8),
+              key.rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
+        let text = ["connor-entity-key-v1",book,type,key].joined(separator: "\n")
+        var bytes = Array(SHA256.hash(data: Data(text.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 15) | 64
+        bytes[8] = (bytes[8] & 63) | 128
+        return [0..<4,4..<6,6..<8,8..<10,10..<16].map { range in
+            bytes[range].map { String(format: "%02x", $0) }.joined()
+        }.joined(separator: "-")
+    }
 
     private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
         let ledger = try EntityLedger(view)
@@ -67,7 +82,7 @@ struct EntityEntry: Sendable {
             guard !archived, ledger.ledger.accounts[other] != nil else { throw FinanceError.invalid }
         }
         guard ledger.ledger.currency == journal.ledger.currency else { throw FinanceError.stale }
-        var id = financeID(), parent = "", dependencies = Set<String>()
+        var id = try Self.identity(journal.bookID, type, funding), parent = "", dependencies = Set<String>()
         for (key, cell) in view.values {
             if cell.kind == "preference" { dependencies.insert(cell.operation) }
             guard ["account","category","mapping","rule"].contains(cell.kind) else { continue }
@@ -80,7 +95,7 @@ struct EntityEntry: Sendable {
             id = key
             parent = cell.operation
         }
-        guard !archived || !parent.isEmpty else { throw FinanceError.invalid }
+        guard !parent.isEmpty || (!archived && view.heads[id] == nil) else { throw FinanceError.invalid }
         dependencies.remove(parent)
         let value = try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
         return .init(schema_version: "1", rules_version: "1", book_id: journal.bookID, op_id: financeID(),
@@ -96,7 +111,10 @@ struct EntityEntry: Sendable {
         var rows = [[String]](), dependencies = Set<String>()
         func add(_ type: String, _ fields: [Any]) throws {
             let data = try JSONSerialization.data(withJSONObject: fields)
-            rows.append([financeID(),type,"",try PostingDigests.entityCanonical(data)])
+            let key = type == "preference" ? "book" : fields.first as? String ?? ""
+            let id = type == "posting" ? financeID() : try Self.identity(journal.bookID, type, key)
+            guard view.heads[id] == nil else { throw FinanceError.stale }
+            rows.append([id,type,"",try PostingDigests.entityCanonical(data)])
         }
         if kind == .setup {
             guard view.values.values.allSatisfy({ $0.kind == "source" }) else { throw FinanceError.duplicate }

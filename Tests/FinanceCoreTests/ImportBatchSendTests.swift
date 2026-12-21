@@ -178,6 +178,89 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testIndependentNaturalKeyExchange() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let local = try service()
+        let key = SymmetricKey(data: Data(repeating: 10, count: 32))
+        let access = ImportSendAccess(session: local.session, book: seed.bookID, signingKey: signer.publicKey.rawRepresentation,
+                                      enabled: true, version: 1, keys: ["1":key])
+        func load(_ file: URL) throws -> FinanceRecord {
+            let records = try JSONDecoder().decode([FinanceRecord].self, from: Data(contentsOf: file))
+            guard records.count == 1 else { throw FinanceError.invalid }
+            return records[0]
+        }
+        let base: FinanceRecord
+        if let path = env["CONNOR_NATURAL_BASE"] { base = try load(URL(fileURLWithPath: path)) }
+        else {
+            let setup = try EntityEntry(kind: .setup).edit(EntityStream(), journal: seed)
+            base = try FinanceRecord.seal(JSONEncoder().encode(setup), owner: "42", epoch: "1", version: "1", key: key)
+        }
+        var batch = [FinanceRecord]()
+        if let path = env["CONNOR_NATURAL_INTEROP"] {
+            for name in ["windows","android","linux","harmony","mac","ios"] {
+                batch.append(try load(URL(fileURLWithPath: path).appendingPathComponent(name + ".json")))
+            }
+        }
+        let deliveries = (Array(batch.reversed()) + [base]).enumerated().map { i, record in
+            FinanceInbox.Delivery(cursor: String(i+1), deviceId: financeID(), recordId: record.recordId, envelope: record.envelope)
+        }
+        let count = String(deliveries.count)
+        let page = FinanceInbox.Page(records: deliveries, nextCursor: count, highWater: count, hasMore: false)
+        try await local.receivePage(scope: local.session.scope, after: "0", data: JSONEncoder().encode(page))
+        if let selected = batch.first {
+            let op = try EntityStream.parse(selected.open(owner: "42", epoch: "1", key: key), book: seed.bookID)
+            let view = try await local.inspectEntities(access)
+            XCTAssertEqual(view.conflicts.count, 1)
+            XCTAssertEqual(view.options[op.affected_ids[0]]?.count, 6)
+            let draft = try await local.prepareEntityChoice(op.op_id, access: access)
+            _ = try await local.confirmEntity(draft.ticket, access: access)
+            let ledger = try EntityLedger(await local.inspectEntities(access))
+            XCTAssertEqual(ledger.mappings["wallet"], "bank")
+            print("Accepted six natural writers")
+        } else {
+            let target = env["CONNOR_NATURAL_WRITER"] == "ios" ? "cash" : "bank"
+            let draft = try await local.prepareSharedEntry(.init(kind: .mapping, funding: "wallet", other: target), access: access)
+            let record = try await local.confirmEntity(draft.ticket, access: access)
+            let ledger = try EntityLedger(await local.inspectEntities(access))
+            XCTAssertEqual(ledger.mappings["wallet"], target)
+            if let path = env["CONNOR_NATURAL_EXPORT"] {
+                try JSONEncoder().encode([record]).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            }
+        }
+    }
+
+    func testConcurrentNaturalKeysAndLegacyMappings() throws {
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"preference","book"),"6489ed8b-5e88-4a5c-96b9-66d192b2e8cc")
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"account","bank"),"4794b51d-14e5-4ca4-b7b7-c11648724dc8")
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"account","cash"),"d6da7aaa-c088-47e2-bd9a-35fc8506c9db")
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"category","food"),"196232cb-505b-4dd3-b1e6-8c2f8640fb69")
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"category","salary"),"7279f968-4dcc-4904-a9b0-d48bcdc40063")
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"mapping","wallet"),"030e1027-3986-4463-a798-7249a17449d3")
+        XCTAssertEqual(try EntityEntry.identity(seed.bookID,"rule","商户甲"),"7f6226f7-64ed-455a-b0bc-2698ef65e156")
+        let setup = EntityEntry(kind: .setup)
+        let a = try setup.edit(EntityStream(), journal: seed)
+        let b = try setup.edit(EntityStream(), journal: seed)
+        XCTAssertEqual(a.affected_ids, b.affected_ids)
+        XCTAssertNotEqual(a.op_id, b.op_id)
+        func replay(_ edits: [EntityStream.Edit]) throws -> EntityStream {
+            try EntityStream.replay(edits.map { try JSONEncoder().encode($0) }, book: seed.bookID)
+        }
+        let conflict = try replay([b,a])
+        XCTAssertEqual(conflict.conflicts.count, 5)
+        let state = try replay([a])
+        let left = try EntityEntry(kind: .mapping, funding: "wallet", other: "bank").edit(state, journal: seed)
+        let right = try EntityEntry(kind: .mapping, funding: "wallet", other: "cash").edit(state, journal: seed)
+        let mixed = try replay([right,a,left])
+        XCTAssertEqual(mixed.conflicts.count, 1)
+        XCTAssertThrowsError(try EntityLedger(mixed))
+        let old = financeID()
+        let legacy = EntityStream.Edit(schema_version: "1", rules_version: "1", book_id: seed.bookID, op_id: financeID(),
+            command_id: financeID(), kind: "entity.write", affected_ids: [old], parents: [], dependencies: [a.op_id],
+            body: .init(changes: [[old,"mapping","",left.body.changes[0][3]]]))
+        let change = try EntityEntry(kind: .mapping, funding: "wallet", other: "cash").edit(replay([legacy,a]), journal: seed)
+        XCTAssertEqual(change.affected_ids, [old])
+    }
+
     func testSharedChartLinksAndStaleMaintenance() async throws {
         let local = try service(), access = grant(local)
         func save(_ input: EntityEntry) async throws {
@@ -584,6 +667,37 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             }
             return try wrap(["results": [["recordId": record.recordId, "status": "accepted", "cursor": String(accepted.count)]]])
         }
+    }
+
+    private func prohibitReissueAfterInterruption(cancel: Bool) async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let op = try await confirm(local, access, count: 2)
+        if cancel {
+            let draft = try await local.reviewImportCancellation(op, access: access)
+            try await local.confirmImportCancellation(draft.id, access: access)
+        }
+        let client = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        await server.interrupt()
+        do { _ = try await local.sendImport(op, access: access, transport: client); XCTFail() } catch is CancellationError {}
+        let pending = try await local.stagedUpload(op, access: access)
+        XCTAssertTrue(pending.uncertain)
+        await local.lock()
+        let next = try service(reopen: true), updated = grant(next, version: 2)
+        let second = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        do { _ = try await next.sendImport(op, access: updated, transport: second); XCTFail() } catch FinanceError.denied {}
+        let after = try await next.stagedUpload(op, access: updated)
+        XCTAssertEqual(after, pending)
+        let offered = await server.offered, probes = await server.probes
+        XCTAssertEqual(offered, [pending.records[0]])
+        XCTAssertEqual(probes, [pending.records[0].recordId])
+    }
+
+    func testInterruptedPartCannotChangeIDAfterReopen() async throws {
+        try await prohibitReissueAfterInterruption(cancel: false)
+    }
+
+    func testInterruptedCancellationCannotChangeIDAfterReopen() async throws {
+        try await prohibitReissueAfterInterruption(cancel: true)
     }
 
     func testCancellationPersistsAfterLostReceiptAndKeepsLocalRows() async throws {

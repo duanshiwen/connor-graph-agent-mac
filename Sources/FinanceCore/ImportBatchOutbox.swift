@@ -201,10 +201,10 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
     mutating func markUncertain() { uncertain = true }
 
     mutating func rotateMissing(scope: FinanceSession.Scope, access: ImportSendAccess) throws {
-        guard uncertain, cursors.count < records.count else { throw FinanceError.stale }
+        guard !uncertain, cursors.count < records.count else { throw FinanceError.stale }
         let old = records[cursors.count]
         guard let version = Int64(old.envelope.keyVersion), version < access.version,
-              let oldKey = access.keys[old.envelope.keyVersion], let key = access.keys[String(access.version)]
+              let oldKey = access.keys[old.envelope.keyVersion], let key = access.keys[String(access.version)], oldKey != key
         else { throw FinanceError.denied }
         var clear = try old.open(owner: scope.owner, epoch: scope.epoch, key: oldKey)
         defer { clear.resetBytes(in: clear.indices) }

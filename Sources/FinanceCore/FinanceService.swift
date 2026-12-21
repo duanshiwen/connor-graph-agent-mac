@@ -756,7 +756,7 @@ actor FinanceService {
             // A newer grant performs lookup only. Require both authenticated absence
             // and a durable unspent first-offer marker before changing the envelope.
             guard packet.envelope.keyVersion != current, inbox.neverOffered?.contains(packet.recordId) == true,
-                  let next = access.keys[current] else { return .attempted }
+                  let next = access.keys[current], next != content else { return .attempted }
             var body = try packet.open(owner: scope.owner, epoch: scope.epoch, key: content)
             defer { body.resetBytes(in: body.indices) }
             let replacement = try FinanceRecord.seal(body, owner: scope.owner, epoch: scope.epoch, version: current, key: next)
@@ -1198,7 +1198,9 @@ actor FinanceService {
             guard let key = access.keys[record.envelope.keyVersion], let version = Int64(record.envelope.keyVersion),
                   version <= access.version else { throw FinanceError.denied }
             let probe = queue.uncertain
-            if !probe {
+            // A previous-version envelope can only be looked up. Preserve the first-offer
+            // state until we actually permit an attempt under the matching version.
+            if !probe && version == access.version {
                 queue.markUncertain()
                 try write(queue)
             }
@@ -1212,7 +1214,7 @@ actor FinanceService {
             case .received(let cursor):
                 try queue.acknowledge(cursor)
                 delivered += 1
-            case .needsRotation where version < access.version:
+            case .needsRotation where !probe && version < access.version:
                 // uploadSynthetic only reaches this case after lookup proved
                 // the old ID absent. Keep all earlier accepted records intact.
                 try queue.rotateMissing(scope: scope, access: access)
