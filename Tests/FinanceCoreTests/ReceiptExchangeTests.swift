@@ -76,6 +76,18 @@ final class ReceiptExchangeTests:XCTestCase,@unchecked Sendable {
                 XCTAssertEqual(ledger.totals.knownAssets,270)
                 let row=try XCTUnwrap(ledger.ledger.transactions.first(where: {$0.business_date=="2024-03-02" && $0.entries.count==3}))
                 XCTAssertThrowsError(try EntityEntry(kind:.amend,minor:"40",original:row.id).edit(copy.history.audit(seed).projection(seed),journal:seed))
+                for (parts,total) in [("food=29,fees=9","38"),("food=31,fees=9","40")] {
+                    let update=try await reopened.prepareLocal(EntityEntry(kind:.amend,other:parts,minor:total,original:row.id))
+                    try await reopened.confirmLocal(update.token)
+                }
+                let revised=try await reopened.exportGraphs(material:pass,includeFrozen:true)
+                let updated=try codec.readFrozen(revised,material:pass).history.audit(seed).projection(seed)
+                let after=try EntityLedger(updated)
+                XCTAssertEqual(after.totals.knownAssets,268)
+                XCTAssertEqual(after.totals.balances["bank"],708)
+                for other in ["fees=9,food=31","food=40","food=31,food=9","bank=31,fees=9"] {
+                    XCTAssertThrowsError(try EntityEntry(kind:.amend,other:other,minor:"40",original:row.id).edit(updated,journal:seed))
+                }
                 let undo=try await reopened.prepareLocal(EntityEntry(kind:.void,original:row.id))
                 try await reopened.confirmLocal(undo.token)
                 let cleared=try await reopened.exportGraphs(material:pass,includeFrozen:true)

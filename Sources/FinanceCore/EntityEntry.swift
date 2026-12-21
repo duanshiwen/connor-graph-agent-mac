@@ -134,6 +134,18 @@ struct EntityEntry: Sendable {
         if kind == .void {
             guard minor.isEmpty, !ledger.ledger.transactions.contains(where: { $0.original_tx_id == original })
             else { throw FinanceError.invalid }
+        } else if !other.isEmpty {
+            let parts = item.entries.dropLast()
+            guard (2...16).contains(parts.count), let funding = item.entries.last, funding.amount < 0,
+                  item.original_tx_id == nil, !ledger.ledger.transactions.contains(where: { $0.original_tx_id == original }),
+                  Set(parts.map { $0.account }).count == parts.count,
+                  parts.allSatisfy({ $0.amount > 0 && ledger.ledger.accounts[$0.account] == .expense && !ledger.archived.contains($0.account) }),
+                  other.contains("=") else { throw FinanceError.invalid }
+            let next = try EntityEntry(kind:.expense, date:item.business_date, funding:funding.account,
+                                       other:other, minor:minor).edit(view,journal:journal)
+            value = next.body.changes[0][3]
+            guard value != cell.value else { throw FinanceError.duplicate }
+            dependencies = next.dependencies.filter { $0 != cell.operation }
         } else {
             guard let amount = Int64(minor), String(amount) == minor, amount > 0,
                   var fields = try JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any],

@@ -401,12 +401,15 @@ private struct BranchEntryPage: View {
                     TextField("分类或转入科目代码", text: $input.other)
                     if input.kind == .expense { Text("拆分时填 2 至 16 项，如 food=30,fees=8。下方金额填合计 38，均用最小单位。") }
                 }
+                if input.kind == .amend {
+                    TextField("拆分支出须填完整新分类，如 food=31,fees=9", text: $input.other)
+                }
                 if !input.kind.maintenance && input.kind != .void { TextField("金额（最小单位）", text: $input.minor) }
                 if input.kind == .amend || input.kind == .void || input.kind == .refund {
                     TextField("原流水编号", text: $input.original)
                 }
                 if input.kind == .amend {
-                    Button("预览调低超额退款，填 0 撤销") { Task { await run(input,repair:true) } }.frame(minHeight:48)
+                    Button("预览调低超额退款，填 0 撤销") { Task { await run(input,repair:true) } }.frame(minHeight:48).disabled(!input.other.isEmpty)
                 }
                 Button("预览续记") { Task { await run(input) } }.frame(minHeight: 48)
             } else {

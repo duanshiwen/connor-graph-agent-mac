@@ -547,7 +547,10 @@ struct EntityReviewPage: View {
                                     }
                                 }
                                 if let item = view.values[input.original] { Text(item.value) }
-                                if input.kind == .amend { TextField("新金额（最小单位）", text: $input.minor) }
+                                if input.kind == .amend {
+                                    TextField("拆分支出须填完整新分类，如 food=31,fees=9", text: $input.other)
+                                    TextField("新总额（最小单位）", text: $input.minor)
+                                }
                             } else if input.kind.maintenance {
                                 TextField(input.kind.role == nil ? "来源或商户标识" : "代码（已有代码将修改）", text: $input.funding)
                                 TextField(input.kind.role == nil ? "目标代码" : "显示名称", text: $input.other)

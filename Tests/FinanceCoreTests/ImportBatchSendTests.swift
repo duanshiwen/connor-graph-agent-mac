@@ -1779,11 +1779,59 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             bad.other=value
             XCTAssertThrowsError(try bad.edit(view,journal:seed))
         }
-        let split=try await end.prepareSharedEntry(entry,access:access(end),displayed:view)
+        let splitGrant=access(end)
+        let split=try await end.prepareSharedEntry(entry,access:splitGrant,displayed:view)
         let result=try EntityLedger(split.after).totals
         XCTAssertEqual(result.knownAssets,270)
         XCTAssertEqual(result.balances["bank"],710)
+        if let destination=ProcessInfo.processInfo.environment["CONNOR_SPLIT_OUTPUT"] {
+            let grant=splitGrant
+            let first=try await end.confirmEntity(split.ticket,access:grant)
+            let id=try XCTUnwrap(split.after.values.keys.first(where:{ view.values[$0] == nil }))
+            let adjust=EntityEntry(kind:.amend,other:"food=31,fees=9",minor:"40",original:id)
+            let revised=try await end.prepareSharedEntry(adjust,access:grant,displayed:split.after)
+            let second=try await end.confirmEntity(revised.ticket,access:grant)
+            let posted=try await end.inspectEntities(grant)
+            XCTAssertEqual(try EntityLedger(posted).totals.knownAssets,268)
+            XCTAssertEqual(try EntityLedger(posted).totals.balances["bank"],708)
+            let pending=try await end.inboxSnapshot()
+            XCTAssertEqual(pending.pendingEntities?[seed.bookID]?.count,2)
+            try JSONEncoder().encode([first,second]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+            print("Accepted native split export")
+            return
+        }
         await end.cancelEntity(split.ticket)
+        if let directory=ProcessInfo.processInfo.environment["CONNOR_SPLIT_READ"] {
+            let grant=access(end)
+            var pairs=[[FinanceRecord]]()
+            for name in names {
+                let file=URL(fileURLWithPath:directory).appendingPathComponent(name+".json")
+                let pair=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+                XCTAssertEqual(pair.count,2)
+                pairs.append(pair)
+            }
+            for index in [1,0] {
+                for (i,pair) in pairs.enumerated() {
+                    let packet=pair[index]
+                    rows.append(.init(cursor:String(rows.count+1),deviceId:rows[i*26].deviceId,recordId:packet.recordId,envelope:packet.envelope))
+                }
+            }
+            try await receive(end,156,162,162)
+            let deferred=try await end.inspectEntities(grant)
+            XCTAssertEqual(deferred.waiting.count,6)
+            try await receive(end,162,168,168)
+            try await receive(end,162,168,168)
+            let ready=try await end.inspectEntities(grant)
+            XCTAssertTrue(ready.waiting.isEmpty && ready.conflicts.isEmpty)
+            XCTAssertEqual(try ready.month("2024-03").operations.count,164)
+            let totals=try EntityLedger(ready).totals
+            XCTAssertEqual(totals.knownAssets,68)
+            XCTAssertEqual(totals.balances["bank"],508)
+            XCTAssertEqual(totals.debt,490)
+            XCTAssertEqual(try ready.verifiedImports?.reviewedTotal(ready),100)
+            print("Accepted six native split pairs")
+            return
+        }
         print("Accepted 156 business records with delayed import parts")
         let env=ProcessInfo.processInfo.environment
         guard let writer=env["CONNOR_BUSINESS_WRITER"],
