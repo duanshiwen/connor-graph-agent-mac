@@ -710,6 +710,10 @@ actor FinanceService {
         let body = try open(candidate)
         let edit = try EntityStream.parse(body, book: book)
         guard before.waiting.isEmpty, before.conflicts.isEmpty || edit.kind=="entity.resolve" else { throw FinanceError.stale }
+        if before.conflicts.isEmpty, before.values.values.contains(where: { $0.kind=="preference" }),
+           try !EntityLedger(before,isolatedSubtotal:true).excluded.isEmpty {
+            try EntityLedger.requireCorrection(edit,in:before)
+        }
         try reserve(edit.op_id,edit.command_id,"entity")
         for row in edit.body.changes {
             guard EntityStream.parents(row) == before.heads[row[0], default: []] else { throw FinanceError.stale }
@@ -3029,6 +3033,13 @@ actor FinanceService {
         backupDraft = nil
         pending = nil
         try session.authorized(writing: true) {}
+        #if FINANCE_ISOLATED_TESTS
+        if recoveredLocalOnly, let audit=frozenEvidence?.audit {
+            let graph=try audit.projection(snapshot())
+            guard graph.waiting.isEmpty, graph.conflicts.isEmpty else { throw FinanceError.stale }
+            if graph.values.values.contains(where:{ $0.kind=="preference" }) { _=try EntityLedger(graph) }
+        }
+        #endif
         if mutation.withdrawal != nil, !canImportWallet() { throw FinanceError.denied }
         if let link = mutation.originalLink, link.attaching { _ = try readOriginal(link.document) }
         guard let key else { throw FinanceError.locked }

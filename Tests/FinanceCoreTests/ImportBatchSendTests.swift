@@ -1763,8 +1763,17 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             _=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2"))
             XCTFail("Pending local conflict accepted a new expense")
         } catch {}
+        let expense=try Posting(id:financeID(),business_date:"2024-04-02",entries:[Entry("food",2),Entry("bank",-2)])
+        let command=Mutation(requestID:financeID(),bookID:seed.bookID,currency:.CNY,
+            changes:[Revision(txID:expense.id,parent:nil,replacement:expense)])
+        let detached=try await lab.current()
+        do { _=try await detached.prepare(command); XCTFail() } catch FinanceError.stale {}
         let decision=try await lab.prepareLocalDecision([id:selected])
         try await lab.confirmLocal(decision.token)
+        do { _=try await detached.prepare(command); XCTFail() } catch FinanceError.locked {}
+        let unlocked=try await lab.current()
+        _=try await unlocked.prepare(command)
+        await unlocked.cancel()
         let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-04-02",funding:"bank",other:"food",minor:"2"))
         try await lab.confirmLocal(write.token)
         try await lab.close()
@@ -2289,6 +2298,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { _ = try await local.sendEntity(access:access,transport:transport); XCTFail() } catch FinanceError.stale {}
         let offered = await server.offered
         XCTAssertTrue(offered.isEmpty)
+        let raised=String(decoding:packets[4],as:UTF8.self).replacingOccurrences(of:"100",with:"190")
+        XCTAssertNotEqual(Data(raised.utf8),packets[4])
+        do { _=try await local.prepareEntity(Data(raised.utf8),access:access); XCTFail() } catch FinanceError.stale {}
         let draft = try await local.prepareEntity(packets[4], access: access)
         let record = try FinanceRecord.seal(packets[5], owner: "42", epoch: "1", version: "1", key: keys["1"]!)
         let item = FinanceInbox.Delivery(cursor: "1", deviceId: device, recordId: record.recordId, envelope: record.envelope)

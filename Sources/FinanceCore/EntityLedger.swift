@@ -125,6 +125,19 @@ struct EntityLedger: Sendable {
 
     let excluded: [String:Int64]
 
+    static func requireCorrection(_ edit:EntityStream.Edit, in view:EntityStream) throws {
+        guard edit.kind=="entity.write",edit.dependencies.isEmpty,edit.body.changes.count==1,
+              let row=edit.body.changes.first,row[1]=="posting" else { throw FinanceError.stale }
+        var amount="0"
+        if row[3] != #"["void"]"# {
+            guard let value=try JSONSerialization.jsonObject(with:Data(row[3].utf8)) as? [Any],value.count==4,
+                  let lines=value[2] as? [[String]],let first=lines.first,first.count==2 else { throw FinanceError.stale }
+            amount=first[1].hasPrefix("-") ? String(first[1].dropFirst()) : first[1]
+        }
+        let safe=try correct(view,book:view.bookID,id:row[0],parent:row[2],minor:amount)
+        guard safe.body.changes==edit.body.changes else { throw FinanceError.stale }
+    }
+
     static func correct(_ view: EntityStream, book: String, id: String, parent: String,
                         minor: String) throws -> EntityStream.Edit {
         let review = try EntityLedger(view, isolatedSubtotal: true)
