@@ -1,7 +1,7 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
-struct EntityDue: Sendable {
+struct EntityDue: Sendable, Equatable {
     let fields:[String]
     let date,end:String
     let amount:Int64

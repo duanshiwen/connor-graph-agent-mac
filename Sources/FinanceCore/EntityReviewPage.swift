@@ -7,6 +7,7 @@ private struct FrozenCashTrial: View {
     @State private var income = ""
     @State private var expense = ""
     @State private var paid = "0"
+    @State private var includeDue = false
     @State private var result = ""
     var body: some View {
         DisclosureGroup("按已核对余额试算六个月") {
@@ -15,9 +16,19 @@ private struct FrozenCashTrial: View {
             TextField("预计每月收入",text:$income)
             TextField("预计每月支出",text:$expense)
             TextField("首月支出中已从期初扣除的金额",text:$paid)
+            if !report.dues.isEmpty {
+                Toggle("另扣次月起六个月内的待付订阅（手工支出须排除这些项目）",isOn:$includeDue).frame(minHeight:48)
+                if includeDue {
+                    ForEach(report.dues.keys.sorted(),id:\.self) { id in
+                        if let due=report.dues[id],due.suspended || ["open","delay"].contains(due.fields[4]) {
+                            Text("\(due.date) · \(due.fields[0]) · \(due.amount)"+(due.suspended ? " · 须重新核对" : ""))
+                        }
+                    }
+                }
+            }
             Button("核对并试算") {
                 do {
-                    let trial = try report.trial(accounts,income:income,expense:expense,paid:paid)
+                    let trial = try report.trial(accounts,income:income,expense:expense,paid:paid,includeDue:includeDue)
                     let rows = trial.balances.enumerated().map { "第 \($0.offset+1) 月末 \($0.element)" }
                     let warning = trial.firstShortfall.map { "首次不足为第 \($0) 月" } ?? "六个月内无不足"
                     result = warning+"。仅试算，不保存。\n"+rows.joined(separator:"\n")
@@ -25,7 +36,8 @@ private struct FrozenCashTrial: View {
             }.frame(minHeight:48)
             if !result.isEmpty { Text(result) }
         }.onChange(of:[accounts,income,expense,paid]) { _,_ in result = "" }
-         .onChange(of:report) { _,_ in accounts = ""; result = "" }
+         .onChange(of:includeDue) { _,_ in result = "" }
+         .onChange(of:report) { _,_ in accounts = ""; result = ""; includeDue = false }
          .privacySensitive()
     }
 }

@@ -475,6 +475,22 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(trial.balances[4],0)
         XCTAssertEqual(trial.firstShortfall,6)
         XCTAssertEqual(try report.trial("bank=700000,cash=300000",income:"300000",expense:"500000",paid:"10000").balances[0],810000)
+        func due(_ fields:[String]) throws {
+            let next = try EntityDue.revise(state(),fields)
+            changes.append(try JSONEncoder().encode(next))
+        }
+        let base = ["trial","2024-02","31","120"]
+        try due(base+["open"])
+        try due(base+["delay","2024-03-01"])
+        try due(["other","2024-08","31","50","open"])
+        try due(["outside","2024-09","1","70","open"])
+        let frozen = try state().month("2024-02")
+        let accounts = "bank=700000,cash=300000"
+        XCTAssertEqual(try frozen.trial(accounts,income:"0",expense:"0",paid:"0").balances.last,1000000)
+        XCTAssertEqual(try frozen.trial(accounts,income:"0",expense:"0",paid:"0",includeDue:true).balances.last,999830)
+        try due(base+["skip"])
+        XCTAssertEqual(try state().month("2024-02").trial(accounts,income:"0",expense:"0",paid:"0",includeDue:true).balances.first,1000000)
+        XCTAssertEqual(try frozen.trial(accounts,income:"0",expense:"0",paid:"0",includeDue:true).balances.first,999880)
         for text in ["bank=700001","bank=700000,bank=700000","salary=-1000000"] {
             XCTAssertThrowsError(try report.trial(text,income:"0",expense:"0",paid:"0"))
         }
@@ -552,6 +568,28 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             try await copy.close()
             if let output = env["CONNOR_SOURCEVOTE_EXPORT"] {
                 try saved.write(to:URL(fileURLWithPath:output),options:.withoutOverwriting)
+            } else if let folder=env["CONNOR_SOURCEVOTE_PATH"] {
+                let votes = try ["windows","android","linux","harmony","mac","ios"].map {
+                    try Data(contentsOf:URL(fileURLWithPath:folder).appendingPathComponent($0+".bin"))
+                }
+                let shared = try codec.reconcileHistory(votes+files,material:material)
+                XCTAssertEqual(shared.rows.count,19)
+                let split = try shared.audit(seed)
+                XCTAssertEqual(split.reviewed,0)
+                let candidates = try XCTUnwrap(split.projection(seed).heads[id])
+                XCTAssertEqual(candidates.count,6)
+                let desk = try WritableBranches(session:host.session,root:root.appendingPathComponent("second-vote"),master:master,book:seed.bookID)
+                let received = try await desk.prepareGraphs(votes,material:material,template:seed)
+                try await desk.confirm(received.token)
+                let choose = try await desk.prepareLocalSource(id,selected:choice.operation)
+                try await desk.confirmLocal(choose.token)
+                let result = try await desk.exportGraphs(material:material)
+                let checked = try codec.reconcileHistory(votes+[result],material:material)
+                XCTAssertEqual(checked.rows.count,20)
+                XCTAssertEqual(try checked.audit(seed).reviewed,100)
+                let edits = try checked.rows.map { try EntityStream.parse($0,book:seed.bookID) }
+                XCTAssertEqual(edits.filter { $0.parents==candidates }.count,1)
+                try await desk.close()
             }
         }
         print("Accepted source evidence")

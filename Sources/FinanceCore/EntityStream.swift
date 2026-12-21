@@ -205,7 +205,8 @@ struct EntityStream: Equatable, Sendable {
         let currency:Currency
         let eligible:Set<String>
         let allocations:[String]
-        func trial(_ accounts:String, income:String, expense:String, paid:String) throws -> CashScenario.Projection {
+        let dues:[String:EntityDue]
+        func trial(_ accounts:String, income:String, expense:String, paid:String, includeDue:Bool=false) throws -> CashScenario.Projection {
             guard accounts.utf8.count <= 4096 else { throw FinanceError.invalid }
             var selected = Set<String>(), opening = Decimal.zero
             for item in accounts.components(separatedBy:",") {
@@ -227,6 +228,18 @@ struct EntityStream: Equatable, Sendable {
                 let unpaid = spend - (i == 0 ? reflected : 0)
                 if unpaid > 0 { month.append(.init(id:financeID(),kind:.expense,amount:String(unpaid),settled:false)) }
                 months.append(month)
+            }
+            if includeDue {
+                guard let year=Int(period.prefix(4)), let number=Int(period.suffix(2)) else { throw FinanceError.invalid }
+                for (id,due) in dues {
+                    guard let y=Int(due.date.prefix(4)),let m=Int(due.date.dropFirst(5).prefix(2)) else { throw FinanceError.invalid }
+                    let index=(y-year)*12+m-number-1
+                    guard months.indices.contains(index) else { continue }
+                    guard !due.suspended else { throw FinanceError.stale }
+                    if ["open","delay"].contains(due.fields[4]) {
+                        months[index].append(.init(id:id,kind:.expense,amount:String(due.amount),settled:false))
+                    }
+                }
             }
             return try CashScenario(id:financeID(),name:"核对后试算",currency:currency,opening:String(checked(opening)),
                                     verified:true,months:months).project()
@@ -294,7 +307,7 @@ struct EntityStream: Equatable, Sendable {
         let report = Month(period: period, operations: history.keys.sorted(),
             totals: try ledger.statement(from: period+"-01", until: end, liquid: []),
             rows: values.filter { keys.contains($0.key) }, contributions: evidence, claimSummary: projection.claimSummary, currency:ledger.currency,
-            eligible:projection.suspended.isEmpty ? eligible : [], allocations:details)
+            eligible:projection.suspended.isEmpty ? eligible : [], allocations:details, dues:projection.dues)
         for metric in Month.Metric.allCases {
             let sum = evidence[metric, default: []].reduce(Decimal.zero) { $0 + Decimal($1.amount) }
             guard sum == Decimal(report.amount(metric)) else { throw FinanceError.corrupt }
