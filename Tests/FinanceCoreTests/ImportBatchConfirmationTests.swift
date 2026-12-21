@@ -31,9 +31,14 @@ final class ImportBatchConfirmationTests: XCTestCase, @unchecked Sendable {
 
     private func stage(_ v: Vector, service: FinanceService) async throws {
         let scope = service.session.scope
-        let rows = try [v.b, v.manifest, v.a].enumerated().map { i, obj in
-            let record = try FinanceRecord.seal(JSONSerialization.data(withJSONObject: obj),
+        func seal(_ obj: [String: Any]) throws -> FinanceRecord {
+            try FinanceRecord.seal(JSONSerialization.data(withJSONObject: obj),
                 owner: scope.owner, epoch: scope.epoch, version: "1", key: key)
+        }
+        let a = try seal(v.a), b = try seal(v.b)
+        var manifest = v.manifest
+        manifest["record_ids"] = [a.recordId, b.recordId]
+        let rows = [b, try seal(manifest), a].enumerated().map { i, record in
             return FinanceInbox.Delivery(cursor: String(i + 1), deviceId: device,
                                          recordId: record.recordId, envelope: record.envelope)
         }

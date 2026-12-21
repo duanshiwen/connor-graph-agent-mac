@@ -43,7 +43,7 @@ final class ImportSendAccess: @unchecked Sendable {
     }
 }
 
-struct ImportBatchOutbox: Codable, Sendable {
+struct ImportBatchOutbox: Codable, Equatable, Sendable {
     struct Binding: Codable, Sendable, Equatable {
         let owner, epoch, device, book, batch: String
         let minimumVersion: Int64
@@ -149,7 +149,8 @@ struct ImportBatchOutbox: Codable, Sendable {
                   existing.partCount == count, existing.records.count == payloads.count, existing.cursors.count <= payloads.count,
                   ids == nil || existing.cursors.count >= count,
                   Set(existing.records.map(\.recordId)).count == payloads.count,
-                  Set(existing.cursors).count == existing.cursors.count,
+                  Set(existing.cursors).count == existing.cursors.count, existing.cursors == existing.cursors.sorted(),
+                  !existing.complete || !existing.uncertain,
                   existing.cursors.allSatisfy({ $0 > 0 }) else { throw FinanceError.corrupt }
             for index in existing.cursors.count..<payloads.count {
                 let record = existing.records[index]
@@ -168,6 +169,21 @@ struct ImportBatchOutbox: Codable, Sendable {
     mutating func acknowledge(_ cursor: Int64) throws {
         guard cursor > (cursors.last ?? 0), cursors.count < records.count else { throw FinanceError.corrupt }
         cursors.append(cursor)
+        uncertain = false
+    }
+
+    mutating func markUncertain() { uncertain = true }
+
+    mutating func rotateMissing(scope: FinanceSession.Scope, access: ImportSendAccess) throws {
+        guard uncertain, cursors.count < records.count else { throw FinanceError.stale }
+        let old = records[cursors.count]
+        guard let version = Int64(old.envelope.keyVersion), version < access.version,
+              let oldKey = access.keys[old.envelope.keyVersion], let key = access.keys[String(access.version)]
+        else { throw FinanceError.denied }
+        var clear = try old.open(owner: scope.owner, epoch: scope.epoch, key: oldKey)
+        defer { clear.resetBytes(in: clear.indices) }
+        records[cursors.count] = try FinanceRecord.seal(clear, owner: scope.owner, epoch: scope.epoch,
+                                                       version: String(access.version), key: key)
         uncertain = false
     }
 

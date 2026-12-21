@@ -8,10 +8,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
     private var file: URL { root.appendingPathComponent("ledger") }
     private let device = financeID()
     private let signer = Curve25519.Signing.PrivateKey()
-    private let master = SymmetricKey(size: .bits256), source = SymmetricKey(size: .bits256)
-    private let keys = ["1": SymmetricKey(size: .bits256), "2": SymmetricKey(size: .bits256)]
+    private let master = SymmetricKey(size: .bits256), source = SymmetricKey(data: Data(repeating: 3, count: 32))
+    private let keys = ["1": SymmetricKey(data: Data(repeating: 4, count: 32)), "2": SymmetricKey(size: .bits256)]
     private let seed = Journal(currency: .CNY, timezone: "Asia/Shanghai",
-                               accounts: ["bank": .asset, "food": .expense], liquid: ["bank"])
+                               accounts: ["bank": .asset, "food": .expense], liquid: ["bank"],
+                               bookID: "00000000-0000-4000-8000-000000000001")
     private let mapping = WalletMapping(sourceAccount: "wallet01", expense: "food", channels: ["绑定卡": "bank"])
 
     override func tearDown() { try? FileManager.default.removeItem(at: root) }
@@ -39,7 +40,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "import-resume-v1", withExtension: "json"))
         let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
         var text = sample.header + "\n"
-        for i in 1...count { text += sample.template.replacingOccurrences(of: "{n}", with: String(i)) + "\n" }
+        for i in 1...count { text += sample.template.replacingOccurrences(of: "{n}", with: String(format: "%05d", i)) + "\n" }
         return Data(text.utf8)
     }
 
@@ -120,6 +121,182 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let op = try await local.confirmFromNativeView(XCTUnwrap(review.approval))
         do { _ = try await local.stagedUpload(op, access: grant(local)); XCTFail() } catch {}
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["ledger"])
+    }
+
+    private actor Server {
+        var accepted = [FinanceRecord]()
+        var offered = [FinanceRecord]()
+        var probes = [String]()
+        var failNext = false
+        var loseReceipt = false
+        func interrupt() { failNext = true }
+        func interruptAfterAccepting() { loseReceipt = true }
+        func transport(_ request: SyntheticFinancePull.Request) throws -> Data {
+            func wrap(_ value: Any) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["code": 0, "data": value])
+            }
+            if request.path.hasSuffix("/challenge") {
+                return try wrap(["userId": "42", "epoch": "1", "challenge": financeID()])
+            }
+            XCTAssertNotNil(request.headers["X-Finance-Signature"])
+            if request.path.hasSuffix("/lookup") {
+                struct Lookup: Decodable { let recordIds: [String] }
+                let lookup = try JSONDecoder().decode(Lookup.self, from: request.body)
+                probes.append(contentsOf: lookup.recordIds)
+                if let i = accepted.firstIndex(where: { $0.recordId == lookup.recordIds.first }) {
+                    let record = accepted[i], e = record.envelope
+                    let data = Data(#"{"alg":"\#(e.alg)","keyVersion":"\#(e.keyVersion)","nonce":"\#(e.nonce)","ciphertext":"\#(e.ciphertext)"}"#.utf8)
+                    let digest = Data(SHA256.hash(data: data)).base64EncodedString()
+                    return try wrap(["records": [["recordId": record.recordId, "cursor": String(i + 1), "digest": digest]]])
+                }
+                return try wrap(["records": []])
+            }
+            XCTAssertTrue(request.path.hasSuffix("/push"))
+            struct Push: Decodable { let records: [FinanceRecord] }
+            let body = try JSONDecoder().decode(Push.self, from: request.body)
+            XCTAssertEqual(body.records.count, 1)
+            let record = try XCTUnwrap(body.records.first)
+            offered.append(record)
+            if failNext {
+                failNext = false
+                throw CancellationError()
+            }
+            accepted.append(record)
+            if loseReceipt {
+                loseReceipt = false
+                throw CancellationError()
+            }
+            return try wrap(["results": [["recordId": record.recordId, "status": "accepted", "cursor": String(accepted.count)]]])
+        }
+    }
+
+    func testRotateAfterLostReceiptRetainsAcceptedPart() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let op = try await confirm(local, access, count: 2)
+        let initial = try await local.stagedUpload(op, access: access)
+        let first = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        await server.interruptAfterAccepting()
+        do { _ = try await local.sendImport(op, access: access, transport: first); XCTFail() } catch is CancellationError {}
+        await local.lock()
+        let next = try service(reopen: true)
+        let client = SyntheticFinancePull(scope: next.session.scope, signer: signer) { try await server.transport($0) }
+        let result = try await next.sendImport(op, access: grant(next, version: 2), transport: client)
+        XCTAssertEqual(result.cursors, [1, 2])
+        XCTAssertEqual(result.records.first, initial.records.first)
+        XCTAssertEqual(result.records.last?.envelope.keyVersion, "2")
+        let actual = await server.offered
+        XCTAssertEqual(actual, result.records)
+        let lookup = await server.probes
+        XCTAssertEqual(lookup, [initial.records[0].recordId])
+        let manifest = try result.records[1].open(owner: "42", epoch: "1", key: XCTUnwrap(keys["2"]))
+        guard case let .commit(_, ids) = try ImportBatchEvent(manifest).payload else { return XCTFail() }
+        XCTAssertEqual(ids, [initial.records[0].recordId])
+    }
+
+    func testRetryAndRotationReferenceFinalPartIDs() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let op = try await confirm(local, access, count: 501)
+        let initial = try await local.stagedUpload(op, access: access)
+        func client(_ host: FinanceService) -> SyntheticFinancePull {
+            SyntheticFinancePull(scope: host.session.scope, signer: signer) { try await server.transport($0) }
+        }
+        await server.interrupt()
+        do { _ = try await local.sendImport(op, access: access, transport: client(local)); XCTFail() } catch is CancellationError {}
+        let uncertain = try await local.stagedUpload(op, access: access)
+        XCTAssertTrue(uncertain.uncertain)
+        XCTAssertEqual(initial.records, uncertain.records)
+        await local.lock()
+        let second = try service(reopen: true)
+        let first = try await second.sendImport(op, access: grant(second), transport: client(second), budget: 1)
+        XCTAssertEqual(first.cursors, [1])
+        XCTAssertEqual(first.records.count, 2)
+        let attempts = await server.offered
+        XCTAssertEqual(attempts, [initial.records[0], initial.records[0]])
+        await second.lock()
+        let third = try service(reopen: true), updated = grant(third, version: 2)
+        let complete = try await third.sendImport(op, access: updated, transport: client(third))
+        XCTAssertEqual(complete.cursors, [1, 2, 3])
+        XCTAssertEqual(complete.records[0], initial.records[0])
+        XCTAssertNotEqual(complete.records[1].recordId, initial.records[1].recordId)
+        XCTAssertEqual(complete.records.map { $0.envelope.keyVersion }, ["1", "2", "2"])
+        let ids = await server.probes
+        XCTAssertEqual(ids, initial.records.map(\.recordId))
+        let manifest = try complete.records[2].open(owner: "42", epoch: "1", key: XCTUnwrap(keys["2"]))
+        let event = try ImportBatchEvent(manifest)
+        guard case let .commit(_, finalIDs) = event.payload else { return XCTFail() }
+        XCTAssertEqual(finalIDs, complete.records.prefix(2).map(\.recordId))
+        XCTAssertEqual(event.header.operation, op)
+        XCTAssertEqual(event.header.batch, initial.binding.batch)
+        await third.lock()
+        let final = try service(reopen: true)
+        let saved = try await final.sendImport(op, access: grant(final, version: 2), transport: client(final))
+        XCTAssertTrue(saved.complete)
+        let offered = await server.accepted
+        XCTAssertEqual(offered, complete.records)
+    }
+
+    func testRevokedAfterChallengeCannotPush() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let op = try await confirm(local, access, count: 1)
+        let client = SyntheticFinancePull(scope: local.session.scope, signer: signer) { request in
+            let data = try await server.transport(request)
+            if request.path.hasSuffix("/challenge") { access.revoke() }
+            return data
+        }
+        do { _ = try await local.sendImport(op, access: access, transport: client); XCTFail() } catch {}
+        let sent = await server.offered
+        XCTAssertTrue(sent.isEmpty)
+        let next = try await local.stagedUpload(op, access: grant(local))
+        XCTAssertTrue(next.cursors.isEmpty)
+        XCTAssertTrue(next.uncertain)
+    }
+
+    func testConfirmedEnvelopesAndInterop() async throws {
+        let local = try service(), access = grant(local), server = Server()
+        let op = try await confirm(local, access, count: 501)
+        let client = SyntheticFinancePull(scope: local.session.scope, signer: signer) { try await server.transport($0) }
+        let sent = try await local.sendImport(op, access: access, transport: client)
+        XCTAssertTrue(sent.complete)
+        XCTAssertEqual(sent.cursors, [1, 2, 3])
+        let records = await server.accepted
+        XCTAssertEqual(records, sent.records)
+        guard let path = ProcessInfo.processInfo.environment["CONNOR_IMPORT_INTEROP"] else { return }
+        let folder = URL(fileURLWithPath: path)
+        let own = folder.appendingPathComponent("mac.json")
+        if !FileManager.default.fileExists(atPath: own.path) {
+            try JSONEncoder().encode(records).write(to: own, options: .withoutOverwriting)
+            return
+        }
+        for name in ["mac", "ios", "linux", "windows", "android", "harmony"] {
+            let bytes = try Data(contentsOf: folder.appendingPathComponent(name + ".json"))
+            let records = try JSONDecoder().decode([FinanceRecord].self, from: bytes)
+            XCTAssertEqual(records.count, 3)
+            let scope = FinanceSession.Scope(owner: "42", device: device, session: financeID(), epoch: "1", generation: 1)
+            let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+            let service = FinanceService(isolated: seed, file: root.appendingPathComponent(financeID()),
+                                         session: session, sourceKey: source, testKey: master)
+            let deliveries = records.enumerated().map { i, item in
+                FinanceInbox.Delivery(cursor: String(i + 1), deviceId: device, recordId: item.recordId, envelope: item.envelope)
+            }
+            let page = FinanceInbox.Page(records: deliveries, nextCursor: "3", highWater: "3", hasMore: false)
+            try await service.receivePage(scope: scope, after: "0", data: JSONEncoder().encode(page))
+            for cursor: Int64 in [3, 2, 1, 2, 3] {
+                _ = try await service.stageImportRecord(scope: scope, cursor: cursor, keys: keys)
+            }
+            let projection = try await service.importProjection(scope: scope)
+            let id = try ImportBatchEvent(records[2].open(owner: "42", epoch: "1", key: XCTUnwrap(keys["1"]))).header.batch
+            XCTAssertEqual(projection.status(id), .committed)
+            let review = try await service.reviewImportBatch(id, scope: scope)
+            let preview = try XCTUnwrap(review.approval)
+            let receipt = try await service.confirmFromNativeView(preview)
+            let retry = try await service.confirmFromNativeView(preview)
+            XCTAssertEqual(receipt, retry)
+            let journal = try await service.snapshot()
+            XCTAssertEqual(journal.ledger.transactions.count, 501)
+            XCTAssertEqual(journal.history.count, 1)
+            XCTAssertEqual(try journal.summary().expense, 50100)
+        }
+        print("Accepted six import batches from authenticated envelopes")
     }
 }
 #endif

@@ -51,6 +51,9 @@ struct ImportBatchInbox: Codable {
 
     mutating func accept(_ event: ImportBatchEvent, cursor: Int64, inbox: inout FinanceInbox) throws -> ImportBatchProjection.Status {
         let batch = event.header.batch
+        // The original unsealed vector is a parser fixture only. Every
+        // received commit must refer to the actual envelope identifiers.
+        if case .commit(_, nil) = event.payload { throw FinanceError.invalid }
         if let previous = accepted[cursor] {
             guard previous == batch, let status = projection.status(batch) else { throw FinanceError.corrupt }
             return status

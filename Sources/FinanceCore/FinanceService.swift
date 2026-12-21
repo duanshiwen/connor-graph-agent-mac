@@ -528,6 +528,79 @@ actor FinanceService {
     func stagedUpload(_ operation: String, access: ImportSendAccess) throws -> ImportBatchOutbox {
         try sendSource(operation, access: access).1
     }
+
+    private var sendingImport = false
+    private var importChallenges = Set<String>()
+
+    func sendImport(_ operation: String, access: ImportSendAccess, transport: SyntheticFinancePull,
+                    budget: Int = 21) async throws -> ImportBatchOutbox {
+        guard !sendingImport, !uploading, (1...21).contains(budget) else { throw FinanceError.denied }
+        sendingImport = true
+        defer { sendingImport = false }
+        let local = try snapshot()
+        let scope = session.scope
+        try access.check(session, book: local.bookID, transport: transport)
+        let (store, saved) = try sendSource(operation, access: access)
+        var queue = saved
+        var stamp = FileStamp.read(store.file)
+        guard case .present = stamp, try store.read() == saved, FileStamp.read(store.file) == stamp
+        else { throw FinanceError.stale }
+        func write(_ updated: ImportBatchOutbox) throws {
+            try Self.publication.withLock {
+                try session.authorized(writing: true) {
+                    try access.whileEnabled {
+                        try Task.checkCancellation()
+                        try checkCurrentFile()
+                        guard FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
+                        try store.write(updated)
+                        stamp = FileStamp.read(store.file)
+                    }
+                }
+            }
+        }
+        var delivered = 0
+        while !queue.complete, delivered < budget {
+            if queue.cursors.count == queue.records.count {
+                try queue.addManifest(scope: scope, journal: local, access: access)
+                try write(queue)
+            }
+            let record = queue.records[queue.cursors.count]
+            guard let key = access.keys[record.envelope.keyVersion], let version = Int64(record.envelope.keyVersion),
+                  version <= access.version else { throw FinanceError.denied }
+            let probe = queue.uncertain
+            if !probe {
+                queue.markUncertain()
+                try write(queue)
+            }
+            let expected = stamp, ledger = file, current = fileStamp, grant = session
+            let receipt = try await uploadSynthetic(record, key: key, currentVersion: access.version,
+                                                   scope: scope, transport: transport, uncertain: probe) {
+                try access.check(grant, book: local.bookID, transport: transport)
+                guard FileStamp.read(ledger) == current, FileStamp.read(store.file) == expected else { throw FinanceError.stale }
+            }
+            switch receipt {
+            case .received(let cursor):
+                try queue.acknowledge(cursor)
+                delivered += 1
+            case .needsRotation where version < access.version:
+                // uploadSynthetic only reaches this case after lookup proved
+                // the old ID absent. Keep all earlier accepted records intact.
+                try queue.rotateMissing(scope: scope, access: access)
+            case .conflict: throw FinanceError.corrupt
+            case .needsRotation, .rejected: throw FinanceError.denied
+            case .missing: throw FinanceError.stale
+            }
+            try write(queue)
+        }
+        return try session.authorized(writing: true) {
+            try access.whileEnabled {
+                try Task.checkCancellation()
+                try checkCurrentFile()
+                guard FileStamp.read(store.file) == stamp else { throw FinanceError.stale }
+                return queue
+            }
+        }
+    }
     private var inboxStamp: FileStamp { FileStamp.read(file.appendingPathExtension("inbox")) }
 
     struct ImportReview: Sendable {
@@ -619,7 +692,7 @@ actor FinanceService {
 
     func uploadSynthetic(_ record: FinanceRecord, key: SymmetricKey, currentVersion: Int64,
                          scope: FinanceSession.Scope, transport: SyntheticFinancePull,
-                         uncertain: Bool = false) async throws -> SyntheticFinanceUpload.Result {
+                         uncertain: Bool = false, validate: @Sendable () throws -> Void = {}) async throws -> SyntheticFinanceUpload.Result {
         guard scope == session.scope, scope == transport.scope, !uploading,
               let version = Int64(record.envelope.keyVersion), currentVersion >= version else { throw FinanceError.denied }
         uploading = true
@@ -627,6 +700,7 @@ actor FinanceService {
         func check() throws {
             try Task.checkCancellation()
             try session.authorized(writing: true) {}
+            try validate()
         }
         try check()
         let delivery = try SyntheticFinanceUpload(record: record, scope: scope, key: key)
@@ -637,6 +711,7 @@ actor FinanceService {
             let token = try await transport.challenge(purpose)
             try check()
             guard used.insert(token).inserted, now() < start.advanced(by: .seconds(120)) else { throw FinanceError.stale }
+            if sendingImport, !importChallenges.insert(token).inserted { throw FinanceError.stale }
             let result = try await transport.post(purpose, token: token, body: purpose == .push ? delivery.push : delivery.lookup)
             try check()
             return result
@@ -1553,6 +1628,9 @@ actor FinanceService {
     }
 
     func confirmFromNativeView(_ preview: Preview) throws -> String {
+        #if FINANCE_ISOLATED_TESTS
+        guard !sendingImport else { throw FinanceError.stale }
+        #endif
         try session.authorized(writing: true) {}
         guard let key, let current = state else { throw FinanceError.locked }
         guard try fingerprint(preview.command, revision: preview.id) == preview.digest

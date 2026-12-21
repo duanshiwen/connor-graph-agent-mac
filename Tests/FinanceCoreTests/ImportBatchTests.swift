@@ -40,16 +40,23 @@ final class ImportBatchTests: XCTestCase, @unchecked Sendable {
             return FinanceService(isolated: seed ?? v.seed, file: file, session: access, testKey: local ?? master)
         }
         let service = try open()
-        let deliveries = try [v.manifest, v.b, v.a, v.manifest, v.cancel, altered(v.a, 5, "3801")].enumerated().map { i, obj in
-            let record = try FinanceRecord.seal(JSONSerialization.data(withJSONObject: obj),
+        func seal(_ obj: Object) throws -> FinanceRecord {
+            try FinanceRecord.seal(JSONSerialization.data(withJSONObject: obj),
                                                 owner: "42", epoch: "1", version: "2", key: content)
+        }
+        let a = try seal(v.a), b = try seal(v.b)
+        var manifest = v.manifest
+        manifest["record_ids"] = [a.recordId, b.recordId]
+        let records = try [seal(manifest), b, a, seal(manifest), seal(v.cancel), seal(altered(v.a, 5, "3801")), seal(v.manifest)]
+        let deliveries = records.enumerated().map { i, record in
             return FinanceInbox.Delivery(cursor: String(i + 1), deviceId: device, recordId: record.recordId, envelope: record.envelope)
         }
-        let page = FinanceInbox.Page(records: deliveries, nextCursor: "6", highWater: "6", hasMore: false)
+        let page = FinanceInbox.Page(records: deliveries, nextCursor: "7", highWater: "7", hasMore: false)
         try await service.receivePage(scope: service.session.scope, after: "0", data: JSONEncoder().encode(page))
         func stage(_ target: FinanceService, _ cursor: Int64) async throws -> ImportBatchProjection.Status {
             try await target.stageImportRecord(scope: target.session.scope, cursor: cursor, keys: ["2": content])
         }
+        do { _ = try await stage(service, 7); XCTFail() } catch FinanceError.invalid {}
         let start = try await stage(service, 1)
         XCTAssertEqual(start, .missing([0, 1]))
         let pending = try await stage(service, 2)
@@ -89,7 +96,7 @@ final class ImportBatchTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try projection.journal.summary().expense, 6600)
         let active = try await reader.snapshot(), progress = try await reader.inboxSnapshot()
         XCTAssertEqual(progress.applied, 4)
-        XCTAssertEqual(progress.received, 6)
+        XCTAssertEqual(progress.received, 7)
         XCTAssertTrue(active.history.isEmpty && active.pendingSeal.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         try saved.dropLast().write(to: inbox)
@@ -185,7 +192,7 @@ final class ImportBatchTests: XCTestCase, @unchecked Sendable {
         var commit = v.manifest
         commit["record_ids"] = ids
         let manifest = try event(commit)
-        for invalid in [[ids[0]], [ids[1], ids[1]], [ids[1], "invalid"]] {
+        for invalid in [[ids[0]], [ids[1], ids[1]], [ids[1], "invalid"], [v.id, ids[1]]] {
             var copy = commit
             copy["record_ids"] = invalid
             XCTAssertThrowsError(try event(copy))

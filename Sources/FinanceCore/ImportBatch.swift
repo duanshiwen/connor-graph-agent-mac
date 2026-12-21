@@ -106,7 +106,8 @@ struct ImportBatchEvent: Sendable {
                   obj["total"] as? String == String(total) else { throw FinanceError.invalid }
             let ids = obj["record_ids"] as? [String]
             if let ids {
-                guard ids.count == descriptors.count, ids.allSatisfy(Self.id), Set(ids).count == ids.count
+                guard ids.count == descriptors.count, ids.allSatisfy(Self.id), Set(ids).count == ids.count,
+                      Set(ids).isDisjoint(with: [book, batch, op, command])
                 else { throw FinanceError.invalid }
             } else {
                 // Only the exact original import-batch-v1 synthetic vector is
@@ -159,7 +160,9 @@ struct ImportBatchProjection: Codable, Sendable {
     // committed projection. Never accept rows or a revision from a caller.
     func candidate(_ id: String, local: Journal, sourceKey: SymmetricKey) throws -> (Mutation, String) {
         guard sourceKey.bitCount == 256, let batch = batches[id], batch.status == .committed,
-              let manifest = batch.manifest, batch.header.book == local.bookID,
+              let manifest = batch.manifest, let actual = batch.recordIDs,
+              actual.count == manifest.count, actual.enumerated().allSatisfy({ batch.receivedIDs?[$0.offset] == $0.element }),
+              batch.header.book == local.bookID,
               let op = journal.history[batch.header.command], op.id == batch.header.operation,
               !op.command.changes.isEmpty, local.pendingSeal.isEmpty else { throw FinanceError.denied }
         let encoder = JSONEncoder()
