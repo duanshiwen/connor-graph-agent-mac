@@ -506,6 +506,10 @@ actor FinanceService {
         return try session.authorized(writing: true) { sourceTicket = ticket; return ticket }
     }
 
+    func cancelSource(_ ticket: ImportSourceReview.Ticket) {
+        if sourceTicket == ticket { sourceTicket = nil }
+    }
+
     // The protected host supplies the current authenticated candidate set again on confirmation.
     func confirmSource(_ ticket: ImportSourceReview.Ticket, input: ImportSourceReview.Inputs) throws {
         defer { sourceTicket = nil }

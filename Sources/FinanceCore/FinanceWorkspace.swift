@@ -40,6 +40,9 @@ final class FinanceViewModel {
 
     func lock() {
         guard !locked else { return }
+        #if FINANCE_ISOLATED_TESTS
+        sourceInputs = nil
+        #endif
         service.session.revoke()
         locked = true
         busy = false
@@ -293,6 +296,7 @@ final class FinanceViewModel {
     }
 
     #if FINANCE_ISOLATED_TESTS
+    var sourceInputs: (@Sendable () throws -> ImportSourceReview.Inputs)?
     func selectSyntheticWallet(_ bytes: Data) async throws {
         guard walletEnabled, !busy, !locked, !hidden, walletProgress == nil else { throw FinanceError.denied }
         let selected = try await service.syntheticWallet(bytes)
@@ -448,6 +452,9 @@ struct FinanceWorkspace: View {
         case budgets = "月度预算"
         case trends = "收支趋势"
         case preferences = "账本规则与偏好"
+        #if FINANCE_ISOLATED_TESTS
+        case review = "同源争议复核"
+        #endif
         case sync = "同步中心"
         case portable = "隔离恢复"
         var id: String { rawValue }
@@ -476,7 +483,13 @@ struct FinanceWorkspace: View {
             } else if let j = model.journal, let report = model.statement {
                 NavigationSplitView {
                     List(Page.allCases, selection: $page) { p in
+                        #if FINANCE_ISOLATED_TESTS
+                        if p != .review || model.sourceInputs != nil {
+                            NavigationLink(value: p) { Text(p.rawValue).frame(minHeight: 48) }
+                        }
+                        #else
                         NavigationLink(value: p) { Text(p.rawValue).frame(minHeight: 48) }
+                        #endif
                     }
                     .navigationTitle("财务")
                 } detail: {
@@ -515,6 +528,11 @@ struct FinanceWorkspace: View {
                             case .budgets: BudgetWorkspace(model: model, journal: j)
                             case .trends: TrendWorkspace(model: model, journal: j)
                             case .preferences: PreferenceWorkspace(model: model, journal: j)
+                            #if FINANCE_ISOLATED_TESTS
+                            case .review:
+                                if model.hidden { Text("显示金额后可核对同源记录。") }
+                                else { SourceReviewPage(model: model, service: model.service) }
+                            #endif
                             case .sync:
                                 if model.hidden { Text("显示金额后可查看同步进度。") }
                                 else { SyncCenter(service: model.service, book: j.bookID) }

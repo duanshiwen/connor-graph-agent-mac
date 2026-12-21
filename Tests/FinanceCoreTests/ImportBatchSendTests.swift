@@ -302,7 +302,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let id = try XCTUnwrap(group.disputed.first { $0.amount == 101 }?.operation)
         let stale = try await local.previewSource(pair, source: group.source, selected: id)
         do { try await local.confirmSource(stale,input: more); XCTFail() } catch FinanceError.stale {}
+        let cancelled = try await local.previewSource(pair, source: group.source, selected: id)
+        await local.cancelSource(cancelled)
+        do { try await local.confirmSource(cancelled,input: pair); XCTFail() } catch FinanceError.stale {}
         let approved = try await local.previewSource(pair, source: group.source, selected: id)
+        await local.cancelSource(cancelled)
         XCTAssertEqual(approved.before, 0)
         XCTAssertEqual(approved.after, 101)
         try await local.confirmSource(approved,input: pair)
