@@ -1802,12 +1802,14 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let id=try XCTUnwrap(fork.conflicts.first)
             XCTAssertEqual(fork.heads[id]?.count,6)
             XCTAssertThrowsError(try EntityLedger(fork))
+            do { _ = try await end.reviewEntityDelivery(limit:1,access:grant); XCTFail() } catch FinanceError.stale {}
             let old=try await end.monthHistory("2024-03",access:grant)
             XCTAssertEqual(old.last?.totals.debt,490)
             let choice=try await end.prepareEntityChoice(selected,access:grant)
             let vote=try await end.confirmEntity(choice.ticket,access:grant)
             let decision=try EntityStream.parse(vote.open(owner:"42",epoch:"1",key:key),book:seed.bookID)
             XCTAssertEqual(decision.parents.count,6)
+            _ = try await end.reviewEntityDelivery(limit:2,access:grant)
             await end.lock()
             let reopened=try service()
             let merged=try await reopened.inspectEntities(access(reopened))
@@ -2028,6 +2030,12 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let review = try await local.prepareEntity(packet, access: access)
             _ = try await local.confirmEntity(review.ticket, access: access)
         }
+        do { _ = try await local.reviewEntityDelivery(limit:1,access:access); XCTFail() } catch FinanceError.stale {}
+        let server = Server()
+        let transport = SyntheticFinancePull(scope:local.session.scope,signer:signer) { try await server.transport($0) }
+        do { _ = try await local.sendEntity(access:access,transport:transport); XCTFail() } catch FinanceError.stale {}
+        let offered = await server.offered
+        XCTAssertTrue(offered.isEmpty)
         let draft = try await local.prepareEntity(packets[4], access: access)
         let record = try FinanceRecord.seal(packets[5], owner: "42", epoch: "1", version: "1", key: keys["1"]!)
         let item = FinanceInbox.Delivery(cursor: "1", deviceId: device, recordId: record.recordId, envelope: record.envelope)
@@ -2036,6 +2044,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { _ = try await local.confirmEntity(draft.ticket, access: access); XCTFail() } catch FinanceError.stale {}
         let revised = try await local.prepareEntity(packets[4], access: access)
         _ = try await local.confirmEntity(revised.ticket, access: access)
+        _ = try await local.reviewEntityDelivery(limit:1,access:access)
     }
 
     func testEncryptedEntityResolutionRechecksChangedHeads() async throws {

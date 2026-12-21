@@ -923,6 +923,17 @@ actor FinanceService {
     private var entityBatch:(ticket:String,packets:[FinanceRecord],received:Int64,expires:ContinuousClock.Instant,grant:ImportSendAccess)?
     private var deliveringEntities = false
 
+    private func canOfferEntities(_ state: EntityStream) -> Bool {
+        guard state.waiting.isEmpty, state.conflicts.isEmpty, !state.incompleteImports else { return false }
+        // Generic entity streams can precede the account chart. Four-field
+        // postings reference a purchase and require a checked refund total.
+        for cell in state.values.values where cell.kind == "posting" {
+            guard let row = try? JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any] else { return false }
+            if row.count == 4 { return (try? EntityLedger(state)) != nil }
+        }
+        return true
+    }
+
     func reviewEntityDelivery(limit:Int,access:ImportSendAccess) throws -> EntityDeliveryReview {
         entityBatch = nil
         guard !recoveredLocalOnly, !deliveringEntities, !sendingImport, (1...100).contains(limit) else { throw FinanceError.denied }
@@ -932,7 +943,7 @@ actor FinanceService {
         let box = try inboxSnapshot()
         let pending = box.pendingEntities?[book] ?? []
         guard !pending.isEmpty, box.received == box.highWater,
-              try projectEntities(box,book:book,access:access).waiting.isEmpty else { throw FinanceError.stale }
+              canOfferEntities(try projectEntities(box,book:book,access:access)) else { throw FinanceError.stale }
         let head = Array(pending.prefix(limit))
         let ticket = financeID()
         entityBatch = (ticket,head,box.received,now().advanced(by:.seconds(300)),access)
@@ -985,14 +996,14 @@ actor FinanceService {
         try grant.authorized(writing: true) {}
         try access.check(grant, book: book, transport: transport)
         let inbox = try inboxSnapshot()
-        _ = try projectEntities(inbox, book: book, access: access)
+        let canOffer = canOfferEntities(try projectEntities(inbox, book: book, access: access))
         guard let packet = inbox.pendingEntities?[book]?.first else { return nil }
         if let reviewed, reviewed != packet { throw FinanceError.stale }
         guard let content = access.keys[packet.envelope.keyVersion] else { throw FinanceError.denied }
         let ledger = file, stamp = fileStamp
         let current = String(access.version)
         // Persist before any push. A crash or canceled request must keep the original ID.
-        if packet.envelope.keyVersion == current && inbox.neverOffered?.contains(packet.recordId) == true {
+        if canOffer && packet.envelope.keyVersion == current && inbox.neverOffered?.contains(packet.recordId) == true {
             try Self.publication.withLock {
                 try inboxTransaction(write: true) { latest in
                     try access.check(grant, book: book, transport: transport)
@@ -1005,7 +1016,7 @@ actor FinanceService {
         let sentFrom=inboxStamp
         guard case .present=sentFrom else { throw FinanceError.stale }
         let result = try await uploadSynthetic(packet, key: content, currentVersion: access.version,
-                                               scope: scope, transport: transport, uncertain: true) {
+                                               scope: scope, transport: transport, uncertain: true, allowPush: canOffer) {
             try access.check(grant, book: book, transport: transport)
             guard FileStamp.read(ledger) == stamp,
                   FileStamp.read(ledger.appendingPathExtension("inbox")) == sentFrom else { throw FinanceError.stale }
@@ -1610,7 +1621,7 @@ actor FinanceService {
 
     func uploadSynthetic(_ record: FinanceRecord, key: SymmetricKey, currentVersion: Int64,
                          scope: FinanceSession.Scope, transport: SyntheticFinancePull,
-                         uncertain: Bool = false, validate: @Sendable () throws -> Void = {}) async throws -> SyntheticFinanceUpload.Result {
+                         uncertain: Bool = false, allowPush: Bool = true, validate: @Sendable () throws -> Void = {}) async throws -> SyntheticFinanceUpload.Result {
         guard !recoveredLocalOnly else { throw FinanceError.denied }
         guard scope == session.scope, scope == transport.scope, !uploading,
               let version = Int64(record.envelope.keyVersion), currentVersion >= version else { throw FinanceError.denied }
@@ -1646,6 +1657,7 @@ actor FinanceService {
                 if rotate { return .needsRotation }
                 if attempts == 2 { return .missing }
             }
+            guard allowPush else { throw FinanceError.stale }
             attempts += 1
             do {
                 let result = try delivery.result(await send(.push, on: self))
