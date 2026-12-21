@@ -42,12 +42,21 @@ struct EntityStream: Sendable {
                   row[3].utf8.elementsEqual(row[3].precomposedStringWithCanonicalMapping.utf8),
                   row[3].rangeOfCharacter(from: .controlCharacters) == nil else { throw FinanceError.invalid }
             if row[1] != "posting" { continue }
+            if row[3] == #"["void"]"# {
+                guard !parents(row).isEmpty else { throw FinanceError.invalid }
+                continue
+            }
             let data = Data(row[3].utf8)
             guard try PostingDigests.entityCanonical(data) == row[3],
-                  let body = try JSONSerialization.jsonObject(with: data) as? [Any], body.count == 3,
+                  let body = try JSONSerialization.jsonObject(with: data) as? [Any], (3...4).contains(body.count),
                   let day = body[0] as? String, validDate(day), let code = body[1] as? String,
                   Currency(rawValue: code) != nil, let lines = body[2] as? [[String]], lines.count >= 2
             else { throw FinanceError.invalid }
+            if body.count == 4 {
+                guard let original = body[3] as? String, PostingDigests.validID(original), original != row[0],
+                      e.affected_ids.count == 1, !parents(row).isEmpty || !e.dependencies.isEmpty
+                else { throw FinanceError.invalid }
+            }
             var total = Decimal.zero
             for line in lines {
                 guard line.count == 2, !line[0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

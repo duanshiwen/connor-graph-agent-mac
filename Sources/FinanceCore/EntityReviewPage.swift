@@ -49,7 +49,13 @@ struct EntityReviewPage: View {
                 Button("取消") { Task { await perform() } }.frame(minHeight: 48)
             } else if let view {
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
-                if let result = try? EntityLedger(view) {
+                if let result = try? EntityLedger(view, isolatedSubtotal: true) {
+                    if !result.excluded.isEmpty {
+                        Text("以下仅为排除争议退款后的小计")
+                        ForEach(result.excluded.keys.sorted(), id: \.self) { id in
+                            Text("\(id.suffix(8)) 排除 \(result.ledger.currency.display(result.excluded[id] ?? 0))")
+                        }
+                    }
                     let totals = result.totals, unit = result.ledger.currency
                     Text("\(unit.rawValue) · 收入 \(unit.display(totals.income)) · 费用 \(unit.display(totals.expense))")
                     if let net = totals.netAssets { Text("净资产 \(unit.display(net))") }

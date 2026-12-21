@@ -7,7 +7,9 @@ struct EntityLedger: Sendable {
     let names, mappings, rules: [String:String]
     let archived: Set<String>
 
-    init(_ view: EntityStream) throws {
+    let excluded: [String:Int64]
+
+    init(_ view: EntityStream, isolatedSubtotal: Bool = false) throws {
         guard view.waiting.isEmpty, view.conflicts.isEmpty else { throw FinanceError.stale }
         var accounts = [String:AccountKind](), names = [String:String](), archived = Set<String>()
         var mappings = [String:String](), rules = [String:String]()
@@ -46,15 +48,39 @@ struct EntityLedger: Sendable {
         else { throw FinanceError.invalid }
         var postings = [Posting]()
         for (id, cell) in view.values.sorted(by: { $0.key < $1.key }) where cell.kind == "posting" {
-            guard let row = try JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any], row.count == 3,
+            if cell.value == #"["void"]"# { continue }
+            guard let row = try JSONSerialization.jsonObject(with: Data(cell.value.utf8)) as? [Any], (3...4).contains(row.count),
                   let day = row[0] as? String, day < "9999-12-31", row[1] as? String == currency.rawValue,
                   let entries = row[2] as? [[String]] else { throw FinanceError.invalid }
             let lines = try entries.map { line -> Entry in
                 guard line.count == 2, let amount = Int64(line[1]) else { throw FinanceError.invalid }
                 return try Entry(line[0], amount)
             }
-            postings.append(Posting(id: id, business_date: day, entries: lines))
+            postings.append(Posting(id: id, business_date: day, entries: lines,
+                                    original_tx_id: row.count == 4 ? row[3] as? String : nil))
         }
+        let byId = Dictionary(uniqueKeysWithValues: postings.map { ($0.id,$0) })
+        var blocked = [String:Int64]()
+        for (id, group) in Dictionary(grouping: postings.filter { $0.original_tx_id != nil }, by: { $0.original_tx_id ?? "" }) {
+            guard let original = byId[id], original.original_tx_id == nil, original.entries.count == 2,
+                  let expense = original.entries.first(where: { accounts[$0.account] == .expense }), expense.amount > 0,
+                  let funding = original.entries.first(where: { accounts[$0.account] == .asset || accounts[$0.account] == .liability })
+            else { throw FinanceError.invalid }
+            var amounts = [String:Int64]()
+            for refund in group {
+                guard refund.business_date >= original.business_date, refund.entries.count == 2,
+                      refund.entries.contains(where: { $0.account == expense.account }),
+                      let credit = refund.entries.first(where: { $0.account == funding.account }), credit.amount > 0
+                else { throw FinanceError.invalid }
+                amounts[refund.id] = credit.amount
+            }
+            if amounts.values.reduce(Decimal.zero, { $0 + Decimal($1) }) > Decimal(expense.amount) {
+                blocked.merge(amounts) { old,_ in old }
+            }
+        }
+        guard isolatedSubtotal || blocked.isEmpty else { throw FinanceError.stale }
+        excluded = blocked
+        postings.removeAll { blocked[$0.id] != nil }
         ledger = Ledger(currency: currency, timezone: "Asia/Shanghai", accounts: accounts, transactions: postings)
         totals = try ledger.statement(from: "0001-01-01", until: "9999-12-31", liquid: [])
         self.names = names
