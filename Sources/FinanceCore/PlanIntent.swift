@@ -11,6 +11,8 @@ struct PlanAuthority: Sendable {
         let parent: Int?
     }
     var goal: Goal?
+    struct RulePermission:Sendable { let funding:String; let parent:String? }
+    var rule:RulePermission?
     enum Reference:Sendable {
         case scenario(String,CashScenarioRevision)
         case report(String,MonthReport.Inputs)
@@ -23,14 +25,32 @@ struct PlanIntent: Sendable {
     let detail: String
 
     init(_ data: Data, names: BookingIntent.Aliases, grant: PlanAuthority, device: String, journal: Journal) throws {
-        try PostingDigests.checkStringObject(data)
+        try PostingDigests.checkStringObject(data,rulePriority:grant.rule != nil)
         guard let root=try JSONSerialization.jsonObject(with:data) as? [String:Any],
               Set(root.keys)==["tool","arguments"],root["tool"] as? String=="finance.plan.prepare",
               let args=root["arguments"] as? [String:Any],Set(args.keys)==["expected_revision","kind","fields"],
               let version=args["expected_revision"] as? String,BookingIntent.validID(version),version==names.revision,
-              let fields=args["fields"] as? [String:String],fields["book_id"]==names.book,BookingIntent.validID(names.book)
+              let object=args["fields"] as? [String:Any],object["book_id"] as? String==names.book,BookingIntent.validID(names.book)
         else { throw FinanceError.invalid }
         let currency=journal.ledger.currency
+        if let permission=grant.rule {
+            guard args["kind"] as? String=="rule",grant.device==device,!grant.budgets,grant.expense==nil,
+                  grant.through==nil,grant.goal==nil,grant.reference==nil,permission.funding != "*",
+                  names.funding.values.contains(permission.funding),journal.preferenceHistory.first?.id==permission.parent,
+                  Set(object.keys)==["book_id","rule"],let row=object["rule"] as? [String:Any],
+                  Set(row.keys)==["merchant","category_id","priority"],let merchant=row["merchant"] as? String,
+                  !merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  let alias=row["category_id"] as? String,BookingIntent.validID(alias),let category=names.categories[alias],
+                  let priority=row["priority"] as? Int,(1...9999).contains(priority) else { throw FinanceError.invalid }
+            var prefs=journal.preferences
+            prefs.rules.append(.init(merchant:merchant,funding:permission.funding,category:category,priority:priority))
+            try prefs.validate(in:journal)
+            let revision=PreferenceRevision(action:.replace,parent:permission.parent,snapshot:prefs)
+            mutation=try Mutation(requestID:financeID(),bookID:journal.bookID,currency:currency,changes:[],preferences:revision)
+            detail="新增商户建议 · 精确匹配 \(merchant) · \(permission.funding) → \(category) · 优先级 \(priority)。保留原有 \(prefs.rules.count-1) 条规则，不自动记账。"
+            return
+        }
+        guard let fields=object as? [String:String] else { throw FinanceError.invalid }
         let keys=Set(fields.keys)
         if let reference=grant.reference {
             guard grant.goal==nil,!grant.budgets,grant.expense==nil,grant.through==nil,grant.device==device

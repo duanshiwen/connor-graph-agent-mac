@@ -24,6 +24,28 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
                      target: 50000, allocated: reserve, due: "2027-02-28")]
     }
 
+    func testRulePriorityIsAnIntegerAndFundingComesFromTheHost() throws {
+        var journal=try reconciled(100000)
+        let aliases=BookingIntent.Aliases(book:"b1",revision:"r17",funding:["bank1":"bank"],categories:["food":"video"])
+        let device=financeID()
+        let grant=PlanAuthority(budgets:false,device:device,rule:.init(funding:"bank",parent:nil))
+        let raw=#"{"tool":"finance.plan.prepare","arguments":{"expected_revision":"r17","kind":"rule","fields":{"book_id":"b1","rule":{"merchant":"合成商户","category_id":"food","priority":7}}}}"#
+        func preview(_ text:String) throws -> PlanIntent {
+            try PlanIntent(Data(text.utf8),names:aliases,grant:grant,device:device,journal:journal)
+        }
+        for value in ["0","10000","true","7.0","7e0","\"7\"","7,\"priority\":8","7,\"funding\":\"*\""] {
+            XCTAssertThrowsError(try preview(raw.replacingOccurrences(of:":7}",with:":"+value+"}")))
+        }
+        let draft=try preview(raw)
+        XCTAssertTrue(draft.detail.contains("合成商户"))
+        XCTAssertTrue(journal.preferences.rules.isEmpty)
+        _=try journal.apply(draft.mutation,sync:false)
+        XCTAssertEqual(journal.preferences.rules.first?.funding,"bank")
+        XCTAssertEqual(journal.preferences.rules.first?.priority,7)
+        XCTAssertEqual(journal.ledger.transactions.count,1)
+        XCTAssertThrowsError(try preview(raw))
+    }
+
     func testPlanReferencesAreRestrictedToNativeInputs() throws {
         var journal=try reconciled(100000)
         let aliases=BookingIntent.Aliases(book:"b1",revision:"r17",funding:[:],categories:[:])
