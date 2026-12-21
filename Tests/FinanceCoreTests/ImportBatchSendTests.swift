@@ -343,6 +343,41 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         do { try await save(.init(kind: .void, original: id)); XCTFail() } catch {}
     }
 
+    func testProtectedInvestmentBranch() async throws {
+        let env=ProcessInfo.processInfo.environment
+        guard let path=env["CONNOR_POSITION_PATH"],env["CONNOR_POSITION_EXPORT"]==nil else { return }
+        let key=SymmetricKey(data:Data(repeating:10,count:32))
+        let file=URL(fileURLWithPath:path).appendingPathComponent("base.json")
+        let rows=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:file))
+        let host=try service()
+        let access=ImportSendAccess(session:host.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                    enabled:true,version:1,keys:["1":key])
+        let deliveries=rows.reversed().enumerated().map { i,r in
+            FinanceInbox.Delivery(cursor:String(i+1),deviceId:financeID(),recordId:r.recordId,envelope:r.envelope)
+        }
+        let page=FinanceInbox.Page(records:deliveries,nextCursor:"4",highWater:"4",hasMore:false)
+        try await host.receivePage(scope:host.session.scope,after:"0",data:JSONEncoder().encode(page))
+        let current=try await host.inspectEntities(access)
+        let quote=["bank","fund","0","2024-02-29","quote","0","1200","0","manual"]
+        let preview=try await host.prepareSharedPosition(quote,access:access,displayed:current)
+        _=try await host.confirmEntity(preview.ticket,access:access)
+        let backup=try await host.beginReviewedBackup(includingOriginals:true,access:access)
+        let archive=try await host.confirmLocalBackup(id:backup.id,reentered:backup.material)
+        let lab=try WritableBranches(session:host.session,root:root.appendingPathComponent("position"),master:master,book:seed.bookID)
+        let stage=try await lab.prepare(archive,material:backup.material)
+        try await lab.confirm(stage.token)
+        var later=quote
+        later[3]="2024-03-01"
+        later[6]="1300"
+        let change=try await lab.prepareLocalPosition(later)
+        try await lab.confirmLocal(change.token)
+        let revised=try await lab.localSummary()
+        XCTAssertTrue(revised.contains("市值 7800"))
+        let original=try await host.inspectEntities(access)
+        XCTAssertTrue(try EntityLedger(original).positionSummary.contains("市值 7200"))
+        try await lab.close()
+    }
+
     func testLiveAndRecoveredDueStayIndependent() async throws {
         let env=ProcessInfo.processInfo.environment
         guard let path=env["CONNOR_DUE_PATH"],env["CONNOR_DUE_EXPORT"]==nil else { return }

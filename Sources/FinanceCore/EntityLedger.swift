@@ -47,6 +47,20 @@ struct EntityDue: Sendable {
 }
 
 struct EntityLedger: Sendable {
+    var positionSummary:String {
+        positions.keys.sorted().compactMap { id -> String? in
+            guard let item=positions[id] else { return nil }
+            let h=item.value
+            let f=item.fields
+            let prefix="\(f[0]) / \(f[1]) · \(f[2]) · \(f[f.count-6]) · 来源 \(f.last!)"
+            if item.suspended { return prefix+" · 暂停复核" }
+            var line=prefix+"\n数量 \(h.units)（精度 \(f[3])） · 成本 \(h.cost) · 已实现 \(h.realized) · 股息 \(h.dividends)"
+            if let market=h.market,let unrealized=h.unrealized { line+=" · 市值 \(market) · 未实现 \(unrealized)" }
+            else { line+=" · 缺少当日报价" }
+            return line
+        }.joined(separator:"\n")
+    }
+
     private(set) var positions=[String:EntityPosition]()
     private(set) var dues=[String:EntityDue]()
     let ledger: Ledger

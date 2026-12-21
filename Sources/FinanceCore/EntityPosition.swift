@@ -59,6 +59,11 @@ struct EntityPosition:Sendable {
             guard fields.dropLast(6).elementsEqual(old) else { throw FinanceError.invalid }
         } else if fields.count != 10 { throw FinanceError.invalid }
     }
+    static func preview(_ view:EntityStream,_ fields:[String]) throws -> EntityStream.Edit {
+        guard fields.count==9 else { throw FinanceError.invalid }
+        return try append(view,account:fields[0],instrument:fields[1],scale:fields[2],event:Array(fields.dropFirst(3)))
+    }
+
     static func append(_ view:EntityStream,account:String,instrument:String,scale:String,event:[String]) throws -> EntityStream.Edit {
         let ledger=try EntityLedger(view)
         let id=try EntityEntry.identity(view.bookID,"position",account+"/"+instrument)
