@@ -659,11 +659,13 @@ actor FinanceService {
                 batches[event.header.batch, default: []].append((event, item.record))
                 continue
             }
-            guard let id=frame["op_id"] as? String, let command=frame["command_id"] as? String else { throw FinanceError.corrupt }
             if ["posting.create","posting.replace","posting.delete"].contains(kind) {
-                try reserve(id,command,"posting")
+                if let op=frame["op_id"] as? String, let cmd=frame["command_id"] as? String {
+                    try reserve(op,cmd,"posting")
+                }
                 continue
             }
+            guard let id=frame["op_id"] as? String, let command=frame["command_id"] as? String else { throw FinanceError.corrupt }
             if let frozenOnly,!frozenOnly.contains(id) { continue }
             try reserve(id,command,"entity")
             try append(data,id:id)

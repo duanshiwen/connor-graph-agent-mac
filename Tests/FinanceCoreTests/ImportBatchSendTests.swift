@@ -1782,6 +1782,17 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await end.confirmMonth(month.ticket,access:grant)
         let principal=writer=="mac" ? 360 : 370
         let parts=["2024-03","2024-03-01","bank","loan",String(principal),"interest","15","fees","1"]
+        let first=FinanceRecord(recordId:rows[0].recordId,envelope:rows[0].envelope)
+        let header=try ImportBatchEvent(first.open(owner:"42",epoch:"1",key:key)).header
+        for (field,value) in [("command_id",header.command),("op_id",header.operation)] {
+            let normal=try EntityEntry.repayment(view,parts,correcting:true)
+            var object=try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(normal)) as? [String:Any])
+            object[field]=value
+            let body=try JSONSerialization.data(withJSONObject:object)
+            do { _=try await end.prepareEntity(body,access:grant); XCTFail() } catch FinanceError.duplicate {}
+        }
+        let unchanged=try await end.inboxSnapshot()
+        XCTAssertTrue((unchanged.pendingEntities?[seed.bookID] ?? []).isEmpty)
         let change=try await end.prepareSharedRepayment(parts,correcting:true,access:grant,displayed:view)
         let own=try await end.confirmEntity(change.ticket,access:grant)
         let changed=try EntityLedger(change.after)
