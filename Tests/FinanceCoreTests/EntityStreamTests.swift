@@ -10,6 +10,23 @@ final class EntityStreamTests: XCTestCase {
         let operations: [EntityStream.Edit]
         let cases: [Case]
     }
+    func testProtectedOperationHistory() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource:"entity-stream-v1",withExtension:"json"))
+        let sample = try JSONDecoder().decode(Sample.self,from:Data(contentsOf:url))
+        let data = try sample.operations.map { try JSONEncoder().encode($0) }
+        let waiting = try EntityStream.replay([data[1]],book:sample.book)
+        XCTAssertTrue(try waiting.auditPage("",1).contains("等待前置"))
+        let split = try EntityStream.replay(Array(data.prefix(3)),book:sample.book)
+        XCTAssertTrue(try split.auditPage("",1).contains("争议候选"))
+        let view = try EntityStream.replay(Array(data.reversed())+[data[0]],book:sample.book)
+        let page = try view.auditPage("",1)
+        XCTAssertTrue(page.contains("共 7 条"))
+        XCTAssertTrue(page.contains("与裁决值相同的父版本"))
+        XCTAssertTrue(try view.auditPage(sample.operations[1].command_id,1).contains(sample.operations[1].op_id))
+        XCTAssertThrowsError(try view.auditPage("",2))
+        XCTAssertThrowsError(try view.auditPage("其他",1))
+    }
+
     func testEntityEnvelopeExchange() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "entity-stream-v1", withExtension: "json"))
         let sample = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))

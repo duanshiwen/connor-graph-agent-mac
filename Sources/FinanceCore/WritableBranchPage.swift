@@ -353,6 +353,9 @@ private struct BranchEntryPage: View {
                 SharedPositionEditor { data in Task { await run(position:data) } }
                 SharedDueEditor { data in Task { await run(due:data) } }
                 SharedClaimEditor { id,payments in Task { await run(claim:(id,payments)) } }
+                EntityAuditPanel { id,page in
+                    try await branches.auditPage(id,page)
+                }
                 DisclosureGroup("裁决本分支争议") {
                     TextField("实体=操作，关联组用英文逗号分隔", text: $picks)
                     Button("预览来源复核，填 来源组=0 撤回") { Task { await run(source:true) } }.frame(minHeight:48)

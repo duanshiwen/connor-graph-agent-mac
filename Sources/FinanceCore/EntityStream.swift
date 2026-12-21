@@ -365,7 +365,8 @@ struct EntityStream: Equatable, Sendable {
     }
 
     private(set) var bookID = ""
-    private var history = [String:Edit]()
+    private(set) var history = [String:Edit]()
+    private(set) var blocked = Set<String>()
     var values = [String:Cell]()
     var heads = [String:[String]]()
     var options = [String:[String:Cell]]()
@@ -730,6 +731,7 @@ struct EntityStream: Equatable, Sendable {
             }
         }
         view.bookID = book
+        view.blocked = frozen
         view.history = all
         return view
     }

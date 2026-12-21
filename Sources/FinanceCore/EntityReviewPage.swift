@@ -509,6 +509,9 @@ struct EntityReviewPage: View {
                 Button("确认整组选择") { Task { await perform(ticket: preview.ticket) } }.frame(minHeight: 48)
                 Button("取消") { Task { await perform() } }.frame(minHeight: 48)
             } else if let view {
+                EntityAuditPanel { id,page in
+                    try await service.inspectEntities(access).auditPage(id,page)
+                }
                 EntityMonthPanel(service: service, access: access)
                 Text("争议 \(view.conflicts.count) 项，等待前置 \(view.waiting.count) 项")
                 if view.waiting.isEmpty && view.conflicts.isEmpty {

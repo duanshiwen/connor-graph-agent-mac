@@ -140,6 +140,19 @@ actor WritableBranches {
         return next
     }
 
+    func auditPage(_ id:String, _ page:Int) async throws -> String {
+        try check()
+        guard let entry = head?.current, entry.frozen != nil else { throw FinanceError.denied }
+        busy = true
+        defer { busy = false }
+        let copy = try service(entry)
+        defer { copy.session.revoke() }
+        guard let view = try await copy.verifiedBranchSnapshot(entry.documents).view else { throw FinanceError.corrupt }
+        let result = try view.auditPage(id,page)
+        try session.authorized {}
+        return result
+    }
+
     func localSummary() async throws -> String {
         try check()
         guard let entry = head?.current, let audit = entry.frozen?.audit else { throw FinanceError.denied }
