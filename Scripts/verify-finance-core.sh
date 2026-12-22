@@ -69,7 +69,7 @@ fi
 if [[ -n "${CONNOR_FINANCE_TEST_FILTER:-}" ]]; then
     test_args+=(--filter "$CONNOR_FINANCE_TEST_FILTER")
 fi
-swift test "${test_args[@]}"
+if [[ "${CONNOR_FINANCE_SKIP_TESTS:-0}" != 1 ]]; then swift test "${test_args[@]}"; fi
 if [[ "${CONNOR_FINANCE_CORE_ONLY:-0}" = 1 ]]; then exit 0; fi
 for sdk in iphoneos iphonesimulator; do
     target=arm64-apple-ios17.0
