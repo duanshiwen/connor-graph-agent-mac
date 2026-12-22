@@ -74,6 +74,38 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         }
         do {_ = try await service.readOriginal(document.id);XCTFail("conflicting source kept original")}catch{}
     }
+    func testAllReferencesAreListedAndChangedReferencesInvalidateConfirmation() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        var transactions=[String]()
+        for _ in 0..<2 {
+            let row=Posting(id:financeID(),business_date:"2024-02-29",entries:try [Entry("food",10),Entry("bank",-10)])
+            transactions.append(row.id)
+            _ = try journal.apply(.init(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+                changes:[.init(txID:row.id,parent:nil,replacement:row)]),sync:false)
+        }
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"isolated",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let service=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:SymmetricKey(size:.bits256))
+        let access=ImportSendAccess(session:session,book:journal.bookID,signingKey:Data(repeating:2,count:32),enabled:true,version:1,keys:["1":SymmetricKey(size:.bits256)])
+        let bytes=Data("synthetic shared receipt".utf8)
+        let document=try await service.prepareOriginal(bytes)
+        try await service.confirmOriginal(document.id)
+        for id in transactions {
+            let preview=try await service.prepareOriginalLink(document.id,transaction:id,attaching:true)
+            _ = try await service.confirmFromNativeView(preview)
+        }
+        let review=try await service.reviewOriginalRetirement(document.id,action:"delete",access:access)
+        XCTAssertEqual(review.references.count,2)
+        let changed=try await service.prepareOriginalLink(document.id,transaction:transactions[0],attaching:false)
+        _ = try await service.confirmFromNativeView(changed)
+        do {try await service.confirmOriginalRetirement(review.ticket,access:access);XCTFail("changed references accepted")}catch{}
+        let actual=try await service.readOriginal(document.id)
+        XCTAssertEqual(actual,bytes)
+    }
+
     private final class TestClock:@unchecked Sendable {
         let lock=NSLock()
         var instant=ContinuousClock.now
