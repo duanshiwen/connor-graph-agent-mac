@@ -1483,6 +1483,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let edit=try EntityEntry.rename(chart,book:book,text:names)
         XCTAssertEqual(edit.parents,[setup.op_id])
         XCTAssertTrue(edit.dependencies.isEmpty)
+        let payment=try EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"30").edit(chart,journal:seed)
+        let rows=(edit.body.changes+payment.body.changes).sorted { $0[0]<$1[0] }
+        let mixed=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:financeID(),command_id:financeID(),
+            kind:"entity.write",affected_ids:rows.map { $0[0] },parents:edit.parents,dependencies:[],body:.init(changes:rows))
+        XCTAssertThrowsError(try EntityStream.replay([first,encode(mixed)],book:book))
         let changed=try EntityStream.replay([first,encode(edit)],book:book)
         XCTAssertThrowsError(try EntityEntry.rename(changed,book:book,text:names))
         XCTAssertThrowsError(try EntityEntry.rename(chart,book:book,text:"bank,主卡\nbank,生活卡"))

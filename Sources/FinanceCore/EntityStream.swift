@@ -719,8 +719,10 @@ struct EntityStream: Equatable, Sendable {
             } else {
                 let operation=ops[id]!
                 let renaming=operation.kind=="entity.write" && operation.affected_ids.count>1 && !operation.parents.isEmpty &&
-                    operation.body.changes.allSatisfy { ($0[1]=="account" || $0[1]=="category") && $0[3].hasPrefix("[") }
+                    operation.body.changes.contains { ($0[1]=="account" || $0[1]=="category") && $0[3].hasPrefix("[") }
                 if renaming {
+                    guard operation.body.changes.allSatisfy({ ($0[1]=="account" || $0[1]=="category") && $0[3].hasPrefix("[") })
+                    else { throw FinanceError.invalid }
                     var past=Set<String>(),todo=Array(edges[id] ?? []),pref=Set<String>()
                     while let next=todo.popLast() {
                         guard past.insert(next).inserted else { continue }
