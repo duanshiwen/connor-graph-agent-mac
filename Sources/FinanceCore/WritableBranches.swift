@@ -22,6 +22,7 @@ actor WritableBranches {
         let source, proof: Data
         let documents: [String]
         let frozen: FrozenEntityEvidence?
+        var retirements:[[String]]? = nil
     }
     private struct Head: Codable {
         let current: Entry
@@ -187,6 +188,14 @@ actor WritableBranches {
         try session.authorized(writing: true) {}
         guard !busy, lease >= 0 else { throw FinanceError.stale }
         try verifyHead()
+        if let entry=head?.current,let rows=entry.retirements,!rows.isEmpty {
+            let registry=try OriginalRetirement.Store(scope:session.scope,book:book,source:SymmetricKey(data:entry.source))
+            let markers=try rows.map {try OriginalRetirement.decode(JSONEncoder().encode($0))}
+            let known=try registry.read().markers
+            if markers.contains(where:{!known.contains($0)}) {
+                try registry.update {state in for marker in markers {try state.add(marker)}}
+            }
+        }
     }
 
     private func folder(_ entry: Entry) throws -> URL {
@@ -206,7 +215,9 @@ actor WritableBranches {
         }
         let raw = try Data(contentsOf: file)
         let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: raw), using: localKey(entry), authenticating: session.storageBinding)
-        let journal = try JSONDecoder().decode(Journal.self, from: bytes).verifiedReplay()
+        var journal = try JSONDecoder().decode(Journal.self, from: bytes).verifiedReplay()
+        let retired=try (entry.retirements ?? []).map {try OriginalRetirement.decode(JSONEncoder().encode($0))}
+        journal.retiredOriginalIDs=Set(retired.map(\.blob)).union(journal.retiredOriginalIDs ?? [])
         guard journal.bookID == book, entry.source.count == 32 else { throw FinanceError.denied }
         try entry.frozen?.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
         return FinanceService(isolated: journal, file: file, session: try session.bookSession(),
@@ -676,7 +687,8 @@ actor WritableBranches {
         defer { busy = false }
         let prior = try head.map { try Self.digest(folder($0.current)) }
         let outer=try BackupContainer.open(archive,material:material)
-        let payload:Data,documents:[String:Data]
+        let payload:Data
+        var documents:[String:Data]
         if outer.starts(with:OriginalBundle.magic) {
             let bundle=try OriginalBundle.decode(outer)
             guard !archive.dropFirst(8).prefix(12).elementsEqual(bundle.archive[8..<20]) else { throw FinanceError.corrupt }
@@ -690,10 +702,9 @@ actor WritableBranches {
         let summary = try backup.inspect(scope: session.scope)
         if let source=backup.branchSource {
             let registry=try OriginalRetirement.Store(scope:session.scope,book:book,source:SymmetricKey(data:source))
-            try registry.update {state in
-                for row in backup.original_retirements ?? [] {try state.add(OriginalRetirement.decode(JSONEncoder().encode(row)))}
-            }
-            let retired=Set(try registry.read().markers.map(\.blob))
+            var projected=try registry.read()
+            for row in backup.original_retirements ?? [] {try projected.add(OriginalRetirement.decode(JSONEncoder().encode(row)))}
+            let retired=Set(projected.markers.map(\.blob))
             documents=documents.filter{!retired.contains($0.key)}
         }
         try backup.journal.verifyFillDocuments(documents)
@@ -710,7 +721,7 @@ actor WritableBranches {
             try evidence?.verify(book,owner:session.scope.owner,epoch:session.scope.epoch)
         }
         let id = financeID()
-        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: documents.keys.sorted(), frozen: evidence)
+        let entry = Entry(id: id, source: source, proof: proof(id, material), documents: documents.keys.sorted(), frozen: evidence, retirements:backup.original_retirements)
         let dir = try folder(entry)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let box = try AES.GCM.seal(JSONEncoder().encode(backup.journal), using: localKey(entry), authenticating: session.storageBinding)
@@ -799,7 +810,7 @@ actor WritableBranches {
             defer { check.session.revoke() }
             let summary = try await check.verifyBranch(previous.documents)
             prior = Entry(id: previous.id, source: previous.source, proof: previous.proof,
-                          documents: summary.originalIDs ?? previous.documents, frozen: previous.frozen)
+                          documents: summary.originalIDs ?? previous.documents, frozen: previous.frozen,retirements:previous.retirements)
         }
         let older = head?.history.filter { $0.id != draft.next.id }
         let updated = Head(current: draft.next, previous: prior, older: older)
@@ -818,6 +829,12 @@ actor WritableBranches {
             stamp = raw
             authorizationGeneration=UUID()
             head = updated
+        }
+        // Tombstones from a selected backup become durable only after explicit
+        // activation, never while preparing or cancelling its preview.
+        let registry=try OriginalRetirement.Store(scope:session.scope,book:book,source:SymmetricKey(data:draft.next.source))
+        try registry.update {state in
+            for row in draft.next.retirements ?? [] {try state.add(OriginalRetirement.decode(JSONEncoder().encode(row)))}
         }
     }
 }

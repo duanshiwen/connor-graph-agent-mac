@@ -1304,7 +1304,7 @@ actor FinanceService {
         guard sourceKey != nil else {return .init()}
         return try retirementStore().read()
     }
-    private var originalRetirementReview:(ticket:String,blob:String,action:String,references:[String],stamp:FileStamp,received:Int64,expires:ContinuousClock.Instant)?
+    private var originalRetirementReview:(ticket:String,blob:String,action:String,references:[String],stamp:FileStamp,received:Int64,expires:ContinuousClock.Instant,access:ImportSendAccess)?
     struct RetirementReview:Sendable {let ticket,blob,action:String;let references:[String]}
     private func originalReferences(_ blob:String,access:ImportSendAccess) throws -> [String] {
         let local=try snapshot()
@@ -1326,12 +1326,12 @@ actor FinanceService {
         if action=="local" {_ = try readOriginal(blob)}
         let references=try originalReferences(blob,access:access)
         let ticket=financeID()
-        originalRetirementReview=(ticket,blob,action,references,fileStamp,inbox.received,now().advanced(by:.seconds(300)))
+        originalRetirementReview=(ticket,blob,action,references,fileStamp,inbox.received,now().advanced(by:.seconds(300)),access)
         return RetirementReview(ticket:ticket,blob:blob,action:action,references:references)
     }
     func cancelOriginalRetirement(_ ticket:String) {if originalRetirementReview?.ticket==ticket {originalRetirementReview=nil}}
     func confirmOriginalRetirement(_ ticket:String,access:ImportSendAccess) throws {
-        guard let review=originalRetirementReview,review.ticket==ticket else {throw FinanceError.stale}
+        guard let review=originalRetirementReview,review.ticket==ticket,review.access === access else {throw FinanceError.stale}
         originalRetirementReview=nil
         let local=try snapshot(),inbox=try inboxSnapshot()
         try session.authorized(writing:true) {}
@@ -1413,7 +1413,8 @@ actor FinanceService {
             guard case .received(let cursor)=receipt else {throw FinanceError.stale}
             let page=try await pullSynthetic(scope:session.scope,transport:transport,pageBudget:10)
             let inbox=try inboxSnapshot()
-            guard page.complete,let echo=inbox.items[cursor],echo.record==packet,echo.deviceId==session.scope.device else {throw FinanceError.stale}
+            guard page.complete else {throw SyntheticFinancePull.Failure.transient}
+            guard let echo=inbox.items[cursor],echo.record==packet,echo.deviceId==session.scope.device else {throw FinanceError.stale}
             try await transport.deleteOriginal(original.marker.blob) {
                 try access.check(grant,book:book,transport:transport)
                 try grant.authorized(writing:true) {}

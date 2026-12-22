@@ -481,9 +481,9 @@ extension AgentToolCall {
         guard let path else { return false }
         let decoded = path.removingPercentEncoding ?? path
         let parts=decoded.lowercased().split(whereSeparator:{ $0=="/" || $0=="\\" || $0=="?" || $0=="#" })
-        let reserved:Set<String>=["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnfo","cnfp","cnfr","cnfz"]
+        let reserved:Set<String>=["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnft","cnfo","cnfp","cnfr","cnfz"]
         return parts.contains { part in
-            if ["connorfinance","finance-local-lab","local-books-v1"].contains(String(part)) { return true }
+            if ["connorfinance","connorfinanceretirements","finance-local-lab","local-books-v1"].contains(String(part)) { return true }
             var name=String(part).trimmingCharacters(in:CharacterSet(charactersIn:" ."))
             if name.hasSuffix(".partial") { name.removeLast(8) }
             return reserved.contains((name as NSString).pathExtension)

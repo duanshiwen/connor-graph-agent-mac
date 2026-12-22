@@ -74,5 +74,116 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         }
         do {_ = try await service.readOriginal(document.id);XCTFail("conflicting source kept original")}catch{}
     }
+    private final class TestClock:@unchecked Sendable {
+        let lock=NSLock()
+        var instant=ContinuousClock.now
+        func read()->ContinuousClock.Instant {lock.withLock{instant}}
+        func expire(){lock.withLock{instant=instant.advanced(by:.seconds(301))}}
+    }
+    func testExpiredOrReplacedAuthorityCannotRetireTheOriginal() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"isolated",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let clock=TestClock(),source=SymmetricKey(size:.bits256),content=SymmetricKey(size:.bits256)
+        let service=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source,now:{clock.read()})
+        func grant()->ImportSendAccess {.init(session:session,book:journal.bookID,signingKey:Data(repeating:2,count:32),enabled:true,version:1,keys:["1":content])}
+        let bytes=Data("synthetic expiry authority".utf8)
+        let document=try await service.prepareOriginal(bytes)
+        try await service.confirmOriginal(document.id)
+        let original=grant(),replacement=grant()
+        let first=try await service.reviewOriginalRetirement(document.id,action:"delete",access:original)
+        do {try await service.confirmOriginalRetirement(first.ticket,access:replacement);XCTFail("replaced authority used old review")}catch{}
+        let second=try await service.reviewOriginalRetirement(document.id,action:"delete",access:original)
+        clock.expire()
+        do {try await service.confirmOriginalRetirement(second.ticket,access:original);XCTFail("expired review used")}catch{}
+        let third=try await service.reviewOriginalRetirement(document.id,action:"delete",access:original)
+        original.revoke()
+        do {try await service.confirmOriginalRetirement(third.ticket,access:original);XCTFail("revoked review used")}catch{}
+        let actual=try await service.readOriginal(document.id)
+        XCTAssertEqual(actual,bytes)
+    }
+
+    private actor ReclaimRelay {
+        let device:String
+        let signer:Curve25519.Signing.PublicKey
+        var token:String?
+        var packet:FinanceRecord?
+        var pushes=0,deletes=0
+        init(_ device:String,_ key:Curve25519.Signing.PublicKey){self.device=device;self.signer=key}
+        func reply(_ request:SyntheticFinancePull.Request) throws -> Data {
+            func result(_ data:[String:Any]) throws -> Data {try JSONSerialization.data(withJSONObject:["code":0,"data":data])}
+            if request.path.hasSuffix("challenge") {
+                token=financeID()
+                return try result(["userId":"42","epoch":"1","challenge":token!])
+            }
+            let challenge=try XCTUnwrap(token);token=nil
+            XCTAssertEqual(request.headers["X-Finance-Challenge"],challenge)
+            let hash=SHA256.hash(data:request.body).map{String(format:"%02x",$0)}.joined()
+            let proof=["finance_v1","42","1",device,challenge,request.method,request.path,hash].joined(separator:"\n")
+            let signature=try XCTUnwrap(Data(base64Encoded:request.headers["X-Finance-Signature"] ?? ""))
+            XCTAssertTrue(signer.isValidSignature(signature,for:Data(proof.utf8)))
+            if request.method=="DELETE" {
+                deletes+=1
+                if deletes==1 {throw SyntheticFinancePull.Failure.transient}
+                return try result(["deleted":true])
+            }
+            if request.path.hasSuffix("lookup") {
+                guard let packet else {return try result(["records":[]])}
+                let e=packet.envelope
+                let raw=Data(#"{"alg":"\#(e.alg)","keyVersion":"\#(e.keyVersion)","nonce":"\#(e.nonce)","ciphertext":"\#(e.ciphertext)"}"#.utf8)
+                return try result(["records":[["recordId":packet.recordId,"cursor":"1","digest":Data(SHA256.hash(data:raw)).base64EncodedString()]]])
+            }
+            if request.path.hasSuffix("push") {
+                struct Push:Decodable {let records:[FinanceRecord]}
+                let incoming=try XCTUnwrap(JSONDecoder().decode(Push.self,from:request.body).records.first)
+                if let packet {XCTAssertEqual(incoming,packet)} else {packet=incoming}
+                pushes+=1
+                return try result(["results":[["recordId":incoming.recordId,"status":"accepted","cursor":"1"]]])
+            }
+            if request.method=="GET" {
+                let after=request.path.contains("after=1")
+                var records=[[String:Any]]()
+                if let packet,!after {
+                    let envelope=try JSONSerialization.jsonObject(with:JSONEncoder().encode(packet.envelope))
+                    records=[["cursor":"1","deviceId":device,"recordId":packet.recordId,"envelope":envelope]]
+                }
+                return try result(["records":records,"nextCursor":"1","highWater":"1","hasMore":false])
+            }
+            throw FinanceError.invalid
+        }
+    }
+    func testLostDeleteReceiptRetriesOriginalMarkerAndBlobAfterReopen() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"isolated",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let source=SymmetricKey(size:.bits256),master=SymmetricKey(size:.bits256),content=SymmetricKey(size:.bits256)
+        let signing=Curve25519.Signing.PrivateKey()
+        let relay=ReclaimRelay(scope.device,signing.publicKey)
+        let client=SyntheticFinancePull(scope:scope,signer:signing) {try await relay.reply($0)}
+        let service=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source,testKey:master)
+        func access(_ host:FinanceService)->ImportSendAccess {
+            .init(session:host.session,book:journal.bookID,signingKey:signing.publicKey.rawRepresentation,enabled:true,version:1,keys:["1":content])
+        }
+        let document=try await service.prepareOriginal(Data("synthetic explicit removal".utf8))
+        try await service.confirmOriginal(document.id)
+        let grant=access(service)
+        let review=try await service.reviewOriginalRetirement(document.id,action:"delete",access:grant)
+        try await service.confirmOriginalRetirement(review.ticket,access:grant)
+        do {try await service.retryOriginalRetirements(access:access(service),transport:client);XCTFail("lost receipt confirmed")}catch{}
+        let reopened=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source,testKey:master)
+        try await reopened.retryOriginalRetirements(access:access(reopened),transport:client)
+        let pushes=await relay.pushes,deletes=await relay.deletes
+        XCTAssertEqual(pushes,1);XCTAssertEqual(deletes,2)
+        let state=try OriginalRetirement.Store(scope:scope,book:journal.bookID,source:source).read()
+        XCTAssertTrue(try XCTUnwrap(state.pending.first).remoteDeleted)
+        XCTAssertEqual(state.pending.count,1)
+    }
+
 }
 #endif

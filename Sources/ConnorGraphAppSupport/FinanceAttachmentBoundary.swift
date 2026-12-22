@@ -2,10 +2,10 @@ import Foundation
 
 // Restrict known finance containers before ordinary extraction and again on the staged copy.
 enum FinanceAttachmentBoundary {
-    private static let extensions:Set<String> = ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnfo","cnfp","cnfr","cnfz"]
+    private static let extensions:Set<String> = ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnft","cnfo","cnfp","cnfr","cnfz"]
     static func reservedName(_ url:URL) -> Bool {
         let path=url.pathComponents.map { $0.lowercased() }
-        if path.contains("connorfinance") || path.contains("finance-local-lab") || path.contains("local-books-v1") { return true }
+        if path.contains("connorfinance") || path.contains("connorfinanceretirements") || path.contains("finance-local-lab") || path.contains("local-books-v1") { return true }
         var name=url.lastPathComponent.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
         if name.hasSuffix(".partial") { name.removeLast(8) }
         return extensions.contains((name as NSString).pathExtension)
@@ -26,7 +26,7 @@ enum FinanceAttachmentBoundary {
             let field=first.dropFirst().drop(while:{ [9,10,13,32].contains($0) })
             if field.first==34,let end=field.dropFirst().firstIndex(of:34),
                let tag=try? JSONDecoder().decode(String.self,from:Data(field[...end])),
-               tag.uppercased()=="CNFM0001" { return false }
+               ["CNFM0001","CNFT0001"].contains(tag.uppercased()) { return false }
         }
         let prefix=String(decoding:bytes.prefix(4),as:UTF8.self).lowercased()
         return !(extensions.contains(prefix) && bytes.prefix(8).suffix(4).allSatisfy { (48...57).contains($0) })
