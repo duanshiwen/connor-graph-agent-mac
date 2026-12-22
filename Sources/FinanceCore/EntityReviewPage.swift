@@ -1,6 +1,48 @@
 #if FINANCE_ISOLATED_TESTS && canImport(SwiftUI)
 import SwiftUI
 
+struct SplitCorrectionRows: View {
+    let graph:EntityStream
+    let primary:String
+    @Binding var rows:[EntityEntry]
+
+    private struct Row:View {
+        let graph:EntityStream
+        let options:[Posting]
+        let number:Int
+        @Binding var item:EntityEntry
+
+        var body:some View {
+            Picker("第 "+String(number)+" 笔拆分流水",selection:$item.original) {
+                Text("请选择").tag("")
+                ForEach(options) { tx in
+                    Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
+                }
+            }.onChange(of:item.original) { _,_ in
+                item.other=""
+                item.minor=""
+            }
+            if let original=graph.values[item.original] { Text(original.value) }
+            TextField("完整新分类和金额",text:$item.other)
+            TextField("新合计（最小单位）",text:$item.minor)
+        }
+    }
+
+    var body:some View {
+        let available=(try? EntityLedger(graph).ledger.transactions) ?? []
+        Text("共 "+String(rows.count+1)+" 笔，一次确认。任一版本变化须重新预览。")
+        ForEach(rows.indices,id:\.self) { index in
+            let taken=Set(rows.indices.filter { $0 != index }.map { rows[$0].original })
+            let choices=available.filter { $0.id != primary && !taken.contains($0.id) && $0.original_tx_id == nil && $0.entries.count >= 3 }
+            Row(graph:graph,options:choices,number:index+2,item:$rows[index])
+        }
+        Button("再选一笔") { rows.append(EntityEntry(kind:.amend)) }
+            .disabled(rows.count >= 63).frame(minHeight:48)
+        Button("移除最后一笔") { if rows.count > 1 { rows.removeLast() } }
+            .disabled(rows.count <= 1).frame(minHeight:48)
+    }
+}
+
 private struct FrozenCashTrial: View {
     let report: EntityStream.Month
     @State private var accounts = ""
@@ -528,11 +570,11 @@ struct EntityReviewPage: View {
     @State private var selected = [String:String]()
     @State private var input = EntityEntry()
     @State private var paired = false
-    @State private var partner = EntityEntry(kind:.amend)
+    @State private var partners=[EntityEntry(kind:.amend)]
 
     private func resetPair() {
         paired=false
-        partner=EntityEntry(kind:.amend)
+        partners=[EntityEntry(kind:.amend)]
     }
     @State private var busy = false
     @State private var generation = 0
@@ -609,7 +651,7 @@ struct EntityReviewPage: View {
                 let draft: FinanceService.EntityPreview
                 if paired && entry.kind == .amend {
                     guard let view else { throw FinanceError.stale }
-                    draft = try await service.prepareSharedCorrections([entry,partner],access:access,displayed:view)
+                    draft = try await service.prepareSharedCorrections([entry]+partners,access:access,displayed:view)
                 } else {
                     draft = try await service.prepareSharedEntry(entry, access: access, displayed: view)
                 }
@@ -791,23 +833,9 @@ struct EntityReviewPage: View {
                                 if input.kind == .amend {
                                     TextField("拆分支出须填完整新分类，如 food=31,fees=9", text: $input.other)
                                     TextField("新总额（最小单位）", text: $input.minor)
-                                    Toggle("一并更正另一笔拆分支出",isOn:$paired)
+                                    Toggle("成组更正拆分支出",isOn:$paired)
                                     if paired {
-                                        Picker("另一笔拆分流水",selection:$partner.original) {
-                                            Text("请选择").tag("")
-                                            ForEach(ledger.ledger.transactions.filter {
-                                                $0.id != input.original && $0.original_tx_id == nil && $0.entries.count >= 3
-                                            }) { tx in
-                                                Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
-                                            }
-                                        }.onChange(of:partner.original) { _,_ in
-                                            partner.other=""
-                                            partner.minor=""
-                                        }
-                                        if let item=view.values[partner.original] { Text(item.value) }
-                                        TextField("另一笔完整新分类",text:$partner.other)
-                                        TextField("另一笔新总额（最小单位）",text:$partner.minor)
-                                        Text("两笔须同时确认。任一原版本变化时，请重新预览。")
+                                        SplitCorrectionRows(graph:view,primary:input.original,rows:$partners)
                                     }
                                 }
                             } else if input.kind.maintenance {

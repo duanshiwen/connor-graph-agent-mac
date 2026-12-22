@@ -334,7 +334,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let selected=choices.mapValues { _ in winner.op_id }
         let material=try await local.beginReviewedBackup(includingOriginals:false,access:access)
         let history=try await local.confirmSharedHistory(id:material.id,reentered:material.material,includeFrozen:false)
-        let lab=try WritableBranches(session:local.session,root:root.appendingPathComponent(financeID()),master:master,book:seed.bookID)
+        let branchRoot=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:local.session,root:branchRoot,master:master,book:seed.bookID)
         let stage=try await lab.prepareGraphs([history],material:material.material,template:seed)
         try await lab.confirm(stage.token)
         let available=try await lab.decisionList()
@@ -342,14 +343,42 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.confirmLocal(chosen.token)
         let merged=try await lab.decisionList()
         XCTAssertEqual(try EntityLedger(merged.view).totals.knownAssets,70)
+        let edits=try fourCorrections(merged.view,ids:selected.keys.sorted())
+        let grouped=try await lab.prepareLocalCorrections(edits,displayed:merged)
+        try await lab.confirmLocal(grouped.token)
+        do { _=try await lab.prepareLocalCorrections(edits,displayed:merged); XCTFail() } catch {}
         try await lab.close()
+        let reopened=try WritableBranches(session:local.session,root:branchRoot,master:master,book:seed.bookID)
+        let check=try await reopened.decisionList()
+        XCTAssertEqual(try EntityLedger(check.view).totals.knownAssets,66)
+        try await reopened.close()
         let last=try await local.prepareCombined(selected,displayed:six,access:access)
         _=try await local.confirmEntity(last.ticket,access:access)
         let done=try await local.inspectEntities(access)
         XCTAssertTrue(done.conflicts.isEmpty)
         XCTAssertEqual(try EntityLedger(done).totals.knownAssets,70)
         XCTAssertEqual(try done.month("2024-03").operations.count,179)
+        let group=try await local.prepareSharedCorrections(edits,access:access,displayed:done)
+        _=try await local.confirmEntity(group.ticket,access:access)
+        do { _=try await local.prepareSharedCorrections(edits,access:access,displayed:done); XCTFail() } catch {}
+        let revised=try await local.inspectEntities(access)
+        XCTAssertEqual(try EntityLedger(revised).totals.knownAssets,66)
+        XCTAssertEqual(try revised.month("2024-03").operations.count,180)
+        XCTAssertEqual(Set(selected.keys.compactMap { revised.values[$0]?.operation }).count,1)
         print("Chain six-way passed")
+    }
+
+    private func fourCorrections(_ view:EntityStream,ids:[String]) throws -> [EntityEntry] {
+        XCTAssertEqual(ids.count,4)
+        let ledger=try EntityLedger(view)
+        return try ids.map { id in
+            let row=try XCTUnwrap(ledger.ledger.transactions.first { $0.id==id })
+            let parts=row.entries.dropLast().map { entry in
+                entry.account+"="+String(entry.amount+(entry.account=="fees" ? 1:0))
+            }.joined(separator:",")
+            let funding=try XCTUnwrap(row.entries.last)
+            return EntityEntry(kind:.amend,other:parts,minor:String(1-funding.amount),original:id)
+        }
     }
 
     private func restoreWhileLinked(_ local:FinanceService, _ access:ImportSendAccess,
