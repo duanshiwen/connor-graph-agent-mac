@@ -2805,7 +2805,7 @@ actor FinanceService {
             guard UUID(uuidString: id)?.uuidString.lowercased() == id else { throw FinanceError.invalid }
             #if FINANCE_ISOLATED_TESTS
             let marks=retired.filter{$0.blob==id}
-            guard marks.isEmpty || OriginalRetirement.keep(marks,device:device) else {throw FinanceError.denied}
+            guard OriginalRetirement.permits(marks,device:device,network:false) else {throw FinanceError.denied}
             #endif
             return root.appendingPathComponent(id, isDirectory: true)
         }
@@ -2825,7 +2825,7 @@ actor FinanceService {
         func receiver(_ folder: URL, id: String, metadataOnly: Bool = false) throws -> FinanceBlob.Receiver {
             #if FINANCE_ISOLATED_TESTS
             let marks=retired.filter{$0.blob==id}
-            guard marks.isEmpty || OriginalRetirement.keep(marks,device:device) else {throw FinanceError.denied}
+            guard OriginalRetirement.permits(marks,device:device,network:false) else {throw FinanceError.denied}
             #endif
             guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
                 throw FinanceError.corrupt
@@ -3229,7 +3229,7 @@ actor FinanceService {
 
     func preparePartTransfer(_ id:String,upload:Bool,activeDeviceKey:Data,access:ImportSendAccess) throws -> PartReview {
         try adoptRetirements(access)
-        guard try retirementState().forBlob(id).isEmpty else {throw FinanceError.denied}
+        guard try OriginalRetirement.permits(retirementState().forBlob(id),device:session.scope.device,network:true) else {throw FinanceError.denied}
         try access.check(session,book:snapshot().bookID)
         guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
         cancelPartReview()
@@ -3276,7 +3276,7 @@ actor FinanceService {
         try access.check(session,book:book)
         let scope=try FinanceBlob.Scope(owner:session.scope.owner,epoch:session.scope.epoch,version:record.envelope.keyVersion)
         var remote=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
-        guard try retirementState().forBlob(remote.transferID).isEmpty else {throw FinanceError.denied}
+        guard try OriginalRetirement.permits(retirementState().forBlob(remote.transferID),device:session.scope.device,network:true) else {throw FinanceError.denied}
         let folder=try originals().directory(remote.transferID)
         guard !FileManager.default.fileExists(atPath:folder.path) else { throw FinanceError.duplicate }
         let store=try originals()

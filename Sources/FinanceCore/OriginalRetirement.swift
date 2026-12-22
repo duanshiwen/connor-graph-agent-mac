@@ -20,6 +20,9 @@ struct OriginalRetirement:Codable,Equatable,Sendable {
     static func keep(_ markers:[Self],device:String) -> Bool {
         !markers.isEmpty && markers.allSatisfy{$0.action=="local" && $0.device==device}
     }
+    static func permits(_ markers:[Self],device:String,network:Bool)->Bool {
+        markers.isEmpty || (!network && keep(markers,device:device))
+    }
     struct Pending:Codable,Sendable {
         let marker:OriginalRetirement
         let packet:FinanceRecord
