@@ -2,6 +2,41 @@
 import CryptoKit
 import Foundation
 
+// Injected by the isolated host only. Receiving never grants permission to repair.
+final class SyntheticInboxAccess: @unchecked Sendable {
+    let transport:SyntheticFinancePull
+    let repair:SyntheticRepairAccess?
+    let keys:[String:SymmetricKey]
+    let limit:Int
+    private let session:FinanceSession
+    private let mutex=NSLock()
+    private var enabled=true
+
+    init(session:FinanceSession,activeDeviceKey:Data,transport:SyntheticFinancePull,
+         receiveAllowed:Bool,repair:SyntheticRepairAccess?=nil,keys:[String:SymmetricKey]=[:],limit:Int=100) throws {
+        guard receiveAllowed,transport.scope==session.scope,transport.signer.publicKey.rawRepresentation==activeDeviceKey,
+              (1...100).contains(limit),repair != nil || keys.isEmpty else { throw FinanceError.denied }
+        self.session=session
+        self.transport=transport
+        self.repair=repair
+        self.keys=keys
+        self.limit=limit
+    }
+
+    func revoke() {
+        mutex.withLock { enabled=false }
+        repair?.revoke()
+    }
+
+    func authorized<T>(_ current:FinanceSession,_ action:() throws -> T) throws -> T {
+        try mutex.withLock {
+            try Task.checkCancellation()
+            guard enabled,current === session else { throw FinanceError.denied }
+            return try action()
+        }
+    }
+}
+
 final class SyntheticRepairAccess: @unchecked Sendable {
     private let session: FinanceSession
     private let publicKey: Data

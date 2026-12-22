@@ -126,9 +126,18 @@ final class SyntheticFinancePullTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(partial.highWater, 6)
         await last.lock()
         let reopened = try open()
-        let result = try await reopened.pullSynthetic(scope: scope, transport: retry, limit: 2, pageBudget: 1)
-        XCTAssertTrue(result.complete)
-        XCTAssertEqual(result.received, 6)
+        let grant=try SyntheticInboxAccess(session:reopened.session,activeDeviceKey:signing.publicKey.rawRepresentation,
+                                            transport:retry,receiveAllowed:true,limit:2)
+        let cancelled=try await reopened.reviewInbox(grant)
+        await reopened.cancelInbox(cancelled.ticket)
+        do { _=try await reopened.confirmInbox(cancelled.ticket,access:grant);XCTFail() } catch FinanceError.stale {}
+        let review=try await reopened.reviewInbox(grant)
+        let result=try await reopened.confirmInbox(review.ticket,access:grant)
+        XCTAssertTrue(result.contains("6 / 6"))
+        do { _=try await reopened.confirmInbox(review.ticket,access:grant);XCTFail() } catch FinanceError.stale {}
+        let late=try await reopened.reviewInbox(grant)
+        grant.revoke()
+        do { _=try await reopened.confirmInbox(late.ticket,access:grant);XCTFail() } catch FinanceError.denied {}
         let final = try await open().inboxSnapshot()
         XCTAssertEqual(final.received, 6)
         XCTAssertEqual(final.applied, 0)

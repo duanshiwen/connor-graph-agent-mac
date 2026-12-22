@@ -547,6 +547,8 @@ actor FinanceService {
         selectedReference=nil
         selectedGrant=nil
         #if FINANCE_ISOLATED_TESTS
+        inboxReview?.access.revoke()
+        inboxReview=nil
         originalGrant=nil
         cancelPartReview()
         #endif
@@ -1870,6 +1872,55 @@ actor FinanceService {
         try inboxTransaction(write: true) { try $0.mark(cursor, as: state) }
     }
 
+    struct InboxReview: Sendable {
+        let ticket:String
+        let detail:String
+    }
+    private var inboxReview:(ticket:String, access:SyntheticInboxAccess, cursor:Int64?, stamp:FileStamp, expiry:ContinuousClock.Instant)?
+
+    func reviewInbox(_ access:SyntheticInboxAccess,repair cursor:Int64?=nil) throws -> InboxReview {
+        inboxReview=nil
+        try session.authorized(writing:true) {}
+        try access.authorized(session) {}
+        guard !pulling,!repairing else { throw FinanceError.denied }
+        let url=file.appendingPathExtension("inbox")
+        let stamp=FileStamp.read(url)
+        let box=try inboxSnapshot()
+        _=try box.progress(owner:session.scope.owner,epoch:session.scope.epoch)
+        let text:String
+        if let cursor {
+            guard let repair=access.repair,cursor>0,cursor<=box.received,let item=box.items[cursor],
+                  item.deviceId != nil,access.keys[item.record.envelope.keyVersion] != nil else { throw FinanceError.denied }
+            try repair.check(session,transport:access.transport)
+            text="仅补送游标 \(cursor) 对应的原密文并读回核对。记录 "+item.record.recordId
+        } else {
+            text="从已接收游标 \(box.received) 继续，当前高水位 \(box.highWater)。仅接收一页，最多 \(access.limit) 件，不自动入账。"
+        }
+        guard FileStamp.read(url)==stamp,stamp != .unavailable else { throw FinanceError.stale }
+        let ticket=financeID()
+        inboxReview=(ticket,access,cursor,stamp,now().advanced(by:.seconds(300)))
+        return InboxReview(ticket:ticket,detail:text)
+    }
+
+    func cancelInbox(_ ticket:String) {
+        if inboxReview?.ticket==ticket { inboxReview=nil }
+    }
+
+    func confirmInbox(_ ticket:String,access:SyntheticInboxAccess) async throws -> String {
+        guard let draft=inboxReview,draft.ticket==ticket else { throw FinanceError.stale }
+        inboxReview=nil
+        guard draft.access === access,now()<draft.expiry,
+              draft.stamp==FileStamp.read(file.appendingPathExtension("inbox")) else { throw FinanceError.stale }
+        try access.authorized(session) {}
+        if let cursor=draft.cursor {
+            guard let repair=access.repair else { throw FinanceError.denied }
+            try await repairSynthetic(cursor:cursor,keys:access.keys,access:repair,transport:access.transport)
+            return try access.authorized(session) { "补件已按原游标读回核验。" }
+        }
+        let page=try await pullSynthetic(scope:session.scope,transport:access.transport,limit:access.limit,pageBudget:1,grant:access)
+        return try access.authorized(session) { "已接收至 \(page.received) / \(page.highWater)，请另行核对入账状态。" }
+    }
+
     private var pulling = false
     private var uploading = false
     private var repairing = false
@@ -2002,7 +2053,8 @@ actor FinanceService {
     // Integration harness only. No URLSession, account credentials, device
     // enrollment or background scheduling are available from this code path.
     func pullSynthetic(scope: FinanceSession.Scope, transport: SyntheticFinancePull,
-                       limit: Int = 100, pageBudget: Int = 100) async throws -> PullProgress {
+                       limit: Int = 100, pageBudget: Int = 100, grant:SyntheticInboxAccess?=nil) async throws -> PullProgress {
+        let reviewedStamp=grant.map { _ in FileStamp.read(file.appendingPathExtension("inbox")) }
         guard scope == session.scope, scope == transport.scope, !pulling,
               (1...100).contains(limit), (1...1000).contains(pageBudget) else { throw FinanceError.denied }
         pulling = true
@@ -2010,6 +2062,8 @@ actor FinanceService {
         func check() throws {
             try Task.checkCancellation()
             try session.authorized(writing: true) {}
+            try grant?.authorized(session) {}
+            if let reviewedStamp,FileStamp.read(file.appendingPathExtension("inbox")) != reviewedStamp { throw FinanceError.stale }
         }
         var used = Set<String>()
         for _ in 0..<pageBudget {
@@ -2027,15 +2081,18 @@ actor FinanceService {
                     else { throw FinanceError.stale }
                     let data = try await transport.request(token, after: after, through: through, limit: limit)
                     try check()
-                    let (received, barrier) = try inboxTransaction(write: true) { inbox in
-                        guard inbox.received == after, inbox.highWater == high else { throw FinanceError.stale }
-                        try inbox.accept(after: String(after), data: data)
-                        guard inbox.received - after <= Int64(limit),
-                              through == nil || (inbox.highWater == through && inbox.received > after)
-                        else { throw FinanceError.stale }
-                        return (inbox.received, inbox.highWater)
+                    func accept() throws -> (Int64,Int64) {
+                        try inboxTransaction(write: true) { inbox in
+                            guard inbox.received == after, inbox.highWater == high else { throw FinanceError.stale }
+                            try inbox.accept(after: String(after), data: data)
+                            guard inbox.received - after <= Int64(limit),
+                                  through == nil || (inbox.highWater == through && inbox.received > after)
+                            else { throw FinanceError.stale }
+                            return (inbox.received, inbox.highWater)
+                        }
                     }
-                    if received == barrier { return PullProgress(received: received, highWater: barrier) }
+                    let (received, barrier) = try grant?.authorized(session,accept) ?? accept()
+                    if grant != nil || received == barrier { return PullProgress(received: received, highWater: barrier) }
                     break
                 } catch SyntheticFinancePull.Failure.transient where retries < 2 {
                     try check()
@@ -2419,6 +2476,7 @@ actor FinanceService {
         selectedReference=nil
         selectedGrant=nil
         #if FINANCE_ISOLATED_TESTS
+        inboxReview=nil
         cancelPartReview()
         originalGrant=nil
         #endif

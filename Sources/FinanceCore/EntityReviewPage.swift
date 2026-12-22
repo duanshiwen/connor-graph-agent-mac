@@ -596,6 +596,60 @@ private struct SharedBudgetEditor: View {
 }
 
 struct EntityReviewPage: View {
+    var inbox:SyntheticInboxAccess? = nil
+    @State private var cursorText=""
+    @State private var receipt:FinanceService.InboxReview?
+
+    private func reviewInbox(_ grant:SyntheticInboxAccess,repair:Bool) async {
+        guard !busy,transfer==nil,receipt==nil else { return }
+        let token=generation
+        busy=true
+        defer { busy=false }
+        do {
+            let cursor=Int64(cursorText)
+            if repair && (cursor == nil || cursor.map({ String($0) }) != cursorText) { throw FinanceError.invalid }
+            let next=try await service.reviewInbox(grant,repair:repair ? cursor:nil)
+            guard token==generation else { await service.cancelInbox(next.ticket);return }
+            receipt=next
+            status=""
+        } catch { if generation==token { status="请核对会话、授权和已接收的游标。" } }
+    }
+
+    private func cancelInbox() {
+        guard let receipt else { return }
+        transfer?.cancel()
+        transfer=nil
+        Task { await service.cancelInbox(receipt.ticket) }
+        self.receipt=nil
+    }
+
+    private func receive(_ review:FinanceService.InboxReview) {
+        guard let inbox,transfer==nil,receipt?.ticket==review.ticket else { return }
+        transfer=Task {
+            let result:String
+            do { result=try await service.confirmInbox(review.ticket,access:inbox) }
+            catch { result="收件或核验中断，请重新检查授权和进度。" }
+            guard !Task.isCancelled,receipt?.ticket==review.ticket else { return }
+            status=result
+            receipt=nil
+            transfer=nil
+            cursorText=""
+            view=nil
+            selected.removeAll()
+        }
+    }
+
+    @ViewBuilder private var inboxControls:some View {
+        if let inbox,notice==nil,pendingBatch==nil,preview==nil,receipt==nil {
+            Section("隔离收件") {
+                Button("预览接收下一页") { Task { await reviewInbox(inbox,repair:false) } }.frame(minHeight:48)
+                if inbox.repair != nil {
+                    TextField("需补送的已收游标",text:$cursorText)
+                    Button("核对补件范围") { Task { await reviewInbox(inbox,repair:true) } }.frame(minHeight:48)
+                }
+            }
+        }
+    }
     var transport: SyntheticFinancePull? = nil
     var delivery: SyntheticFinancePull? = nil
     @State private var pendingBatch:FinanceService.EntityDeliveryReview?
@@ -850,8 +904,13 @@ struct EntityReviewPage: View {
         List {
             Text("独立核对，不修改当前账本。")
             if !status.isEmpty { Text(status) }
-            if preview==nil && view==nil { EntityMonthPanel(service:service,access:access) }
-            if let pendingBatch {
+            inboxControls
+            if receipt==nil && preview==nil && view==nil { EntityMonthPanel(service:service,access:access) }
+            if let receipt {
+                Text(receipt.detail)
+                Button("确认本次隔离传输") { receive(receipt) }.disabled(transfer != nil).frame(minHeight:48)
+                Button("取消本次传输") { cancelInbox() }.frame(minHeight:48)
+            } else if let pendingBatch {
                 Text("仅向隔离测试端查回或补送 \(pendingBatch.records.count) 件密文。另外 \(pendingBatch.remaining) 件不在本次授权内。")
                 ForEach(pendingBatch.records,id:\.self) { id in Text(id).textSelection(.enabled) }
                 Button("确认查回并补送") { sendBatch(pendingBatch) }.disabled(transfer != nil).frame(minHeight:48)
@@ -1030,8 +1089,10 @@ struct EntityReviewPage: View {
                     }
                 } else { groupedOptions(view) }
             }
-            if notice==nil && pendingBatch==nil { Button("重新核验") { Task { await perform() } }.frame(minHeight: 48) }
+            if receipt==nil && notice==nil && pendingBatch==nil { Button("重新核验") { Task { await perform() } }.frame(minHeight: 48) }
         }.disabled(busy).task { await perform() }.onDisappear {
+            cancelInbox()
+            cursorText=""
             stopDelivery()
             cancelNotice()
             generation += 1

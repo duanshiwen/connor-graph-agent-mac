@@ -115,7 +115,14 @@ final class SyntheticFinanceRepairTests: XCTestCase, @unchecked Sendable {
             }
             let keys = mode == .missingKey ? [:] : ["2": mode == .wrongKey ? SymmetricKey(size: .bits256) : key]
             do {
-                try await service.repairSynthetic(cursor: mode == .noCursor ? 2 : 1, keys: keys, access: grant, transport: transport)
+                if mode == .repaired {
+                    let host=try SyntheticInboxAccess(session:session,activeDeviceKey:v.publicKey,transport:transport,
+                                                      receiveAllowed:true,repair:grant,keys:keys)
+                    let draft=try await service.reviewInbox(host,repair:1)
+                    _=try await service.confirmInbox(draft.ticket,access:host)
+                } else {
+                    try await service.repairSynthetic(cursor: mode == .noCursor ? 2 : 1, keys: keys, access: grant, transport: transport)
+                }
                 XCTAssertTrue(mode == .repaired || mode == .intact, "\(mode)")
             } catch {
                 XCTAssertFalse(mode == .repaired || mode == .intact, "\(mode)")
