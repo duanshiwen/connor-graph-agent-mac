@@ -866,7 +866,11 @@ struct EntityStream: Equatable, Sendable {
                     }
                     graph[row[0], default: [:]][id] = ps
                 }
-                if checkWide,let vote=ops[id],vote.affected_ids.count>64 {
+                if checkWide,let vote=ops[id],vote.kind=="entity.resolve",
+                   vote.affected_ids.count>64 || vote.parents.contains(where:{ parent in
+                       guard let entry=ops[root(parent)],entry.affected_ids.count>1 else { return false }
+                       return entry.body.changes.contains { $0[1]=="posting" || $0[1]=="budget" }
+                   }) {
                     // Only the causal inputs were visible when this choice was approved.
                     var past=Set<String>()
                     var todo=Array(edges[id] ?? [])
@@ -875,7 +879,7 @@ struct EntityStream: Equatable, Sendable {
                     }
                     let inputs=all.filter { past.contains(root($0.key)) }
                     let before=try replayCore(inputs,commands:commands,book:book,checkWide:false)
-                    guard before.values.values.contains(where:{ $0.kind=="preference" }),
+                    guard vote.affected_ids.count<=64 || before.values.values.contains(where:{ $0.kind=="preference" }),
                           before.linked(vote.affected_ids[0])==Set(vote.affected_ids) else { throw FinanceError.invalid }
                     let rows=vote.body.changes.map { [$0[0],$0[1],parents($0).map(root).sorted().joined(separator:","),$0[3]] }
                     let normalized=Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:id,command_id:vote.command_id,
