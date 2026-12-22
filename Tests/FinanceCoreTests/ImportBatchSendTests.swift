@@ -1484,6 +1484,23 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let done=try EntityStream.replay([packet]+Array(fork.reversed())+[packet],book:book)
             XCTAssertTrue(done.conflicts.isEmpty)
             XCTAssertEqual(try EntityLedger(done).ledger.transactions.count,63-n)
+            func revise(_ parent:EntityStream.Edit,_ limit:String) throws -> EntityStream.Edit {
+                let prior=try EntityStream.replay(raw+[JSONEncoder().encode(parent)],book:book)
+                return try EntityEntry.budget(prior,book:book,fields:plan(limit))
+            }
+            let l=try revise(left,"211"),r=try revise(right,"212")
+            let later=try fork+[JSONEncoder().encode(l),JSONEncoder().encode(r)]
+            let advanced=try EntityStream.replay(later,book:book)
+            XCTAssertEqual(advanced.linked(key).count,64+n)
+            selected[key]=l.op_id
+            let adjusted=try advanced.combine(selected,book:book)
+            let incomplete=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:adjusted.op_id,
+                command_id:adjusted.command_id,kind:adjusted.kind,affected_ids:[key],parents:[l.op_id,r.op_id].sorted(),
+                dependencies:[],body:.init(changes:adjusted.body.changes.filter { $0[0]==key }))
+            let partial=try JSONEncoder().encode(incomplete)
+            _=try EntityStream.parse(partial,book:book)
+            XCTAssertThrowsError(try EntityStream.replay([partial]+later,book:book))
+            XCTAssertTrue(try EntityStream.replay([JSONEncoder().encode(adjusted)]+later,book:book).conflicts.isEmpty)
             for keep in [Set([key]),Set(left.affected_ids)] {
                 let clipped=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:vote.op_id,
                     command_id:vote.command_id,kind:vote.kind,affected_ids:keep.sorted(),parents:vote.parents,

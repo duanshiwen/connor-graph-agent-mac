@@ -705,6 +705,7 @@ struct EntityStream: Equatable, Sendable {
             for ref in refs { children[ref, default: []].append(id) }
         }
         var queue = degrees.filter { $0.value == 0 }.map(\.key), ordered = [String]()
+        var linkedHistory=Set<String>()
         while let id = queue.popLast() {
             try Task.checkCancellation()
             ordered.append(id)
@@ -866,11 +867,12 @@ struct EntityStream: Equatable, Sendable {
                     }
                     graph[row[0], default: [:]][id] = ps
                 }
-                if checkWide,let vote=ops[id],vote.kind=="entity.resolve",
-                   vote.affected_ids.count>64 || vote.parents.contains(where:{ parent in
-                       guard let entry=ops[root(parent)],entry.affected_ids.count>1 else { return false }
-                       return entry.body.changes.contains { $0[1]=="posting" || $0[1]=="budget" }
-                   }) {
+                guard let vote=ops[id] else { throw FinanceError.corrupt }
+                let inherited=checkWide && vote.parents.contains { linkedHistory.contains(root($0)) }
+                if inherited || (vote.affected_ids.count>1 && vote.body.changes.contains(where:{ $0[1]=="posting" || $0[1]=="budget" })) {
+                    linkedHistory.insert(id)
+                }
+                if checkWide,vote.kind=="entity.resolve",vote.affected_ids.count>64 || inherited {
                     // Only the causal inputs were visible when this choice was approved.
                     var past=Set<String>()
                     var todo=Array(edges[id] ?? [])
@@ -885,7 +887,7 @@ struct EntityStream: Equatable, Sendable {
                     let normalized=Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:id,command_id:vote.command_id,
                                         kind:vote.kind,affected_ids:vote.affected_ids,parents:vote.parents,dependencies:[],
                                         body:.init(changes:rows))
-                    try before.requireReviewedChoice(normalized)
+                    if vote.affected_ids.count>1 { try before.requireReviewedChoice(normalized) }
                 }
             }
             for next in children[id] ?? [] {
