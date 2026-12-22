@@ -42,6 +42,81 @@ actor WritableBranches {
     private let key: SymmetricKey
     private let book: String
     private let binding: Data
+    private struct PointerCheck: Codable {
+        let current: Data
+        let pending: Data?
+
+        static func digest(_ raw: Data?) -> Data {
+            Data(SHA256.hash(data:raw ?? Data()))
+        }
+
+        static func read(_ url: URL) throws -> Data? {
+            do {
+                let attrs = try FileManager.default.attributesOfItem(atPath:url.path)
+                guard attrs[.type] as? FileAttributeType == .typeRegular else { throw FinanceError.corrupt }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return nil
+            }
+            return try Data(contentsOf:url)
+        }
+
+        static func load(_ root:URL, _ key:SymmetricKey) throws -> Self? {
+            guard let raw = try read(root.appendingPathComponent("head-check")) else { return nil }
+            let data = try AES.GCM.open(AES.GCM.SealedBox(combined:raw),using:key,
+                                        authenticating:Data("branch.head-check.v1".utf8))
+            return try JSONDecoder().decode(Self.self,from:data)
+        }
+
+        func write(_ root:URL, _ key:SymmetricKey) throws {
+            let box = try AES.GCM.seal(JSONEncoder().encode(self),using:key,
+                                       authenticating:Data("branch.head-check.v1".utf8))
+            guard let raw=box.combined else { throw FinanceError.corrupt }
+            try raw.write(to:root.appendingPathComponent("head-check"), options:.atomic)
+        }
+
+        static func recover(_ raw:Data?, _ root:URL, _ key:SymmetricKey, fd:Int32) throws {
+            let previous = Darwin.lseek(fd,0,SEEK_END)
+            guard previous == 0 || previous == 1 else { throw FinanceError.corrupt }
+            let value = digest(raw)
+            if let saved = try load(root,key) {
+                guard saved.current == value || saved.pending == value else { throw FinanceError.stale }
+                if saved.pending != nil { try Self(current:value,pending:nil).write(root,key) }
+            } else {
+                guard previous == 0 else { throw FinanceError.corrupt }
+                try Self(current:value,pending:nil).write(root,key)
+            }
+            if previous == 0, Darwin.ftruncate(fd,1) != 0 { throw FinanceError.corrupt }
+        }
+    }
+
+    private func verifyHead() throws {
+        do {
+            guard let saved = try PointerCheck.load(root,key), saved.pending == nil,
+                  saved.current == PointerCheck.digest(stamp),
+                  try PointerCheck.read(root.appendingPathComponent("head")) == stamp else { throw FinanceError.stale }
+        } catch {
+            active?.session.revoke()
+            throw error
+        }
+    }
+
+    // The exclusive lease covers all three atomic writes. On interruption only the two
+    // adjacent snapshots are eligible for recovery, never an arbitrary older head.
+    private func publish(_ raw:Data, to pointer:URL, afterWrite: () throws -> Void = {}) throws {
+        try verifyHead()
+        let old = PointerCheck.digest(stamp), next = PointerCheck.digest(raw)
+        try PointerCheck(current:old,pending:next).write(root,key)
+        do {
+            guard try PointerCheck.read(pointer) == stamp else { throw FinanceError.stale }
+            try raw.write(to:pointer,options:.atomic)
+            try afterWrite()
+            try PointerCheck(current:next,pending:nil).write(root,key)
+        } catch {
+            active?.session.revoke()
+            throw error
+        }
+    }
+
     private var lease: Int32 = -1
     private var active: FinanceService?
     private var head: Head?
@@ -86,12 +161,12 @@ actor WritableBranches {
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { Darwin.close(fd); throw FinanceError.denied }
         do {
             let pointer = root.appendingPathComponent("head")
-            if FileManager.default.fileExists(atPath: pointer.path) {
-                let raw = try Data(contentsOf: pointer)
+            if let raw = try PointerCheck.read(pointer) {
                 let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: raw), using: key, authenticating: binding)
                 head = try JSONDecoder().decode(Head.self, from: bytes)
                 stamp = raw
             }
+            try PointerCheck.recover(stamp,root,key,fd:fd)
             lease = fd
         } catch { Darwin.close(fd); throw error }
     }
@@ -111,6 +186,7 @@ actor WritableBranches {
     private func check() throws {
         try session.authorized(writing: true) {}
         guard !busy, lease >= 0 else { throw FinanceError.stale }
+        try verifyHead()
     }
 
     private func folder(_ entry: Entry) throws -> URL {
@@ -502,7 +578,7 @@ actor WritableBranches {
         try FinanceService.publishBranch(session) {
             guard try Data(contentsOf: pointer) == stamp, try Self.digest(folder(pending.next)) == pending.prior,
                   !Task.isCancelled, ContinuousClock.now < pending.expires else { throw FinanceError.stale }
-            try raw.write(to: pointer, options: .atomic)
+            try publish(raw,to:pointer)
             active?.session.revoke()
             active = next
             stamp = raw
@@ -687,6 +763,10 @@ actor WritableBranches {
     }
 
     func confirm(_ token: String, beforePublish: @Sendable () throws -> Void = {}) async throws {
+        try await confirmSwitch(token, beforePublish:beforePublish, afterWrite:{})
+    }
+
+    func confirmSwitch(_ token: String, beforePublish: @Sendable () throws -> Void, afterWrite: @Sendable () throws -> Void) async throws {
         try check()
         guard let draft, draft.preview.token == token else { throw FinanceError.stale }
         self.draft = nil
@@ -713,7 +793,7 @@ actor WritableBranches {
             guard actual == stamp, try head.map({ try Self.digest(folder($0.current)) }) == draft.prior,
                   try Self.digest(folder(draft.next)) == draft.target,
                   !Task.isCancelled, ContinuousClock.now < draft.expires else { throw FinanceError.stale }
-            try raw.write(to: pointer, options: .atomic)
+            try publish(raw,to:pointer,afterWrite:afterWrite)
             active?.session.revoke()
             active = next
             stamp = raw

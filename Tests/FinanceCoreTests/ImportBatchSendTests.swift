@@ -585,6 +585,49 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await reopened.close()
     }
 
+    func testIsolatedPointerReplacementRevokesLiveHandleAndCannotReopen() async throws {
+        let host=try service(),dir=root.appendingPathComponent("switch-check")
+        let url=dir.appendingPathComponent("head")
+        func coordinator() throws -> WritableBranches {
+            try WritableBranches(session:host.session,root:dir,master:master,book:seed.bookID)
+        }
+        let draft=try await host.beginLocalBackup(includingOriginals:true)
+        let raw=try await host.confirmLocalBackup(id:draft.id,reentered:draft.material)
+        let branches=try coordinator()
+        let first=try await branches.prepare(raw,material:draft.material)
+        try await branches.confirm(first.token)
+        let old=try Data(contentsOf:url)
+        let newer=try await branches.prepare(raw,material:draft.material)
+        try await branches.confirm(newer.token)
+        let opened=try await branches.current()
+        let latest=try Data(contentsOf:url)
+        let ticket=try await branches.prepareRollback(material:draft.material)
+        do {
+            try await branches.confirm(ticket.token) { try old.write(to:url,options:.atomic) }
+            XCTFail()
+        } catch {}
+        do { _=try await branches.current(); XCTFail() } catch {}
+        do { _=try await opened.snapshot(); XCTFail() } catch {}
+        try await branches.close()
+        XCTAssertThrowsError(try coordinator())
+        try latest.write(to:url,options:.atomic)
+        let clean=try coordinator()
+        _=try await clean.current()
+        let retry=try await clean.prepareRollback(material:draft.material)
+        do {
+            try await clean.confirmSwitch(retry.token,beforePublish:{},afterWrite:{ throw FinanceError.denied })
+            XCTFail()
+        } catch FinanceError.denied {}
+        try await clean.close()
+        let interrupted=try coordinator()
+        _=try await interrupted.current()
+        let back=try await interrupted.prepareRollback(material:draft.material)
+        XCTAssertEqual(back.destination,newer.destination)
+        try await interrupted.close()
+        try FileManager.default.removeItem(at:dir.appendingPathComponent("head-check"))
+        XCTAssertThrowsError(try coordinator())
+    }
+
     func testWritableBranchRecovery() async throws {
         let host = try service()
         let dir = root.appendingPathComponent("isolated")
