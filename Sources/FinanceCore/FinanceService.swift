@@ -4602,14 +4602,14 @@ extension FinanceService {
         periodCSV=nil
         var data=try PeriodReport.csv(csv.report.report,columns:csv.columns,maskDates:csv.maskDates,maskAmounts:csv.maskAmounts)
         defer{data.resetBytes(in:data.indices)}
-        func publish()throws {
+        func publish(_ bytes:Data)throws {
             try session.authorized {
                 guard !Task.isCancelled,periodTicket === csv.report,csv.report.expires>now(),session.csvExportEnabled,
                       FileStamp.read(file)==csv.report.stamp,inboxStamp==csv.report.feedStamp else {throw FinanceError.stale}
-                try target.write(data)
+                try target.write(bytes)
             }
         }
-        if let access=csv.report.access {try access.whileEnabled {try publish()}} else {try publish()}
+        if let access=csv.report.access {try access.whileEnabled {try publish(data)}} else {try publish(data)}
     }
     final class AnswerReceipt:Sendable {
         let claims:[AnswerEvidence.Claim]
