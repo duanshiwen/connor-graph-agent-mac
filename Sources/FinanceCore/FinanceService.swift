@@ -1392,7 +1392,8 @@ actor FinanceService {
         try access.check(session,book:book)
         retirementAccess=access
         var incoming=[OriginalRetirement]()
-        for item in inbox.items.values {
+        var cursors=[Int64]()
+        for (cursor,item) in inbox.items {
             // Independently authenticated retirement controls take priority even
             // if an unrelated old business record awaits a missing key/repair.
             guard let key=access.keys[item.record.envelope.keyVersion],
@@ -1401,20 +1402,29 @@ actor FinanceService {
             guard let row=try? JSONSerialization.jsonObject(with:raw) as? [String],row.first=="CNFT0001" else {continue}
             let marker=try OriginalRetirement.decode(raw)
             guard marker.owner==inbox.owner,marker.epoch==inbox.epoch,item.deviceId==marker.device else {throw FinanceError.denied}
-            if marker.book==book {incoming.append(marker)}
+            if marker.book==book {incoming.append(marker);cursors.append(cursor)}
         }
         guard !incoming.isEmpty else {return}
         let known=try retirementState().markers
-        guard incoming.contains(where:{!known.contains($0)}) else {return}
-        try Self.publication.withLock {
+        let changed=incoming.contains(where:{!known.contains($0)})
+        if changed {try Self.publication.withLock {
             try session.authorized(writing:true) {
                 try access.check(session,book:book)
                 try retirementStore().update {registry in
                     for marker in incoming {try registry.add(marker)}
                 }
             }
-        }
-        try cleanRetiredOriginals()
+        }}
+        // If a crash occurred after registry publication, replay still finishes
+        // the local processing cursor without issuing a second deletion intent.
+        let unprocessed=cursors.filter{inbox.states[$0] != .applied}
+        if !unprocessed.isEmpty {try inboxTransaction(write:true) {current in
+            for cursor in unprocessed {
+                guard current.items[cursor]?.record==inbox.items[cursor]?.record else {throw FinanceError.stale}
+                try current.mark(cursor,as:.applied)
+            }
+        }}
+        if changed {try cleanRetiredOriginals()}
     }
     func retryOriginalRetirements(access:ImportSendAccess,transport:SyntheticFinancePull) async throws {
         let book=try snapshot().bookID
