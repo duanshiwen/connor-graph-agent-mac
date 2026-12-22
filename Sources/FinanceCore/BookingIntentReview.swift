@@ -86,6 +86,7 @@ struct BookingIntentReview: View {
                             Text("冲销后不计入余额和收支，保留原记录。")
                         }
                         Text(details.posting.business_date)
+                        if !details.labelNames.isEmpty { LabeledContent("本机标签",value:details.labelNames.joined(separator:"、")) }
                         if let shop=details.posting.privateMerchant { LabeledContent("本机商户",value:shop) }
                         if let note=details.posting.note { LabeledContent("备注",value:note) }
                         if let original = details.posting.original_tx_id {

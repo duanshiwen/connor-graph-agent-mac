@@ -3765,6 +3765,7 @@ extension FinanceService {
         let posting: Posting
         let before: Posting?
         let reversal: Bool
+        let labelNames: [String]
         let currency: Currency
         let channel: String?
     }
@@ -3947,6 +3948,7 @@ extension FinanceService {
             else { throw FinanceError.denied }
             bookingCard?.reviewed = true
             return NativeBooking(posting: posting, before: before, reversal: change.replacement == nil,
+                                 labelNames: change.replacement == nil ? [] : state?.labelNames(for:posting) ?? [],
                                  currency: card.preview.command.currency, channel: card.channel)
         }
     }

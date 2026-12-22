@@ -100,6 +100,16 @@ struct Journal: Codable, Sendable {
             return existing.id
         }
 
+        if mutation.changes.contains(where: { $0.replacement?.initialLabelIDs != nil }) {
+            guard mutation.changes.count == 1, let change = mutation.changes.first, change.parent == nil,
+                  heads[change.txID] == nil, let ids = change.replacement?.initialLabelIDs,
+                  (1...100).contains(ids.count), ids == Set(ids).sorted(),
+                  mutation == Mutation(requestID:mutation.requestID, bookID:bookID, currency:ledger.currency, changes:mutation.changes),
+                  let labels = preferences.labels, labels.links.count + ids.count <= 4096,
+                  Set(ids).isSubset(of: Set(labels.items.filter { !$0.archived }.map(\.id))),
+                  !labels.links.contains(where: { $0.transaction == change.txID })
+            else { throw FinanceError.stale }
+        }
         if let item = mutation.investment {
             guard !sync, try investmentMutation(item, request: mutation.requestID) == mutation else {
                 throw FinanceError.denied

@@ -4,6 +4,37 @@ import CryptoKit
 @testable import FinanceCore
 
 final class PreferenceTests: XCTestCase, @unchecked Sendable {
+    func testManualLabelsShareOneOperationAndSurviveReplay() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let a=BookPreferences.Label(name:"甲"),b=BookPreferences.Label(name:"乙")
+        func save(_ labels:BookPreferences.Labels) throws {
+            let snapshot=BookPreferences(labels:labels,grain:.week,rules:[])
+            let revision=PreferenceRevision(action:.replace,parent:journal.preferenceHistory.first?.id,snapshot:snapshot)
+            _=try journal.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[],preferences:revision),sync:false)
+        }
+        try save(.init(items:[a]))
+        try save(.init(items:[a,b]))
+        var draft=ManualPosting(kind:.expense,funding:"bank",date:"2024-02-29",lines:[.init(account:"food",minor:"150")])
+        for invalid in [[a.id,a.id],[financeID()]] {
+            draft.labelIDs=invalid
+            XCTAssertThrowsError(try draft.command(in:journal))
+        }
+        draft.labelIDs=[b.id,a.id]
+        let command=try draft.command(in:journal)
+        let version=try journal.apply(command,sync:false)
+        XCTAssertEqual(try journal.apply(command,sync:false),version)
+        XCTAssertEqual(journal.history.count,3)
+        XCTAssertEqual(journal.preferences.labels?.links.map(\.version),[version,version])
+        XCTAssertEqual(try PostingSearch(activeLabel:"甲").results(in:journal).count,1)
+        var updated=try XCTUnwrap(journal.preferences.labels)
+        updated.items[0].archived=true
+        try save(updated)
+        XCTAssertThrowsError(try draft.command(in:journal))
+        let copy=try JSONDecoder().decode(Journal.self,from:JSONEncoder().encode(journal)).verifiedReplay()
+        XCTAssertEqual(copy.preferences.labels,updated)
+        XCTAssertEqual(try PostingSearch(activeLabel:"乙").results(in:copy).count,1)
+    }
+
     func testManyLabelsStayBoundToReviewedPostings() throws {
         var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
         func write(_ id:String,_ amount:Int64) throws {

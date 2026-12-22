@@ -18,6 +18,7 @@ struct BookingIntent: Sendable {
         var checks: [String: String] = [:]
         var allowMerchant=false
         var allowNote=false
+        var tags:[String:String]=[:]
     }
 
     static func validID(_ value: String) -> Bool {
@@ -84,7 +85,17 @@ struct BookingIntent: Sendable {
         }
         let merchant=try supplied("merchant",allowed:aliases.allowMerchant,limit:80)
         let note=try supplied("note",allowed:aliases.allowNote,limit:512)
-        let keys = Set(fields.keys).subtracting(["business_date", "amount_minor", "currency", "account_id", "channel","merchant","note"])
+        var ids:[String]=[]
+        if let raw=fields["tag_ids"] {
+            guard target == nil,let names=raw as? [String],(1...100).contains(names.count),
+                  Set(aliases.tags.values).count==aliases.tags.count else { throw FinanceError.denied }
+            for name in names {
+                guard Self.validID(name),let id=aliases.tags[name],!aliases.tags.values.contains(name),
+                      !ids.contains(id) else { throw FinanceError.denied }
+                ids.append(id)
+            }
+        }
+        let keys = Set(fields.keys).subtracting(["business_date", "amount_minor", "currency", "account_id", "channel","merchant","note","tag_ids"])
         let total = try amount(fields)
         let kind: Booking.Kind
         var original = ""
@@ -93,14 +104,14 @@ struct BookingIntent: Sendable {
             guard keys == ["target_account_id"], let target = aliases.funding[try id(fields, "target_account_id")],
                   target != funding else { throw FinanceError.invalid }
             manual = ManualPosting(kind: .transfer, funding: funding, date: date,
-                                   lines: [.init(account: target, minor: String(total))],note:note,privateMerchant:merchant)
+                                   lines: [.init(account: target, minor: String(total))],note:note,privateMerchant:merchant,labelIDs:ids)
             return
         case "create":
             guard let type = fields["kind"] as? String, type == "income" || type == "expense" else { throw FinanceError.invalid }
             kind = type == "income" ? .income : .expense
             if keys == ["kind", "category_id"], let target = aliases.categories[try id(fields, "category_id")] {
                 manual = ManualPosting(kind: kind, funding: funding, date: date,
-                                       lines: [.init(account: target, minor: String(total))],note:note,privateMerchant:merchant)
+                                       lines: [.init(account: target, minor: String(total))],note:note,privateMerchant:merchant,labelIDs:ids)
                 return
             }
             guard keys == ["kind", "splits"] else { throw FinanceError.invalid }
@@ -125,6 +136,6 @@ struct BookingIntent: Sendable {
             lines.append(.init(account: target, minor: String(n)))
         }
         guard remaining == 0 else { throw FinanceError.invalid }
-        manual = ManualPosting(kind: kind, funding: funding, date: date, lines: lines, note:note,original: original,privateMerchant:merchant)
+        manual = ManualPosting(kind: kind, funding: funding, date: date, lines: lines, note:note,original: original,privateMerchant:merchant,labelIDs:ids)
     }
 }

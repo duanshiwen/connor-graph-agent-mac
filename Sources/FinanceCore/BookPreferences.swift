@@ -192,10 +192,23 @@ final class PreferenceRevision: Codable, Equatable, Sendable {
 
 extension Journal {
     var preferenceHistory: [Operation] {
-        history.values.filter { $0.command.preferences != nil }.sorted { ($0.sequence ?? 0) > ($1.sequence ?? 0) }
+        history.values.filter { $0.command.preferences != nil || $0.command.changes.first?.replacement?.initialLabelIDs != nil }.sorted { ($0.sequence ?? 0) > ($1.sequence ?? 0) }
     }
     var preferences: BookPreferences {
-        preferenceHistory.first?.command.preferences?.snapshot ?? BookPreferences()
+        let revisions = preferenceHistory
+        var value = revisions.first { $0.command.preferences != nil }?.command.preferences?.snapshot ?? BookPreferences()
+        for operation in revisions.prefix(while: { $0.command.preferences == nil }).reversed() {
+            guard let row = operation.command.changes.first?.replacement, let ids = row.initialLabelIDs else { continue }
+            for id in ids {
+                value.labels?.links.append(.init(label:id, transaction:row.id, version:operation.id))
+            }
+        }
+        return value
+    }
+
+    func labelNames(for posting: Posting) -> [String] {
+        guard let ids = posting.initialLabelIDs, let labels = preferences.labels else { return [] }
+        return labels.items.filter { ids.contains($0.id) }.map(\.name)
     }
 }
 

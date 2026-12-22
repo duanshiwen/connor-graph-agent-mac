@@ -18,6 +18,19 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
     private let aliases = BookingIntent.Aliases(book: "b1", revision: "r17", funding: ["bank1": "bank"],
                                                 categories: ["food": "food", "salary": "salary"])
 
+    func testBookingLabelAliasesAreExplicitAndUnique() throws {
+        let raw=try sample().valid.replacingOccurrences(of:#""kind":"#,with:#""tag_ids":["one","two"],"kind":"#)
+        var grant=aliases
+        let a=financeID(),b=financeID()
+        XCTAssertThrowsError(try BookingIntent(Data(raw.utf8),aliases:grant,currency:.CNY))
+        grant.tags=["one":a,"two":b]
+        XCTAssertEqual(try BookingIntent(Data(raw.utf8),aliases:grant,currency:.CNY).manual?.labelIDs,[a,b])
+        for value in ["one",a,"ungranted"] {
+            let bad=raw.replacingOccurrences(of:"two",with:value)
+            XCTAssertThrowsError(try BookingIntent(Data(bad.utf8),aliases:grant,currency:.CNY))
+        }
+    }
+
     func testPrivateBookingTextRequiresSeparateGrants() async throws {
         defer { try? FileManager.default.removeItem(at:file) }
         let raw=try sample().valid.replacingOccurrences(of:#""kind":"#,with:#""merchant":"甲乙","note":"本地文字","kind":"#)

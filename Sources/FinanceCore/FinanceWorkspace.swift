@@ -668,7 +668,7 @@ struct FinanceWorkspace: View {
                 if model.form.kind == .expense, model.form.correction == nil {
                     TextField("商户（仅用于本账本分类建议）", text: $vm.form.merchant)
                     if let id=j.preferences.suggestedTag,let tag=j.preferences.labels?.items.first(where:{ $0.id==id && !$0.archived }) {
-                        Text("建议标签 "+tag.name+"，记账后可在本账本设置中核对并关联。")
+                        Text("建议标签 "+tag.name+"，请在下方自行勾选。")
                     }
                     if let suggestion = j.preferences.suggestion(for: model.form, in: j) {
                         Button("采用建议分类 · " + suggestion) {
@@ -691,6 +691,16 @@ struct FinanceWorkspace: View {
                             t.entries.contains { $0.account == model.form.counterparty && $0.amount > 0 }
                         }) { t in
                             Text(t.business_date + " · " + (t.note ?? t.id)).tag(t.id)
+                        }
+                    }
+                }
+                if model.form.correction == nil, let labels=j.preferences.labels {
+                    DisclosureGroup("本机标签 · 已选 "+String(model.form.labelIDs.count)) {
+                        ForEach(labels.items.filter { !$0.archived }) { label in
+                            Toggle(label.name,isOn:Binding(get:{ model.form.labelIDs.contains(label.id) },set:{ enabled in
+                                model.form.labelIDs.removeAll { $0 == label.id }
+                                if enabled { model.form.labelIDs.append(label.id) }
+                            })).frame(minHeight:48)
                         }
                     }
                 }
@@ -805,6 +815,7 @@ struct FinanceWorkspace: View {
                         if let t = change.replacement {
                             if change.parent != nil { Text("更正流水 " + change.txID) }
                             Text(t.business_date + " " + (t.note ?? ""))
+                            if t.initialLabelIDs != nil { LabeledContent("本机标签",value:journal.labelNames(for:t).joined(separator:"、")) }
                             if let merchant = t.privateMerchant { LabeledContent("本机商户",value:merchant) }
                             if let source = t.strong_key { Text("来源 " + source) }
                             if let original = t.original_tx_id { Text("原交易 " + original) }
