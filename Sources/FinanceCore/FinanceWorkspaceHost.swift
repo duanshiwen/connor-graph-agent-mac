@@ -53,6 +53,9 @@ package final class FinanceWorkspaceHost {
         if worker != nil {try? FinanceBackgroundRuntime.request()}
     }
     #endif
+    func injectOngoingSync(_ factory:@escaping (FinanceService)->OngoingFinanceSync) {
+        injectSync {factory($0).pipeline()}
+    }
     func injectSync(_ factory:@escaping (FinanceService)->FinanceSyncScheduler.Pipeline) {
         configureSync=factory
         if let model {model.syncPipeline=factory(model.serviceForIsolatedHost)}

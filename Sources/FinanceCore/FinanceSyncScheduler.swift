@@ -16,6 +16,7 @@ import Network
     }
     private var task: Task<Void,Never>?
     private var monitor:NWPathMonitor?
+    private var heartbeat:Task<Void,Never>?
     private var generation=UUID()
     private(set) var completed=false
     private(set) var paused=false
@@ -30,11 +31,19 @@ import Network
             guard path.status == .satisfied else{return}
             Task { @MainActor in self?.signal(.networkRestored) }
         }
+        heartbeat=Task { [weak self] in
+            while !Task.isCancelled {
+                do {try await Task.sleep(for:.seconds(60))}catch{return}
+                guard let self else{return}
+                self.signal(.refresh)
+            }
+        }
         monitor=network
         network.start(queue:DispatchQueue(label:"connor.finance.isolated-network"))
     }
     func stop() {
         monitor?.cancel();monitor=nil
+        heartbeat?.cancel();heartbeat=nil
         generation=UUID();pending=false;task?.cancel();task=nil;running=false;completed=false
     }
     /// A new grant creates a new scheduler. An authentication failure cannot
@@ -70,9 +79,12 @@ import Network
                 } catch is CancellationError { return }
                 catch {
                     guard self.generation==token else{return}
-                    guard self.pipeline.authorized(),self.pipeline.transient(error),retries<3 else {
+                    guard self.pipeline.authorized(),self.pipeline.transient(error) else {
                         self.paused=true;return
                     }
+                    // Exhausted a bounded temporary window. A later signal
+                    // continues persisted cursors without issuing a new grant.
+                    guard retries<3 else {return}
                     retries+=1
                     do { try await Task.sleep(for:.milliseconds(Int.random(in:200...400)*(1 << retries))) }
                     catch { return }

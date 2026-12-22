@@ -1283,6 +1283,35 @@ actor FinanceService {
         return verified
     }
 
+    /// Existing encrypted slots only. This pass never stages new operations or
+    /// creates business operations, and never treats a missing slot as permission.
+    /// An already approved import may persist its terminal manifest after all
+    /// original parts have receipts, under the existing batch binding.
+    func dispatchPrepared(access:ImportSendAccess,transport:SyntheticFinancePull) async throws {
+        let local=try snapshot()
+        try access.check(session,book:local.bookID,transport:transport)
+        guard let key,!recoveredLocalOnly else {throw FinanceError.denied}
+        if !(try inboxSnapshot().pendingEntities?[local.bookID] ?? []).isEmpty {
+            _ = try await sendEntity(access:access,transport:transport)
+        }
+        for id in local.history.keys.sorted() {
+            try Task.checkCancellation()
+            try session.authorized(writing:true) {}
+            try access.check(session,book:local.bookID,transport:transport)
+            let store=try PostingOutbox.Store(local:file,master:key,scope:session.scope,book:local.bookID,operation:id)
+            if FileManager.default.fileExists(atPath:store.file.path) {
+                let slot=try store.read()
+                if slot.stage != .verified {_ = try await sendPosting(id,access:access,transport:transport)}
+            }
+        }
+        for operation in local.importBatches {
+            guard let binding=operation.command.walletImport?.sendBinding else {continue}
+            let store=try ImportBatchOutbox.Store(local:file,master:key,binding:binding,operation:operation.id)
+            guard let queue=try store.read(),!queue.complete else {continue}
+            _ = try await sendImport(operation.id,access:access,transport:transport,budget:1)
+        }
+    }
+
     func sendEntity(access: ImportSendAccess, transport: SyntheticFinancePull) async throws -> PostingOutbox.Stage? {
         guard !deliveringEntities else { throw FinanceError.stale }
         return try await sendEntity(access:access,transport:transport,reviewed:nil)
