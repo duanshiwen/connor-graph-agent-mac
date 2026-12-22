@@ -18,6 +18,9 @@ struct ReportsView: View {
                     RateSelection(model: model, base: journal.ledger.currency, month: month)
                 }
                 PrivateQuestionSection(service: service, journal: journal, month: month)
+                #if FINANCE_ISOLATED_TESTS
+                DetailInferenceView(service:service,model:model,journal:journal)
+                #endif
                 ForEach(journal.reports) { report in
                     DisclosureGroup(report.inputs.month + " · " + String(report.id.prefix(8))) {
                         ReportDetail(report: report, journal: journal)

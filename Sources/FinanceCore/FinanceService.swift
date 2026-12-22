@@ -400,6 +400,11 @@ actor FinanceService {
     private let now: @Sendable () -> ContinuousClock.Instant
 
     #if FINANCE_ISOLATED_TESTS
+    private var detailAdapter:DetailAdapter?
+    private var detailReadGrant:DetailReadGrant?
+    private var detailSendGrant:DetailSendGrant?
+    private var detailDraft:DetailPreview?
+    private var detailFlight:DetailPreview?
     private var explanationAdapter: ExplanationAdapter?
     private var inferenceGrant: InferenceGrant?
     private var explanationDraft: ExplanationPreview?
@@ -416,10 +421,11 @@ actor FinanceService {
     private var frozenEvidence: FrozenEntityEvidence?
     init(isolated: Journal, file: URL, session: FinanceSession, sourceKey: SymmetricKey? = nil, testKey: SymmetricKey = SymmetricKey(size: .bits256),
           recoveredLocalOnly: Bool = false, frozen: FrozenEntityEvidence? = nil, explanation: ExplanationAdapter? = nil,
-          now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+          detail:DetailAdapter? = nil,now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.recoveredLocalOnly = recoveredLocalOnly
         frozenEvidence = frozen
         explanationAdapter = explanation
+        detailAdapter=detail
         self.session = session
         self.sourceKey = sourceKey
         self.now = now
@@ -559,6 +565,7 @@ actor FinanceService {
         selectedReference=nil
         selectedGrant=nil
         #if FINANCE_ISOLATED_TESTS
+        revokeDetailInference()
         inboxReview?.access.revoke()
         inboxReview=nil
         originalGrant=nil
@@ -4515,6 +4522,165 @@ extension FinanceService {
         else { throw FinanceError.denied }
         let output = try TestMigration.export(snapshot(), scope: session.scope, key: key, access: MigrationAccess())
         return try session.authorized(writing: true) { output }
+    }
+
+    struct DetailRow:Codable,Equatable,Sendable {
+        let date,currency,type,amount:String
+    }
+    struct DetailCandidate:Identifiable,Sendable {let id:String;let row:DetailRow}
+    struct DetailAdapter:Sendable {
+        let provider:String
+        let isolated:Bool
+        let permission:@Sendable () -> (read:UUID?,send:UUID?)
+        let explain:@Sendable ([DetailRow]) async throws -> String
+        let id=UUID()
+    }
+    final class DetailReadGrant:Sendable {
+        fileprivate let read:UUID
+        fileprivate let adapter:UUID
+        fileprivate let scope:FinanceSession.Scope
+        fileprivate let book:String
+        fileprivate init(read:UUID,adapter:UUID,scope:FinanceSession.Scope,book:String) {
+            self.read=read;self.adapter=adapter;self.scope=scope;self.book=book
+        }
+    }
+    final class DetailSendGrant:Sendable {
+        fileprivate let read:DetailReadGrant
+        fileprivate let send:UUID
+        fileprivate init(read:DetailReadGrant,send:UUID){self.read=read;self.send=send}
+    }
+    final class DetailPreview:Sendable {
+        let provider,from,until:String
+        let purpose="解释明确选中的必要流水"
+        let fields=["date","currency","type","amount"]
+        let rows:[DetailRow]
+        fileprivate let selection:[String]
+        fileprivate let grant:DetailSendGrant
+        fileprivate let revision:Int
+        fileprivate let stamp:FileStamp
+        fileprivate let expires:ContinuousClock.Instant
+        fileprivate init(provider:String,from:String,until:String,rows:[DetailRow],selection:[String],
+            grant:DetailSendGrant,revision:Int,stamp:FileStamp,expires:ContinuousClock.Instant) {
+            self.provider=provider;self.from=from;self.until=until;self.rows=rows;self.selection=selection
+            self.grant=grant;self.revision=revision;self.stamp=stamp;self.expires=expires
+        }
+    }
+    func canExplainDetails() -> Bool {
+        (try? session.authorized {
+            guard let adapter=detailAdapter else {return false}
+            return adapter.isolated && !adapter.provider.isEmpty && adapter.provider.utf8.count<=100
+        }) == true
+    }
+    func revokeDetailInference() {
+        detailReadGrant=nil;detailSendGrant=nil;detailDraft=nil;detailFlight=nil
+    }
+    private func checkedDetailRead(_ grant:DetailReadGrant) throws -> DetailAdapter {
+        try Task.checkCancellation()
+        try session.authorized {}
+        guard grant === detailReadGrant,grant.scope==session.scope,grant.book==state?.bookID,
+              let adapter=detailAdapter,adapter.isolated,adapter.id==grant.adapter,
+              adapter.permission().read==grant.read else {throw FinanceError.denied}
+        return adapter
+    }
+    func authorizeDetailReadFromNativeView() throws -> DetailReadGrant {
+        revokeDetailInference()
+        let book=try snapshot()
+        guard canExplainDetails(),let adapter=detailAdapter,let token=adapter.permission().read,token != UUID(uuidString:"00000000-0000-0000-0000-000000000000")! else {throw FinanceError.denied}
+        let grant=DetailReadGrant(read:token,adapter:adapter.id,scope:session.scope,book:book.bookID)
+        detailReadGrant=grant
+        _ = try checkedDetailRead(grant)
+        return grant
+    }
+    private func detailRow(_ item:Posting,journal:Journal) throws -> DetailRow {
+        func sum(_ entries:[Entry]) throws -> Int64 {
+            try entries.reduce(0) {value,entry in
+                let (total,overflow)=value.addingReportingOverflow(entry.amount)
+                guard !overflow else {throw FinanceError.invalid};return total
+            }
+        }
+        let expense=try sum(item.entries.filter{journal.ledger.accounts[$0.account] == .expense})
+        let income=try sum(item.entries.filter{journal.ledger.accounts[$0.account] == .income})
+        let kind:String,value:Int64
+        if expense != 0 && income==0 {kind=expense>0 ? "expense":"refund";value=expense}
+        else if income != 0 && expense==0 {kind="income";value=income}
+        else {
+            let financial=item.entries.allSatisfy{journal.ledger.accounts[$0.account] == .asset || journal.ledger.accounts[$0.account] == .liability}
+            kind=expense==0 && income==0 ? (financial ? "transfer":"adjustment"):"mixed"
+            value=try sum(item.entries.filter{$0.amount>0})
+        }
+        guard value != Int64.min else {throw FinanceError.invalid}
+        return .init(date:item.business_date,currency:journal.ledger.currency.rawValue,type:kind,amount:String(abs(value)))
+    }
+    func detailCandidates(_ grant:DetailReadGrant,from:String,until:String,offset:Int=0) throws -> [DetailCandidate] {
+        _ = try checkedDetailRead(grant)
+        guard (0...100000).contains(offset) else {throw FinanceError.invalid}
+        let journal=try snapshot()
+        // Reuse the existing date and range validator. Selection never accepts
+        // arbitrary client-provided values or crosses to another book.
+        _ = try journal.ledger.statement(from:from,until:until,liquid:journal.liquid,unknown:journal.unknown)
+        let rows=try journal.ledger.transactions.filter{$0.business_date>=from && $0.business_date<=until}
+            .sorted{($0.business_date,$0.id)<($1.business_date,$1.id)}
+            .dropFirst(offset).prefix(50)
+            .map{DetailCandidate(id:$0.id,row:try detailRow($0,journal:journal))}
+        _ = try checkedDetailRead(grant)
+        return rows
+    }
+    func authorizeDetailSendFromNativeView(_ read:DetailReadGrant) throws -> DetailSendGrant {
+        let adapter=try checkedDetailRead(read)
+        guard let token=adapter.permission().send,token != UUID(uuidString:"00000000-0000-0000-0000-000000000000")! else {throw FinanceError.denied}
+        detailDraft=nil
+        guard detailFlight==nil else {throw FinanceError.denied}
+        let grant=DetailSendGrant(read:read,send:token)
+        detailSendGrant=grant
+        return grant
+    }
+    private func checkedDetailSend(_ grant:DetailSendGrant) throws -> DetailAdapter {
+        let adapter=try checkedDetailRead(grant.read)
+        guard grant === detailSendGrant,adapter.permission().send==grant.send else {throw FinanceError.denied}
+        return adapter
+    }
+    func previewDetailInference(_ grant:DetailSendGrant,from:String,until:String,selected:[String]) throws -> DetailPreview {
+        detailDraft=nil
+        let adapter=try checkedDetailSend(grant)
+        guard detailFlight==nil,(1...20).contains(selected.count),Set(selected).count==selected.count else {throw FinanceError.invalid}
+        let wanted=Set(selected)
+        let journal=try snapshot()
+        _ = try journal.ledger.statement(from:from,until:until,liquid:journal.liquid,unknown:journal.unknown)
+        let candidates=try journal.ledger.transactions.filter{wanted.contains($0.id) && $0.business_date>=from && $0.business_date<=until}
+            .sorted{($0.business_date,$0.id)<($1.business_date,$1.id)}
+            .map{DetailCandidate(id:$0.id,row:try detailRow($0,journal:journal))}
+        guard candidates.count==selected.count else {throw FinanceError.stale}
+        let preview=DetailPreview(provider:adapter.provider,from:from,until:until,rows:candidates.map(\.row),selection:selected,
+            grant:grant,revision:journal.history.count,stamp:fileStamp,expires:now().advanced(by:.seconds(300)))
+        _ = try checkedDetailSend(grant)
+        detailDraft=preview
+        return preview
+    }
+    func cancelDetailPreview(_ preview:DetailPreview) {
+        if preview === detailDraft {detailDraft=nil;detailSendGrant=nil}
+    }
+    func cancelDetailRead(_ grant:DetailReadGrant) {if grant === detailReadGrant {revokeDetailInference()}}
+    func cancelDetailInference(_ preview:DetailPreview?=nil) {
+        if preview==nil || preview === detailDraft || preview === detailFlight {revokeDetailInference()}
+    }
+    private func checkDetailFlight(_ preview:DetailPreview) throws -> DetailAdapter {
+        let adapter=try checkedDetailSend(preview.grant)
+        let journal=try snapshot()
+        guard preview === detailFlight,preview.provider==adapter.provider,preview.revision==journal.history.count,
+              preview.stamp==fileStamp,preview.expires>now() else {throw FinanceError.stale}
+        return adapter
+    }
+    func confirmDetailInferenceFromNativeView(_ preview:DetailPreview) async throws -> String {
+        guard preview === detailDraft,detailFlight==nil else {throw FinanceError.denied}
+        detailDraft=nil;detailFlight=preview
+        defer{if detailFlight === preview {revokeDetailInference()}}
+        do {
+            let adapter=try checkDetailFlight(preview)
+            let text=try await adapter.explain(preview.rows)
+            _ = try checkDetailFlight(preview)
+            guard !text.isEmpty,text.utf8.count<=8192 else {throw FinanceError.invalid}
+            return text
+        } catch {throw FinanceError.denied}
     }
 
     // Only the synthetic test initializer accepts this adapter. There is no network fallback.
