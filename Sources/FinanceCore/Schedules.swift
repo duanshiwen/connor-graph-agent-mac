@@ -236,11 +236,28 @@ struct ScheduledPayment: Codable, Equatable, Sendable {
     var reversed: String? = nil
 }
 
-struct ScheduleRevision: Codable, Equatable, Sendable {
-    var paid: ScheduledPayment? = nil
+// Keep the immutable payment snapshot off the stack in journal previews and replay.
+final class ScheduleRevision: Codable, Equatable, Sendable {
+    let paid: ScheduledPayment?
     let previous: String?
     let schedule: PaymentSchedule
     let postingHeads: [String: String]
+
+    init(paid: ScheduledPayment? = nil, previous: String?, schedule: PaymentSchedule, postingHeads: [String:String]) {
+        self.paid = paid
+        self.previous = previous
+        self.schedule = schedule
+        self.postingHeads = postingHeads
+    }
+
+    func recording(_ payment: ScheduledPayment) -> ScheduleRevision {
+        ScheduleRevision(paid:payment, previous:previous, schedule:schedule, postingHeads:postingHeads)
+    }
+
+    static func == (lhs: ScheduleRevision, rhs: ScheduleRevision) -> Bool {
+        lhs.paid == rhs.paid && lhs.previous == rhs.previous && lhs.schedule == rhs.schedule &&
+            lhs.postingHeads == rhs.postingHeads
+    }
 }
 
 struct ScheduleReview: Sendable {
@@ -304,10 +321,10 @@ extension Journal {
                                changes: [Revision(txID: row.id, parent: heads[row.id], replacement: nil)])
         var staged = self
         _ = try staged.apply(command, sync: false, operationID: operation)
-        var revision = try staged.scheduleRevision(schedule)
-        revision.paid = ScheduledPayment(original: original, operation: operation, revision: history.count,
+        let revision = try staged.scheduleRevision(schedule)
+        let payment = ScheduledPayment(original: original, operation: operation, revision: history.count,
                                          separate: false, reversed: row.id)
-        command.schedule = revision
+        command.schedule = revision.recording(payment)
         return command
     }
 
@@ -345,9 +362,9 @@ extension Journal {
         var staged = self
         _ = try staged.apply(command, sync: false, operationID: operation)
         try schedule.apply(.match(transaction), original: original, in: staged)
-        var revision = try staged.scheduleRevision(schedule)
-        revision.paid = ScheduledPayment(original: original, operation: operation, revision: history.count, separate: separate, interest: interest, fee: fee)
-        command.schedule = revision
+        let revision = try staged.scheduleRevision(schedule)
+        let payment = ScheduledPayment(original: original, operation: operation, revision: history.count, separate: separate, interest: interest, fee: fee)
+        command.schedule = revision.recording(payment)
         return command
     }
 
