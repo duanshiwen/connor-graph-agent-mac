@@ -201,6 +201,34 @@ final class FinanceViewModel {
         }
     }
 
+    func transferDocuments() async -> [String] {
+        guard !busy,!locked,!hidden,walletEnabled else { return [] }
+        let originals=(try? await service.originalIDs()) ?? []
+        guard !locked,!hidden,walletEnabled else { return [] }
+        return originals.sorted()
+    }
+
+    func reviewTransfer(outgoing:String="",from:String="",left:String="",incoming:String="",to:String="",right:String="",undo:String?=nil) async {
+        guard !busy,!locked,!hidden,walletEnabled,let journal else { return }
+        busy=true
+        defer { busy=false }
+        message=""
+        do {
+            let command:Mutation
+            if let undo {
+                guard let pair=journal.activeBankPairs[undo] else { throw FinanceError.stale }
+                command=try journal.transferCommand(pair,request:financeID(),undo:undo)
+            } else {
+                command=try await service.bankTransfer(outgoing,from:from,left:left,incoming:incoming,to:to,right:right)
+            }
+            let draft=try await service.prepare(command)
+            guard !locked,!hidden,walletEnabled else { await service.cancel();return }
+            preview=draft
+        } catch {
+            if !locked { message="请核对两份原件的方向、日期、金额和账户，确认流水尚未被使用。" }
+        }
+    }
+
     func reviewBank(_ bank: String) async {
         guard !busy, !locked, !hidden, walletEnabled, let journal else { return }
         busy = true
@@ -850,6 +878,15 @@ struct FinanceWorkspace: View {
                 }
                 Section("待人工复核，保留不动 · \(withdrawal.review.count) 项") {
                     ForEach(withdrawal.review, id: \.self) { id in Text(id) }
+                }
+            } else if let pair=p.command.bankPair {
+                Section(p.command.changes.first?.replacement == nil ? "撤回内部转账" : "内部转账") {
+                    Text(pair.debit.day + " · " + model.money(pair.debit.amount))
+                    Text("转出 " + pair.debit.account + " · 来源 " + pair.debit.source)
+                    Text(pair.debit.original)
+                    Text("转入 " + pair.credit.account + " · 来源 " + pair.credit.source)
+                    Text(pair.credit.original)
+                    Text("只调整两个账户的余额，收支与净资产不变。撤回后保留原件和操作历史。")
                 }
             } else if let item = p.command.investment {
                 InvestmentConfirmation(model: model, journal: journal, item: item, changes: p.command.changes)

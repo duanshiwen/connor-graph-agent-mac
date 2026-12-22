@@ -1,6 +1,55 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct BankTransferReview:View {
+    let model:FinanceViewModel
+    let journal:Journal
+    @State private var originals=[String]()
+    @State private var outgoing=""
+    @State private var incoming=""
+    @State private var from=""
+    @State private var to=""
+    @State private var left=""
+    @State private var right=""
+    private var assets:[String] {
+        journal.ledger.accounts.keys.filter { journal.ledger.accounts[$0] == .asset && !journal.archived.contains($0) }.sorted()
+    }
+    @ViewBuilder private func side(_ title:String,_ document:Binding<String>,_ account:Binding<String>,_ source:Binding<String>) -> some View {
+        Picker(title+"原件",selection:document) {
+            Text("请选择").tag("")
+            ForEach(originals,id:\.self) { Text($0).tag($0) }
+        }.frame(minHeight:48)
+        Picker(title+"账户",selection:account) {
+            Text("请选择").tag("")
+            ForEach(assets,id:\.self) { Text($0).tag($0) }
+        }.frame(minHeight:48)
+        TextField(title+"银行来源标识",text:source).frame(minHeight:48)
+    }
+
+    var body:some View {
+        Section("从银行原件核对内部转账") {
+            Text("先保存两份银行 CSV 原件，每份只含一笔同日同额的人民币转账。来源标识与导入时保持一致。")
+            Button("读取已保存的原件") { Task { originals=await model.transferDocuments() } }.frame(minHeight:48)
+            if !originals.isEmpty {
+                side("转出",$outgoing,$from,$left)
+                side("转入",$incoming,$to,$right)
+                Button("预览配对") {
+                    Task { await model.reviewTransfer(outgoing:outgoing,from:from,left:left,incoming:incoming,to:to,right:right) }
+                }.frame(minHeight:48).disabled(outgoing.isEmpty || incoming.isEmpty || outgoing==incoming ||
+                    from.isEmpty || to.isEmpty || from==to || left.isEmpty || right.isEmpty)
+            }
+            let active=journal.activeBankPairs
+            ForEach(active.keys.sorted(),id:\.self) { id in
+                if let pair=active[id] {
+                    Text(pair.debit.day+" · "+pair.debit.account+" → "+pair.credit.account)
+                    Text(model.money(pair.debit.amount))
+                    Button("预览撤回配对") { Task { await model.reviewTransfer(undo:id) } }.frame(minHeight:48)
+                }
+            }
+        }
+    }
+}
+
 struct WalletImportView: View {
     @Bindable var model: FinanceViewModel
     let journal: Journal
@@ -69,6 +118,9 @@ struct WalletImportView: View {
                             }
                         }
                     }
+                }
+                if model.walletSelection == nil && journal.ledger.currency == .CNY {
+                    BankTransferReview(model:model,journal:journal)
                 }
                 if let selection = model.walletSelection {
                     Section(selection.wallet.version) {
