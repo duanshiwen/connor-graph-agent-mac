@@ -400,6 +400,9 @@ actor FinanceService {
     private let now: @Sendable () -> ContinuousClock.Instant
 
     #if FINANCE_ISOLATED_TESTS
+    private var answerReceipt:AnswerReceipt?
+    private var detailAnswerBasis:DetailPreview?
+    private var summaryAnswerBasis:ExplanationPreview?
     private var detailAdapter:DetailAdapter?
     private var detailReadGrant:DetailReadGrant?
     private var detailSendGrant:DetailSendGrant?
@@ -4529,9 +4532,6 @@ extension FinanceService {
         fileprivate init(_ claims:[AnswerEvidence.Claim]){self.claims=claims}
         var text:String {claims.map(\.text).joined(separator:"\n")}
     }
-    private var answerReceipt:AnswerReceipt?
-    private var detailAnswerBasis:DetailPreview?
-    private var summaryAnswerBasis:ExplanationPreview?
     private func clearAnswerReceipt(){answerReceipt=nil;detailAnswerBasis=nil;summaryAnswerBasis=nil}
     func answerCurrent(_ receipt:AnswerReceipt)->Bool {
         do {
@@ -4547,7 +4547,7 @@ extension FinanceService {
             } else if let p=summaryAnswerBasis {
                 guard p.grant.summary === summaryGrant,p.grant.summary.book==book.bookID,p.revision==book.history.count,
                       p.stamp==fileStamp,p.feedStamp==inboxStamp,p.expires>now(),let a=explanationAdapter,
-                      a.isolated,a.inferenceAllowed,a.id==p.provider else {throw FinanceError.denied}
+                      a.isolated,a.inferenceAllowed,a.id==p.providerID else {throw FinanceError.denied}
             } else {throw FinanceError.denied}
             return true
         } catch {clearAnswerReceipt();return false}
@@ -4782,13 +4782,13 @@ extension FinanceService {
         let facts:[AnswerEvidence.Fact]
         fileprivate let stamp:FileStamp
         fileprivate let feedStamp:FileStamp
-        fileprivate let provider:UUID
+        fileprivate let providerID:UUID
         fileprivate let revision: Int
         fileprivate let expires: ContinuousClock.Instant
         fileprivate let grant: InferenceGrant
 
         fileprivate init(_ fields: [String: String], facts:[AnswerEvidence.Fact],stamp:FileStamp,feedStamp:FileStamp,provider:UUID,grant: InferenceGrant, revision: Int, expires: ContinuousClock.Instant) {
-            self.fields = fields;self.facts=facts;self.stamp=stamp;self.feedStamp=feedStamp;self.provider=provider
+            self.fields = fields;self.facts=facts;self.stamp=stamp;self.feedStamp=feedStamp;self.providerID=provider
             self.grant = grant
             self.revision = revision
             self.expires = expires
@@ -4851,7 +4851,7 @@ extension FinanceService {
                   preview.grant === inferenceGrant, preview.grant.summary === summaryGrant,
                   preview.grant.summary.book == state?.bookID, preview.revision == state?.history.count,
                   preview.expires > now(),preview.stamp==fileStamp,preview.feedStamp==inboxStamp,let adapter = explanationAdapter,
-                  adapter.isolated, adapter.inferenceAllowed,adapter.id==preview.provider else { throw FinanceError.denied }
+                  adapter.isolated, adapter.inferenceAllowed,adapter.id==preview.providerID else { throw FinanceError.denied }
             return adapter
         }
     }
