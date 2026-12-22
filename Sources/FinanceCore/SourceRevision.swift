@@ -171,8 +171,9 @@ extension FrozenEntityEvidence.Audit {
                     continue
                 }
                 if edit.body.changes.count>1 {
+                    let renaming=edit.body.changes.allSatisfy { $0[1]=="account" || $0[1]=="category" }
                     guard !blocked,unresolved.isEmpty,edit.kind=="entity.write",edit.body.changes.count<=64,
-                          edit.body.changes.allSatisfy({ ($0[1]=="posting" || $0[1]=="budget") && !$0[2].isEmpty && $0[2]==current[$0[0]] }),
+                          edit.body.changes.allSatisfy({ (renaming || $0[1]=="posting" || $0[1]=="budget") && !$0[2].isEmpty && $0[2]==current[$0[0]] }),
                           edit.dependencies.allSatisfy(operations.contains),
                           operations.insert(edit.op_id).inserted,commands.insert(edit.command_id).inserted
                     else { throw FinanceError.corrupt }
@@ -181,7 +182,14 @@ extension FrozenEntityEvidence.Audit {
                     let result=try EntityStream.replay(prefix + [bytes],book:journal.bookID)
                     let transactions=try EntityLedger(result).ledger.transactions
                     let expected:EntityStream.Edit
-                    if edit.body.changes.allSatisfy({ $0[1]=="budget" }) {
+                    if renaming {
+                        let names=try edit.body.changes.map { row -> [String] in
+                            let fields=try JSONDecoder().decode([String].self,from:Data(row[3].utf8))
+                            guard fields.count==4 else { throw FinanceError.invalid }
+                            return [fields[0],fields[2]]
+                        }
+                        expected=try EntityEntry.rename(prior,book:journal.bookID,names:names)
+                    } else if edit.body.changes.allSatisfy({ $0[1]=="budget" }) {
                         let plans=try edit.body.changes.map { try JSONDecoder().decode([String].self,from:Data($0[3].utf8)) }
                         expected=try EntityEntry.reviseBudgets(prior,book:journal.bookID,plans:plans)
                     } else if let plan=edit.body.changes.first(where:{ $0[1]=="budget" }) {

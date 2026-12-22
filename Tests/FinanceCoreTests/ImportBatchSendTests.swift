@@ -1473,6 +1473,39 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,true)
     }
 
+    func testJointChartRenameRequiresEveryAffectedAccountAndCategory() throws {
+        let book=seed.bookID
+        func encode(_ e:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(e) }
+        let setup=try EntityEntry(kind:.setup).edit(EntityStream.replay([],book:book),journal:seed)
+        let first=try encode(setup)
+        let chart=try EntityStream.replay([first],book:book)
+        let names="bank,工资卡\nfood,餐费"
+        let edit=try EntityEntry.rename(chart,book:book,text:names)
+        XCTAssertEqual(edit.parents,[setup.op_id])
+        XCTAssertTrue(edit.dependencies.isEmpty)
+        let changed=try EntityStream.replay([first,encode(edit)],book:book)
+        XCTAssertThrowsError(try EntityEntry.rename(changed,book:book,text:names))
+        XCTAssertThrowsError(try EntityEntry.rename(chart,book:book,text:"bank,主卡\nbank,生活卡"))
+        let again=try EntityEntry.rename(changed,book:book,text:"bank,主卡\nfood,聚餐")
+        XCTAssertEqual(again.dependencies,[setup.op_id])
+        let next=try EntityStream.replay([encode(again),first,encode(edit)],book:book)
+        XCTAssertEqual(try EntityLedger(next).names["food"],"聚餐")
+        let rival=try EntityEntry(kind:.expenseClass,funding:"food",other:"伙食").edit(chart,journal:seed)
+        let inputs=try [setup,edit,rival].map(encode)
+        let fork=try EntityStream.replay(inputs,book:book)
+        let food=rival.affected_ids[0]
+        let bank=try XCTUnwrap(edit.affected_ids.first(where:{ $0 != food }))
+        XCTAssertEqual(fork.linked(food),[bank,food])
+        XCTAssertThrowsError(try fork.combine([food:rival.op_id],book:book))
+        let vote=try fork.combine([food:rival.op_id,bank:edit.op_id],book:book)
+        let result=try EntityStream.replay([encode(vote)]+inputs,book:book)
+        XCTAssertEqual(try EntityLedger(result).names["bank"],"工资卡")
+        XCTAssertEqual(try EntityLedger(result).names["food"],"伙食")
+        let other=try EntityEntry.rename(chart,book:book,text:"bank,副卡\nfood,午饭")
+        let both=try EntityStream.replay([first,encode(edit),encode(other)],book:book)
+        XCTAssertThrowsError(try both.combine([bank:edit.op_id,food:other.op_id],book:book))
+    }
+
     func testBudgetGroupFreezesBothPlansAndRequiresCompleteChoice() throws {
         let book=seed.bookID
         func encode(_ edit:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(edit) }

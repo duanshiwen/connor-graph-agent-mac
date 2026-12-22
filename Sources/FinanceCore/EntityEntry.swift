@@ -84,6 +84,43 @@ struct EntityEntry: Sendable {
         return rows.map { $0.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) } }
     }
 
+    static func rename(_ view:EntityStream,book:String,text:String) throws -> EntityStream.Edit {
+        guard text.utf8.count<=64000 else { throw FinanceError.invalid }
+        let lines=text.replacingOccurrences(of:"\r\n",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:"\n")
+        return try rename(view,book:book,names:lines.map { $0.split(separator:",",maxSplits:1,omittingEmptySubsequences:false).map(String.init) })
+    }
+
+    static func rename(_ view:EntityStream,book:String,names:[[String]]) throws -> EntityStream.Edit {
+        guard (2...64).contains(names.count),view.conflicts.isEmpty,view.waiting.isEmpty else { throw FinanceError.invalid }
+        _=try EntityLedger(view)
+        var chart=[String:(String,EntityStream.Cell,[String])]()
+        var refs=Set<String>()
+        for (id,cell) in view.values {
+            if cell.kind=="preference" { refs.insert(cell.operation) }
+            guard cell.kind=="account" || cell.kind=="category" else { continue }
+            let fields=try JSONDecoder().decode([String].self,from:Data(cell.value.utf8))
+            guard fields.count==4 else { throw FinanceError.invalid }
+            chart[fields[0]]=(id,cell,fields)
+        }
+        var rows=[[String]](),ids=Set<String>(),parents=Set<String>()
+        for pair in names {
+            guard pair.count==2,let (id,cell,old)=chart[pair[0]],ids.insert(id).inserted,
+                  view.heads[id]==[cell.operation],old[3]=="open",old[2] != pair[1],
+                  !pair[1].trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  pair[1].rangeOfCharacter(from:.controlCharacters)==nil,
+                  pair[1].utf8.elementsEqual(pair[1].precomposedStringWithCanonicalMapping.utf8)
+            else { throw FinanceError.invalid }
+            var fields=old
+            fields[2]=pair[1]
+            let value=try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
+            rows.append([id,cell.kind,cell.operation,value])
+            parents.insert(cell.operation)
+        }
+        return .init(schema_version:"1",rules_version:"1",book_id:book,op_id:financeID(),command_id:financeID(),
+                     kind:"entity.write",affected_ids:ids.sorted(),parents:parents.sorted(),
+                     dependencies:refs.subtracting(parents).sorted(),body:.init(changes:rows.sorted { $0[0]<$1[0] }))
+    }
+
     static func reviseBudgets(_ view:EntityStream,book:String,plans:[[String]]) throws -> EntityStream.Edit {
         guard (2...64).contains(plans.count) else { throw FinanceError.invalid }
         let ledger=try EntityLedger(view)

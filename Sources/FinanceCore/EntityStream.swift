@@ -504,7 +504,7 @@ struct EntityStream: Equatable, Sendable {
         let selected=Set(edit.affected_ids)
         guard edit.dependencies.isEmpty,!selected.isDisjoint(with:conflicts),
               let first=edit.affected_ids.first,linked(first)==selected else { throw FinanceError.stale }
-        let postings=edit.body.changes.filter { $0[1]=="posting" || $0[1]=="budget" }
+        let postings=edit.body.changes.filter { ["posting","budget","account","category"].contains($0[1]) }
         for group in Dictionary(grouping:postings,by:{ $0[2] }).values where group.count>1 {
             guard let ids=heads[group[0][0]],ids.contains(where:{ op in
                 group.allSatisfy { options[$0[0]]?[op]?.value==$0[3] }
@@ -530,7 +530,8 @@ struct EntityStream: Equatable, Sendable {
         }
         let postings=changes.filter { $0[1]=="posting" || $0[1]=="budget" }
         guard parents.count<=4096,changes.count<=64 || postings.count==changes.count else { throw FinanceError.invalid }
-        for group in Dictionary(grouping:postings,by:{ $0[2] }).values {
+        let linkedRows=changes.filter { ["posting","budget","account","category"].contains($0[1]) }
+        for group in Dictionary(grouping:linkedRows,by:{ $0[2] }).values {
             guard Set(group.compactMap { selected[$0[0]] }).count==1 else { throw FinanceError.stale }
         }
         return Edit(schema_version: "1", rules_version: "1", book_id: book, op_id: financeID(),
@@ -716,7 +717,20 @@ struct EntityStream: Equatable, Sendable {
             if edges[id]!.contains(where: { ops[$0] == nil || view.waiting.contains($0) }) {
                 view.waiting.insert(id)
             } else {
-                for row in ops[id]!.body.changes {
+                let operation=ops[id]!
+                let renaming=operation.kind=="entity.write" && operation.affected_ids.count>1 && !operation.parents.isEmpty &&
+                    operation.body.changes.allSatisfy { ($0[1]=="account" || $0[1]=="category") && $0[3].hasPrefix("[") }
+                if renaming {
+                    var past=Set<String>(),todo=Array(edges[id] ?? []),pref=Set<String>()
+                    while let next=todo.popLast() {
+                        guard past.insert(next).inserted else { continue }
+                        todo.append(contentsOf:edges[next] ?? [])
+                        if ops[next]!.body.changes.contains(where:{ $0[1]=="preference" }) { pref.insert(next) }
+                    }
+                    guard pref.count==1,operation.dependencies.map(root)==pref.subtracting(operation.parents.map(root)).sorted()
+                    else { throw FinanceError.invalid }
+                }
+                for row in operation.body.changes {
                     if ["account","category","mapping","rule","preference"].contains(row[1]) {
                         var binding = [String]()
                         if row[3].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") {
@@ -741,6 +755,12 @@ struct EntityStream: Equatable, Sendable {
                     for p in ps {
                         guard lookup(p,row[0])?[1] == row[1]
                         else { throw FinanceError.invalid }
+                    }
+                    if renaming {
+                        guard ps.count==1,let prior=lookup(ps[0],row[0]),prior[3] != row[3] else { throw FinanceError.invalid }
+                        let old=try JSONDecoder().decode([String].self,from:Data(prior[3].utf8))
+                        let next=try JSONDecoder().decode([String].self,from:Data(row[3].utf8))
+                        guard old.count==4,next.count==4,old[3]=="open",next[3]=="open" else { throw FinanceError.invalid }
                     }
                     if row[1]=="proof" {
                         let proof=try EntityProof(book,row[0],row[3])
@@ -906,7 +926,7 @@ struct EntityStream: Equatable, Sendable {
                 }
                 guard let vote=ops[id] else { throw FinanceError.corrupt }
                 let inherited=checkWide && vote.parents.contains { linkedHistory.contains(root($0)) }
-                if inherited || (vote.affected_ids.count>1 && vote.body.changes.contains(where:{ $0[1]=="posting" || $0[1]=="budget" })) {
+                if inherited || renaming || (vote.affected_ids.count>1 && vote.body.changes.contains(where:{ $0[1]=="posting" || $0[1]=="budget" })) {
                     linkedHistory.insert(id)
                 }
                 if checkWide,vote.kind=="entity.resolve",vote.affected_ids.count>64 || inherited {
