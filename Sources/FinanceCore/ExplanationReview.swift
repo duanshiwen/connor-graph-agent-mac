@@ -28,11 +28,14 @@ struct ExplanationReview: View {
                     Section("仅本次发送 · 金额为最小货币单位") {
                         LabeledContent("目标", value: preview.provider)
                         LabeledContent("用途", value: preview.purpose)
-                        ForEach(preview.fields.keys.sorted(), id: \.self) { key in
+                        ForEach(preview.fields.keys.filter{$0 != "facts"}.sorted(), id: \.self) { key in
                             LabeledContent(key, value: preview.fields[key] ?? "")
                         }
                     }
-                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt,onInvalid:{self.receipt=nil})}
+                    ForEach(preview.facts,id:\.ref) {fact in
+                        Text(fact.ref+" · "+fact.field+" · "+fact.currency+" "+fact.amount_minor+"（最小单位）")
+                    }
+                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt,onInvalid:{self.receipt=nil;dismissed=true})}
                     if !finished {
                         Button("确认仅发送以上字段") {
                             finished = true
@@ -46,6 +49,13 @@ struct ExplanationReview: View {
                     }
                     Button("关闭并清除", role: .cancel) { cancel() }.frame(minHeight: 48)
                 }
+            }
+        }
+        .task {
+            while !Task.isCancelled && !dismissed {
+                let valid=await service.explanationCurrent(preview)
+                if !valid {cancel();return}
+                try? await Task.sleep(for:.milliseconds(250))
             }
         }
         .privacySensitive()

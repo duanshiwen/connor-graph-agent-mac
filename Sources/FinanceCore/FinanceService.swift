@@ -4691,7 +4691,7 @@ extension FinanceService {
         // Reuse the existing date and range validator. Selection never accepts
         // arbitrary client-provided values or crosses to another book.
         _ = try ledger.statement(from:from,until:until,liquid:[])
-        let rows=try ledger.transactions.filter{$0.business_date>=from && $0.business_date<=until}
+        let rows=try ledger.transactions.filter{$0.business_date>=from && $0.business_date<until}
             .sorted{($0.business_date,$0.id)<($1.business_date,$1.id)}
             .dropFirst(offset).prefix(50)
             .map{DetailCandidate(id:$0.id,row:try detailRow($0,ledger:ledger))}
@@ -4719,7 +4719,7 @@ extension FinanceService {
         let wanted=Set(selected)
         let journal=try snapshot(),ledger=try detailLedger(grant.read)
         _ = try ledger.statement(from:from,until:until,liquid:[])
-        let candidates=try ledger.transactions.filter{wanted.contains($0.id) && $0.business_date>=from && $0.business_date<=until}
+        let candidates=try ledger.transactions.filter{wanted.contains($0.id) && $0.business_date>=from && $0.business_date<until}
             .sorted{($0.business_date,$0.id)<($1.business_date,$1.id)}
             .map{DetailCandidate(id:$0.id,row:try detailRow($0,ledger:ledger))}
         guard candidates.count==selected.count else {throw FinanceError.stale}
@@ -4795,8 +4795,26 @@ extension FinanceService {
         }
     }
 
+    func canExplainSummaries()->Bool {
+        (try? session.authorized {explanationAdapter?.isolated==true && explanationAdapter?.inferenceAllowed==true}) == true
+    }
+    func explanationCurrent(_ preview:ExplanationPreview)->Bool {
+        do {
+            _ = try snapshot()
+            if summaryAnswerBasis === preview,let receipt=answerReceipt {return answerCurrent(receipt)}
+            return try session.authorized {
+                guard preview === explanationDraft || preview === explanationFlight,
+                      preview.grant === inferenceGrant,preview.grant.summary === summaryGrant,
+                      preview.grant.summary.book==state?.bookID,preview.revision==state?.history.count,
+                      preview.stamp==fileStamp,preview.feedStamp==inboxStamp,preview.expires>now(),
+                      let adapter=explanationAdapter,adapter.isolated,adapter.inferenceAllowed,
+                      adapter.id==preview.providerID else {return false}
+                return true
+            }
+        } catch {return false}
+    }
     func cancelExplanation(_ preview: ExplanationPreview) {
-        if preview === explanationDraft || preview === explanationFlight { revokeInference() }
+        if preview === explanationDraft || preview === explanationFlight || preview === summaryAnswerBasis { revokeInference() }
     }
 
     func revokeInference(preservingAnswer:Bool=false) {

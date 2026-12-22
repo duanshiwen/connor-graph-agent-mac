@@ -60,7 +60,7 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
         let adapter=FinanceService.DetailAdapter(provider:"synthetic provider",isolated:true,permission:{permission.get()},explain:{await recorder.answer($0)})
         let (service,_)=try make(adapter)
         let read=try await service.authorizeDetailReadFromNativeView()
-        let candidates=try await service.detailCandidates(read,from:"2024-02-01",until:"2024-02-29")
+        let candidates=try await service.detailCandidates(read,from:"2024-02-01",until:"2024-03-01")
         XCTAssertEqual(candidates.count,23)
         do {_ = try await service.authorizeDetailSendFromNativeView(read);XCTFail("read opened send")}catch{}
         let calls=await recorder.calls
@@ -71,10 +71,12 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
         let adapter=FinanceService.DetailAdapter(provider:"synthetic provider",isolated:true,permission:{permission.get()},explain:{await recorder.answer($0)})
         let (service,ids)=try make(adapter)
         let read=try await service.authorizeDetailReadFromNativeView()
+        let exclusive=try await service.detailCandidates(read,from:"2024-02-01",until:"2024-02-29")
+        XCTAssertTrue(exclusive.isEmpty,"exclusive cutoff must omit the February 29 rows")
         let send=try await service.authorizeDetailSendFromNativeView(read)
-        do {_ = try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-02-29",selected:Array(ids.prefix(21)));XCTFail("too many rows")}catch{}
-        do {_ = try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-02-29",selected:[ids[0],ids[0]]);XCTFail("duplicate selection")}catch{}
-        let preview=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-02-29",selected:Array(ids.prefix(2)))
+        do {_ = try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-03-01",selected:Array(ids.prefix(21)));XCTFail("too many rows")}catch{}
+        do {_ = try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-03-01",selected:[ids[0],ids[0]]);XCTFail("duplicate selection")}catch{}
+        let preview=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-03-01",selected:Array(ids.prefix(2)))
         XCTAssertEqual(preview.rows.count,2)
         XCTAssertEqual(preview.provider,"synthetic provider")
         let result=try await service.confirmDetailInferenceFromNativeView(preview)
@@ -97,7 +99,7 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
         let adapter=FinanceService.DetailAdapter(provider:"synthetic provider",isolated:true,permission:{permission.get()},explain:{await recorder.answer($0)})
         let (service,ids)=try make(adapter)
         let read=try await service.authorizeDetailReadFromNativeView(),send=try await service.authorizeDetailSendFromNativeView(read)
-        let preview=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-02-29",selected:[ids[0]])
+        let preview=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-03-01",selected:[ids[0]])
         let book=try await service.snapshot()
         let row=Posting(id:financeID(),business_date:"2024-02-29",entries:try [Entry("food",1),Entry("bank",-1)])
         let ticket=try await service.prepare(.init(requestID:financeID(),bookID:book.bookID,currency:.CNY,changes:[.init(txID:row.id,parent:nil,replacement:row)]))
@@ -112,7 +114,7 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
             let adapter=FinanceService.DetailAdapter(provider:"synthetic provider",isolated:true,permission:{permission.get()},explain:{try await gate.answer($0)})
             let (service,ids)=try make(adapter,clock:clock)
             let read=try await service.authorizeDetailReadFromNativeView(),send=try await service.authorizeDetailSendFromNativeView(read)
-            let preview=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-02-29",selected:[ids[0]])
+            let preview=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-03-01",selected:[ids[0]])
             let work=Task {try await service.confirmDetailInferenceFromNativeView(preview)}
             await gate.wait()
             switch kind {

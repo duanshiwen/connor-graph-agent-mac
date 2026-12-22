@@ -15,6 +15,35 @@ final class AnswerEvidenceTests:XCTestCase,@unchecked Sendable {
         XCTAssertThrowsError(try AnswerEvidence.parse(String(repeating:" ",count:8193),facts:facts))
         XCTAssertEqual(try AnswerEvidence.parse(AnswerEvidence.localResponse(facts),facts:facts).map(\.amount),facts.map(\.amount_minor))
     }
+    private actor SummaryRecorder {
+        var requests=[[String:String]]()
+        func reply(_ fields:[String:String])->String {requests.append(fields);return #"["CNFA0001",[["value",["f1"]]]]"#}
+    }
+    func testSummaryEntryUsesIndependentGrantAndReadOnlyMetricEvidence()async throws {
+        let recorder=SummaryRecorder()
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let tx=Posting(id:financeID(),business_date:"2024-02-01",entries:try [Entry("food",3800),Entry("bank",-3800)],note:"private-summary-note")
+        _ = try journal.apply(.init(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[.init(txID:tx.id,parent:nil,replacement:tx)]),sync:false)
+        let session=try FinanceSession(scope:.init(owner:"42",device:financeID(),session:"summary",epoch:"1",generation:1),foreground:true,unlocked:true,writable:false)
+        let adapter=FinanceService.ExplanationAdapter(isolated:true,inferenceAllowed:true){await recorder.reply($0)}
+        let service=FinanceService(isolated:journal,file:FileManager.default.temporaryDirectory.appendingPathComponent(financeID()),session:session,explanation:adapter)
+        let available=await service.canExplainSummaries();XCTAssertTrue(available)
+        let detail=await service.canExplainDetails();XCTAssertFalse(detail)
+        let read=try await service.authorizeSummaryFromNativeView(scope:session.scope,book:journal.bookID)
+        let send=try await service.authorizeInferenceFromNativeView(read)
+        let preview=try await service.previewExplanation(send,from:"2024-02-01",until:"2024-02-02",metrics:[.expense])
+        let before=await recorder.requests;XCTAssertTrue(before.isEmpty)
+        let active=await service.explanationCurrent(preview);XCTAssertTrue(active)
+        _ = try await service.confirmExplanationFromNativeView(preview)
+        let receiptValue=await service.currentAnswerReceipt();let receipt=try XCTUnwrap(receiptValue)
+        let basis=await service.answerBasis(receipt,index:0);XCTAssertTrue(basis?.contains("3800") == true)
+        XCTAssertFalse(basis?.contains(tx.id) == true);XCTAssertFalse(basis?.contains("private-summary-note") == true)
+        do {_ = try await service.confirmExplanationFromNativeView(preview);XCTFail("summary send replayed")}catch{}
+        let requests=await recorder.requests;XCTAssertEqual(requests.count,1)
+        XCTAssertEqual(Set(requests[0].keys),["from","until","currency","expense","answer_protocol","facts"])
+        session.revoke();let stale=await service.explanationCurrent(preview);XCTAssertFalse(stale)
+        let revoked=await service.answerBasis(receipt,index:0);XCTAssertNil(revoked)
+    }
     private final class Permission:@unchecked Sendable {
         let lock=NSLock();var read:UUID?=UUID();let send=UUID()
         func get()->(read:UUID?,send:UUID?){lock.withLock{(read,send)}}

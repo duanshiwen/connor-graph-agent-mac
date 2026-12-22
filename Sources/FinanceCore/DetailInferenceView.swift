@@ -24,7 +24,7 @@ struct DetailInferenceView:View {
                 Section("明细推理 · 仅本次") {
                     Text("读取与发送分别授权。最多选择20笔，仅发送日期、币种、交易类型和最小单位金额，不发送内部标识、备注、商户或附件。")
                     TextField("起始日期 YYYY-MM-DD",text:$from).frame(minHeight:48).disabled(running)
-                    TextField("截止日期 YYYY-MM-DD",text:$until).frame(minHeight:48).disabled(running)
+                    TextField("截止日期（不含） YYYY-MM-DD",text:$until).frame(minHeight:48).disabled(running)
                     if read==nil {
                         Button("授权本次读取候选流水") {load()}.frame(minHeight:48).disabled(running)
                     } else {
@@ -62,7 +62,7 @@ struct DetailInferenceView:View {
         }
         .task {
             from=journal.ledger.transactions.map(\.business_date).min() ?? ""
-            until=journal.ledger.transactions.map(\.business_date).max() ?? ""
+            until=""
             available=await service.canExplainDetails()
         }
         .onChange(of:[from,until]) {_,_ in clear()}
