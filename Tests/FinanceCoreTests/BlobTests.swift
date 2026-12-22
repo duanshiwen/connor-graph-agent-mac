@@ -105,6 +105,28 @@ final class BlobTests: XCTestCase, @unchecked Sendable {
         let ids = try await service.originalIDs()
         XCTAssertEqual(ids.count, 1)
         XCTAssertEqual(calls, 4)
+        let table=Data("日期,金额,方向,开票方编号,凭证编号\r\n2024-02-29,38.00,支出,A-1,XYZ\r\n".utf8)
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"receipt-pair-v1",withExtension:"json"))
+        let fixtures=try JSONDecoder().decode([String:Data].self,from:Data(contentsOf:url))
+        let sheet=try XCTUnwrap(fixtures["valid"])
+        func attachment(_ bytes:Data,_ filename:String,_ mime:String) throws -> FinanceSelectedMail {
+            try FinanceSelectedMail(owner:"42",epoch:"1",sessionID:"s",mailbox:"test@example.invalid",
+                    sender:"test@example.invalid",date:Date(),book:journal.bookID,filename:filename,mime:mime,
+                    size:bytes.count,sha256:Data(SHA256.hash(data:bytes))) { bytes }
+        }
+        for (bytes,name,mime) in [(table,"row.csv","text/csv"),(sheet,"row.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")] {
+            let mail=try attachment(bytes,name,mime)
+            let review=try await service.authorizeSelectedMail(mail)
+            mail.revoke()
+            do { try await service.confirmSelectedMail(mail,id:review.id);XCTFail() } catch {}
+            await service.revokeSelectedMail(mail)
+            let selected=try attachment(bytes,name,mime)
+            let draft=try await service.authorizeSelectedMail(selected)
+            try await service.confirmSelectedMail(selected,id:draft.id)
+        }
+        do { _=try await service.authorizeSelectedMail(attachment(sheet,"row.csv","text/csv"));XCTFail() } catch {}
+        let after=try await service.originalIDs()
+        XCTAssertEqual(after.count,3)
     }
 
     @MainActor

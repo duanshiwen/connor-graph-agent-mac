@@ -158,7 +158,7 @@ public final class FinanceSelectedMail: @unchecked Sendable {
         guard (1...(16 << 20)).contains(size), sha256.count == 32, !book.isEmpty,
               !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, filename.utf8.count <= 255,
               filename.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil,
-              ["image/png","image/jpeg","application/pdf","text/plain"].contains(mime) else { throw FinanceError.invalid }
+              ["image/png","image/jpeg","application/pdf","text/plain","text/csv","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"].contains(mime) else { throw FinanceError.invalid }
         self.owner = owner
         self.epoch = epoch
         self.sessionID = sessionID
@@ -176,6 +176,10 @@ public final class FinanceSelectedMail: @unchecked Sendable {
         case "image/jpeg" where data.starts(with: [255,216,255]): break
         case "image/png" where data.starts(with: [137,80,78,71,13,10,26,10]): break
         case "application/pdf" where data.starts(with: Data("%PDF-".utf8)): break
+        case "text/csv" where file.name.lowercased().hasSuffix(".csv") && !data.starts(with:[80,75,3,4]):
+            _=try ReceiptPair.table(data)
+        case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" where file.name.lowercased().hasSuffix(".xlsx") && data.starts(with:[80,75,3,4]):
+            _=try ReceiptPair.table(data)
         case "text/plain" where !data.contains(0) && String(data: data, encoding: .utf8) != nil: break
         default: throw FinanceError.invalid
         }
