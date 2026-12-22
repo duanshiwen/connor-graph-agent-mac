@@ -39,6 +39,16 @@ final class MonthCycleTests: XCTestCase, @unchecked Sendable {
             return FinanceService(isolated: seed, file: folder.appendingPathComponent(device), session: session, sourceKey: SymmetricKey(size: .bits256))
         }
         let origin = try open("origin")
+        let marker="local-private-"+financeID()
+        let subject=origin.session.scope
+        let mail=FinanceSelectedMail(owner:subject.owner,epoch:subject.epoch,sessionID:subject.session,
+                                      mailbox:"test@example.invalid",sender:"sender@example.invalid",date:Date()) { marker }
+        let review=try await origin.authorizeSelectedMail(mail)
+        mail.revoke()
+        await origin.revokeSelectedMail(mail)
+        do { try await origin.confirmSelectedMail(mail,id:review.id);XCTFail() } catch {}
+        let originalIDs=try await origin.originalIDs()
+        XCTAssertTrue(originalIDs.isEmpty)
         var documents = [String]()
         for label in ["synthetic-receipt-A","synthetic-receipt-B"] {
             let file = try await origin.prepareOriginal(Data(label.utf8))
@@ -96,10 +106,46 @@ final class MonthCycleTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(revised.statement.expense, 13400)
         XCTAssertEqual(revised.statement.balances["broker"], 5000)
         XCTAssertEqual(revised.statement.balances["securities"], 6120)
+        let denied=await origin.requestSummary(scope:subject,book:seed.bookID,grant:nil)
+        XCTAssertEqual(denied.status.rawValue,"SCOPE_DENIED")
+        let consent=try await origin.authorizeSummaryFromNativeView(scope:subject,book:seed.bookID)
+        let card=await origin.requestSummary(scope:subject,book:seed.bookID,grant:consent)
+        let ref=try XCTUnwrap(card.card_ref)
+        let answer=try await origin.summaryForNativeView(ref,scope:subject,book:seed.bookID,grant:consent)
+        XCTAssertEqual(answer.expense,13400)
+        await origin.revokeSummaryAccess()
+        do { _=try await origin.summaryForNativeView(ref,scope:subject,book:seed.bookID,grant:consent);XCTFail() } catch {}
+        let blocked=await origin.requestBooking(Data(marker.utf8),scope:subject,grant:nil)
+        XCTAssertEqual(blocked.status,"DENIED")
+        for raw in try [JSONEncoder().encode(card),JSONEncoder().encode(blocked),JSONEncoder().encode(denied)] {
+            let fields=try XCTUnwrap(JSONSerialization.jsonObject(with:raw) as? [String:String])
+            XCTAssertTrue(Set(fields.keys).isSubset(of:["action","status","card_ref"]))
+            for token in [marker,seed.bookID]+documents { XCTAssertNil(raw.range(of:Data(token.utf8))) }
+        }
         let draft = try await origin.beginLocalBackup(includingOriginals: true)
         let archive = try await origin.confirmLocalBackup(id: draft.id,reentered: draft.material)
         await origin.lock()
-        let fresh = try open("fresh")
+        let fresh = try open(financeID())
+        let identity=fresh.session.scope
+        let barrier=try IsolatedEpoch(scope:identity,file:folder.appendingPathComponent("epoch"),key:SymmetricKey(size:.bits256),current:{ identity })
+        try fresh.session.bind(barrier)
+        let signer=Curve25519.Signing.PrivateKey()
+        let network=SyntheticFinancePull(scope:identity,signer:signer) { request in
+            if request.path.hasSuffix("/challenge") {
+                return try JSONSerialization.data(withJSONObject:["code":0,"data":["userId":"42","challenge":financeID(),"epoch":"1"]])
+            }
+            XCTAssertNotNil(request.headers["X-Finance-Signature"])
+            if request.path.hasSuffix("/reset") {
+                return try JSONSerialization.data(withJSONObject:["code":0,"data":["epoch":"2","receipt":financeID()]])
+            }
+            guard request.path.contains("/pull?") else { throw FinanceError.invalid }
+            return Data(#"{"code":0,"data":{"records":[],"nextCursor":"0","highWater":"0","hasMore":false}}"#.utf8)
+        }
+        let receiving=try SyntheticInboxAccess(session:fresh.session,activeDeviceKey:signer.publicKey.rawRepresentation,
+                                                transport:network,receiveAllowed:true)
+        let receive=try await fresh.reviewInbox(receiving)
+        _=try await fresh.confirmInbox(receive.ticket,access:receiving)
+        receiving.revoke()
         let restore = try await fresh.prepareReadOnlyRestore(archive,material: draft.material)
         XCTAssertEqual(restore.preview.operationCount, 21)
         XCTAssertEqual(restore.preview.originalIDs?.sorted(), documents.sorted())
@@ -149,6 +195,10 @@ final class MonthCycleTests: XCTestCase, @unchecked Sendable {
         try await reopened.close()
         let empty = try await fresh.snapshot()
         XCTAssertTrue(empty.history.isEmpty)
+        let reset=try barrier.preview()
+        _=try await barrier.confirm(reset,confirmation:"CLEAR FINANCE",transport:network,reauthenticate:{ "synthetic" })
+        do { _=try await fresh.snapshot();XCTFail() } catch FinanceError.locked {}
+        do { _=try await fresh.previewLocalBackup(archive,material:draft.material);XCTFail() } catch {}
     }
 
     func testMonthCycleAcrossEncryptedReopenAndReadOnlyRecovery() async throws {
