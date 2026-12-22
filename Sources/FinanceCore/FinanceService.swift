@@ -1400,7 +1400,7 @@ actor FinanceService {
     func retryOriginalRetirements(access:ImportSendAccess,transport:SyntheticFinancePull) async throws {
         let book=try snapshot().bookID
         try access.check(session,book:book,transport:transport)
-        let pending=try retirementState().pending.filter{!$0.remoteDeleted}
+        let pending=try retirementState().pending.filter{!$0.remoteDeleted && $0.marker.device==session.scope.device}
         for original in pending {
             let packet=original.packet
             guard let key=access.keys[packet.envelope.keyVersion] else {throw FinanceError.denied}
