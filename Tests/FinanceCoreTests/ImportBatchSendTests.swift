@@ -1374,6 +1374,52 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.close()
     }
 
+    func testMaximumLinkedVoteSurvivesEncryptionAndRejectsAnExtraMember() throws {
+        let book=seed.bookID
+        let empty=try EntityStream.replay([],book:book)
+        let first=try EntityEntry(kind:.setup).edit(empty,journal:seed)
+        var raw=[try JSONEncoder().encode(first)]
+        let start=try EntityStream.replay(raw,book:book)
+        func plan(_ value:Int)->[String] { ["food","2024-02","none","80",String(value)] }
+        let budget=try EntityEntry.budget(start,book:book,fields:plan(100))
+        let key=budget.affected_ids[0]
+        raw.append(try JSONEncoder().encode(budget))
+        var ids=[String]()
+        for _ in 0..<4096 {
+            let row=try EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"1").edit(start,journal:seed)
+            ids.append(row.affected_ids[0])
+            raw.append(try JSONEncoder().encode(row))
+        }
+        let base=try EntityStream.replay(raw,book:book)
+        var chosen=[String:String]()
+        for i in 0..<65 {
+            let group=ids[(i*63)..<((i+1)*63)]
+            let edit=try EntityEntry.revisedBudget(base,journal:seed,fields:plan(200+i),cancel:group.joined(separator:","))
+            for id in edit.affected_ids { chosen[id]=edit.op_id }
+            raw.append(try JSONEncoder().encode(edit))
+        }
+        let view=try EntityStream.replay(raw,book:book)
+        XCTAssertEqual(view.linked(key).count,4096)
+        XCTAssertEqual(view.heads[key]?.count,65)
+        let vote=try view.combine(chosen,book:book)
+        try view.requireReviewedChoice(vote)
+        let secret=SymmetricKey(size:.bits256)
+        let data=try JSONEncoder().encode(vote)
+        let sealed=try FinanceRecord.seal(data,owner:"42",epoch:"1",version:"2",key:secret)
+        let packet=try sealed.open(owner:"42",epoch:"1",key:secret)
+        XCTAssertEqual(data,packet)
+        let done=try EntityStream.replay([packet]+Array(raw.reversed()),book:book)
+        XCTAssertTrue(done.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(done).ledger.transactions.count,1)
+        let extra=try EntityEntry.revisedBudget(base,journal:seed,fields:plan(9999),cancel:ids[4095])
+        raw.append(try JSONEncoder().encode(extra))
+        let blocked=try EntityStream.replay(raw,book:book)
+        XCTAssertEqual(blocked.linked(key).count,4097)
+        XCTAssertThrowsError(try blocked.combine(chosen,book:book))
+        chosen[ids[4095]]=extra.op_id
+        XCTAssertThrowsError(try blocked.combine(chosen,book:book))
+    }
+
     func testWideResolutionDoesNotAllowWideWrites() throws {
         let book=seed.bookID
         let empty=try EntityStream.replay([],book:book)
