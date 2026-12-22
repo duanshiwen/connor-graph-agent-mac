@@ -1473,6 +1473,39 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,true)
     }
 
+    func testLargestChartDecisionReopensUnderTheEnvelopeLimit() throws {
+        let book=seed.bookID
+        let setup=try EntityEntry(kind:.setup).edit(EntityStream.replay([],book:book),journal:seed)
+        let first=try JSONEncoder().encode(setup)
+        let start=try EntityStream.replay([first],book:book)
+        var raw=[first],codes=[String]()
+        for n in 0..<4096 {
+            let code="c"+String(n)
+            codes.append(code)
+            let entry=EntityEntry(kind:.expenseClass,funding:code,other:code)
+            raw.append(try JSONEncoder().encode(entry.edit(start,journal:seed)))
+        }
+        let chart=try EntityStream.replay(raw,book:book)
+        var choices=[String:String]()
+        for n in 0..<65 {
+            let names=([codes[0]]+Array(codes[(1+n*63)..<(64+n*63)])).map { [$0,"n"+String(n)+$0] }
+            let edit=try EntityEntry.rename(chart,book:book,names:names)
+            for id in edit.affected_ids { choices[id]=edit.op_id }
+            raw.append(try JSONEncoder().encode(edit))
+        }
+        let fork=try EntityStream.replay(raw,book:book)
+        let firstID=try XCTUnwrap(fork.conflicts.first)
+        XCTAssertEqual(fork.linked(firstID).count,4096)
+        let vote=try fork.combine(choices,book:book)
+        let secret=SymmetricKey(size:.bits256)
+        let data=try JSONEncoder().encode(vote)
+        let sealed=try FinanceRecord.seal(data,owner:"42",epoch:"1",version:"2",key:secret)
+        let opened=try sealed.open(owner:"42",epoch:"1",key:secret)
+        let resolved=try EntityStream.replay([opened]+Array(raw.reversed()),book:book)
+        XCTAssertTrue(resolved.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(resolved).names["c0"],"n64c0")
+    }
+
     func testWideChartDecisionsBindBothGroups() throws {
         let book=seed.bookID
         func encode(_ e:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(e) }
