@@ -17,6 +17,7 @@ import Network
     private var task: Task<Void,Never>?
     private var monitor:NWPathMonitor?
     private var generation=UUID()
+    private(set) var completed=false
     private(set) var paused=false
     private(set) var running=false
     private var pending=false
@@ -34,13 +35,14 @@ import Network
     }
     func stop() {
         monitor?.cancel();monitor=nil
-        generation=UUID();pending=false;task?.cancel();task=nil;running=false
+        generation=UUID();pending=false;task?.cancel();task=nil;running=false;completed=false
     }
     /// A new grant creates a new scheduler. An authentication failure cannot
     /// be revived by connectivity, refresh, or a system background callback.
     func signal(_ signal:Signal) {
         guard !paused,pipeline.authorized() else { return }
         if running { pending=true;return }
+        completed=false
         running=true
         let token=generation
         task=Task { [weak self] in
@@ -63,6 +65,7 @@ import Network
                     try self.check(token)
                     try await self.pipeline.merge()
                     try self.check(token)
+                    self.completed=true
                     retries=0
                 } catch is CancellationError { return }
                 catch {

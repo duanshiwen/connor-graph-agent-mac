@@ -21,7 +21,7 @@ import Foundation
                 while self.scheduler.running {
                     try? await Task.sleep(for:.milliseconds(100))
                 }
-                task.setTaskCompleted(success:!self.scheduler.paused)
+                task.setTaskCompleted(success:self.scheduler.completed && !self.scheduler.paused)
             }
         }
     }
