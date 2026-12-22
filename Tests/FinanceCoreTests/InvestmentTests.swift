@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import FinanceCore
 
 final class InvestmentTests: XCTestCase {
@@ -19,6 +20,38 @@ final class InvestmentTests: XCTestCase {
         let retry = try journal.apply(command, sync: false)
         XCTAssertEqual(retry, parent)
         journal = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(journal)).verifiedReplay()
+    }
+
+    func testOriginalTradeApproval() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let scope=FinanceSession.Scope(owner:"42",device:"d",session:"s",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let service=FinanceService(isolated:journal,file:root.appendingPathComponent("ledger"),session:session,testKey:SymmetricKey(size:.bits256))
+        let buy="B,A,2024-02-28,synthetic,CNY,buy,0,10,10000,200,,"
+        let sell="B,S,2024-02-29,synthetic,CNY,sell,0,4,4800,100,,"
+        let price="B,Q,2024-02-29,synthetic,CNY,quote,0,0,0,0,1300,"
+        let data=Data(([FillSource.header,buy,sell,price].joined(separator:"\r\n")+"\r\n").utf8)
+        let file=try await service.prepareOriginal(data)
+        try await service.confirmOriginal(file.id)
+        for bad in [buy+"\n"+buy,buy.replacingOccurrences(of:"CNY",with:"USD"),buy.replacingOccurrences(of:"10000",with:"010000")] {
+            XCTAssertThrowsError(try FillSource.command(Data((FillSource.header+"\n"+bad).utf8),original:file.id,line:2,
+                journal:journal,account:"broker",cash:"cash",income:"gain",request:financeID()))
+        }
+        for line in 2...4 {
+            let command=try await service.selectedTrade(file.id,line:line,account:"broker",cash:"cash",income:"gain")
+            let preview=try await service.prepare(command)
+            _=try await service.confirmFromNativeView(preview)
+        }
+        let state=try await service.snapshot()
+        let restored=try BackupSummary(journal:state.verifiedReplay(),sourceAvailable:false,epoch:"1",olderEpoch:false)
+        XCTAssertEqual(restored.missingDocuments,[file.id])
+        XCTAssertEqual(restored.positions.first?.realized,620)
+        do {
+            _=try await service.selectedTrade(file.id,line:4,account:"broker",cash:"cash",income:"gain")
+            XCTFail()
+        } catch FinanceError.invalid {}
     }
 
     func testCycle() throws {

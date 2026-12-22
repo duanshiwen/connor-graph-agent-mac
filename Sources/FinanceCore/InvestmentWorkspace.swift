@@ -17,6 +17,10 @@ struct InvestmentConfirmation: View {
 
     var body: some View {
         Section("核对投资记录") {
+            if let source=item.source {
+                Text("原件 "+source.original+" · 第 "+String(source.line)+" 行")
+                Text("券商 "+source.broker+" · 单号 "+source.reference)
+            }
             Text(journal.accountLabel(item.key.account) + " · " + item.key.instrument)
             if let event = item.trade {
                 Text(event.date + " · " + actionLabel(event.kind.rawValue))
@@ -42,6 +46,10 @@ struct InvestmentConfirmation: View {
 struct InvestmentWorkspace: View {
     let model: FinanceViewModel
     let journal: Journal
+    let service: FinanceService
+    @State private var document = ""
+    @State private var files = [String]()
+    @State private var line = "2"
     @State private var account = ""
     @State private var cash = ""
     @State private var income = ""
@@ -90,6 +98,31 @@ struct InvestmentWorkspace: View {
             picker("持仓成本账户", $account, active.filter { $0.value == .asset && !journal.liquid.contains($0.key) }.map(\.key))
             picker("结算账户", $cash, active.filter { $0.value == .asset && !journal.unknown.contains($0.key) }.map(\.key))
             picker("投资收益", $income, active.filter { $0.value == .income }.map(\.key))
+            DisclosureGroup("从已保存的交易 CSV 原件逐行核对") {
+                Text("仅支持账本币种。成交、股息、报价分行，金额用最小单位，汇率留空。最多 500 条记录。")
+                Text(FillSource.header)
+                Button("加载本机原件") {
+                    Task {
+                        document=""
+                        files=(try? await service.originalIDs()) ?? []
+                    }
+                }.frame(minHeight:48)
+                Picker("交易原件",selection:$document) {
+                    Text("请选择").tag("")
+                    ForEach(files,id:\.self) { Text($0).tag($0) }
+                }
+                TextField("文件行号，表头为第 1 行",text:$line)
+                Button("按原件行预览投资记录") {
+                    Task {
+                        do {
+                            guard let row=Int(line) else { throw FinanceError.invalid }
+                            let command=try await service.selectedTrade(document,line:row,account:account,cash:cash,income:income)
+                            error=""
+                            await model.preparePlanning(command)
+                        } catch { self.error="请核对原件格式、币种、行号、账户和券商单号。" }
+                    }
+                }.disabled(document.isEmpty || model.busy).frame(minHeight:48)
+            }
             TextField("标的代码", text: $instrument)
             Picker("记录类型", selection: $kind) {
                 ForEach(["buy","sell","dividend","price"], id: \.self) { Text(actionLabel($0)).tag($0) }

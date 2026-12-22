@@ -606,7 +606,7 @@ struct FinanceWorkspace: View {
                             case .reports: ReportsView(model: model, journal: j, service: model.service)
                             case .investments:
                                 if model.hidden { Text("显示金额后可核对持仓。") }
-                                else { InvestmentWorkspace(model: model, journal: j).id(j.history.count) }
+                                else { InvestmentWorkspace(model: model, journal: j, service: model.service).id(j.history.count) }
                             case .claims:
                                 if model.hidden { Text("显示金额后可核对报销。") }
                                 else { ClaimWorkspace(model: model, service: model.service, journal: j) }
