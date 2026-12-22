@@ -1504,6 +1504,13 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let resolved=try EntityStream.replay([opened]+Array(raw.reversed()),book:book)
         XCTAssertTrue(resolved.conflicts.isEmpty)
         XCTAssertEqual(try EntityLedger(resolved).names["c0"],"n64c0")
+        let firstPage=try resolved.auditPage(vote.op_id,1)
+        XCTAssertTrue(firstPage.contains("本操作第 1 至 32 项"))
+        XCTAssertFalse(firstPage.contains(vote.affected_ids[4095]))
+        let lastPage=try resolved.auditPage(vote.op_id,128)
+        XCTAssertTrue(lastPage.contains(vote.affected_ids[4095]))
+        XCTAssertTrue(lastPage.contains("与裁决值相同的父版本"))
+        XCTAssertThrowsError(try resolved.auditPage(vote.op_id,129))
     }
 
     func testWideChartDecisionsBindBothGroups() throws {

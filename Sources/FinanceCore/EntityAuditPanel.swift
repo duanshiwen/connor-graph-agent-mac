@@ -13,16 +13,32 @@ extension EntityStream {
             row.parents.contains(where:match) || row.dependencies.contains(where:match) ||
             aliases[row.op_id].map(match) == true
         }.sorted { $0.op_id < $1.op_id }
-        let last = max(1,(found.count+9)/10)
+        var last=1,used=0,count=0
+        var visible=[(Edit,Range<Int>)]()
+        for edit in found {
+            try Task.checkCancellation()
+            var start=0
+            while start<edit.body.changes.count {
+                if used==32 || count==10 { last+=1; used=0; count=0 }
+                let end=min(edit.body.changes.count,start+32-used)
+                if last==page { visible.append((edit,start..<end)) }
+                used+=end-start
+                count+=1
+                start=end
+            }
+        }
         guard page <= last else { throw FinanceError.invalid }
         var text = "按操作编号排列，共 \(found.count) 条，第 \(page)/\(last) 页。"
-        for edit in found.dropFirst((page-1)*10).prefix(10) {
+        for (edit,range) in visible {
             try Task.checkCancellation()
             let op = edit.op_id
             text += "\n\n\(edit.kind) · \(op)\n命令 \(edit.command_id)"
             if let alias = aliases[op] { text += "\n同命令代表 " + alias }
             for dep in edit.dependencies { text += "\n依赖 " + dep }
-            for row in edit.body.changes {
+            if range.count != edit.body.changes.count {
+                text += "\n本操作第 \(range.lowerBound+1) 至 \(range.upperBound) 项，共 \(edit.body.changes.count) 项"
+            }
+            for row in edit.body.changes[range] {
                 let entity = row[0]
                 let state:String
                 if aliases[op] != nil { state = "同命令副本" }
@@ -35,9 +51,15 @@ extension EntityStream {
                 if !row[2].isEmpty { text += "\n父版本 " + row[2] }
                 if edit.kind == "entity.resolve" {
                     let matching = Self.parents(row).filter { id in
-                        history[aliases[id] ?? id]?.body.changes.contains(where: {
-                            $0[0] == entity && $0[1] == row[1] && $0[3].utf8.elementsEqual(row[3].utf8)
-                        }) == true
+                        guard let parent=history[aliases[id] ?? id] else { return false }
+                        var low=0,high=parent.affected_ids.count
+                        while low<high {
+                            let mid=(low+high)/2
+                            if parent.affected_ids[mid]<entity { low=mid+1 } else { high=mid }
+                        }
+                        guard low<parent.affected_ids.count,parent.affected_ids[low]==entity else { return false }
+                        let field=parent.body.changes[low]
+                        return field[1]==row[1] && field[3].utf8.elementsEqual(row[3].utf8)
                     }
                     if !matching.isEmpty { text += "\n与裁决值相同的父版本 " + matching.joined(separator:"、") }
                 }
