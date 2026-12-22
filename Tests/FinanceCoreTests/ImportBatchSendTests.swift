@@ -1473,7 +1473,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,true)
     }
 
-    func testLargestChartDecisionReopensUnderTheEnvelopeLimit() throws {
+    func testLargestChartDecisionReopensUnderTheEnvelopeLimit() async throws {
         let book=seed.bookID
         let setup=try EntityEntry(kind:.setup).edit(EntityStream.replay([],book:book),journal:seed)
         let first=try JSONEncoder().encode(setup)
@@ -1511,6 +1511,36 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(lastPage.contains(vote.affected_ids[4095]))
         XCTAssertTrue(lastPage.contains("与裁决值相同的父版本"))
         XCTAssertThrowsError(try resolved.auditPage(vote.op_id,129))
+        let host=try service()
+        let directory=root.appendingPathComponent(financeID())
+        let codec=EntityArchive(owner:"42",epoch:"1",book:book)
+        let key=Data(repeating:33,count:32).base64EncodedString()
+        func mount() throws -> WritableBranches {
+            try WritableBranches(session:host.session,root:directory,master:master,book:book)
+        }
+        let lab=try mount()
+        for rows in [raw,raw+[opened]] {
+            let backup=try codec.seal(rows,material:key)
+            let review=try await lab.prepareGraphs([backup],material:key,template:seed)
+            try await lab.confirm(review.token)
+        }
+        let write=try await lab.prepareLocal(EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"c0",minor:"25"))
+        try await lab.confirmLocal(write.token)
+        try await lab.close()
+        let reopened=try mount()
+        let updated=try await reopened.exportGraphs(material:key)
+        let edited=try EntityStream.replay(codec.open(updated,material:key),book:book)
+        XCTAssertEqual(try EntityLedger(edited).totals.expense,25)
+        XCTAssertEqual(try EntityLedger(edited).names["c0"],"n64c0")
+        let back=try await reopened.prepareRollback(material:key)
+        try await reopened.confirm(back.token)
+        let original=try await reopened.exportGraphs(material:key)
+        let restored=try EntityStream.replay(codec.open(original,material:key),book:book)
+        XCTAssertEqual(restored.conflicts,fork.conflicts)
+        XCTAssertEqual(restored.linked(firstID).count,4096)
+        XCTAssertEqual(Set(try codec.open(original,material:key)),Set(raw))
+        XCTAssertThrowsError(try EntityLedger(restored))
+        try await reopened.close()
     }
 
     func testWideChartDecisionsBindBothGroups() throws {
