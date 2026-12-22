@@ -92,6 +92,9 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
                 action:"local",device:financeID(),command:financeID()))
         }
         do {_ = try await service.readOriginal(document.id);XCTFail("conflicting source kept original")}catch{}
+        let deletion=try await service.reviewOriginalRetirement(document.id,action:"delete",access:access)
+        try await service.confirmOriginalRetirement(deletion.ticket,access:access)
+        XCTAssertTrue(try registry.read().forBlob(document.id).contains{$0.action=="delete"})
     }
     func testAllReferencesAreListedAndChangedReferencesInvalidateConfirmation() async throws {
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())

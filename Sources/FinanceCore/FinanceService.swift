@@ -1340,7 +1340,9 @@ actor FinanceService {
         guard ["delete","local"].contains(action),UUID(uuidString:blob)?.uuidString.lowercased()==blob else {throw FinanceError.invalid}
         let local=try snapshot(),inbox=try inboxSnapshot()
         try access.check(session,book:local.bookID)
-        guard inbox.received==inbox.highWater,try retirementState().forBlob(blob).isEmpty else {throw FinanceError.stale}
+        let known=try retirementState().forBlob(blob)
+        guard inbox.received==inbox.highWater,!known.contains(where:{$0.action=="delete"}),
+              action=="delete" || known.isEmpty else {throw FinanceError.stale}
         if action=="local" {_ = try readOriginal(blob)}
         let references=try originalReferences(blob,access:access)
         let ticket=financeID()
@@ -1367,7 +1369,8 @@ actor FinanceService {
                 try access.whileEnabled {
                     try checkCurrentFile()
                     try retirementStore().update {registry in
-                        guard registry.forBlob(marker.blob).isEmpty else {throw FinanceError.stale}
+                        let known=registry.forBlob(marker.blob)
+                        guard !known.contains(where:{$0.action=="delete"}),marker.action=="delete" || known.isEmpty else {throw FinanceError.stale}
                         try registry.add(marker)
                         registry.pending.append(.init(marker:marker,packet:packet,references:review.references))
                     }

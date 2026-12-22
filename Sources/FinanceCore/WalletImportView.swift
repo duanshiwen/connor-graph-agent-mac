@@ -354,7 +354,8 @@ struct OriginalLibrary: View {
             } else {
                 #if FINANCE_ISOLATED_TESTS
                 if let access=model.entityAccess {
-                    OriginalRetirementPanel(service:service,access:access,transport:model.noticeTransport,ids:ids)
+                    OriginalRetirementPanel(service:service,access:access,transport:model.noticeTransport,
+                        ids:Array(Set(ids).union(journal.retiredOriginalIDs ?? [])).sorted())
                 }
                 #endif
                 if let mail, mailAvailable && draft == nil && export == nil {
