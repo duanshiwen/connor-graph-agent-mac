@@ -6,7 +6,6 @@ public struct AppStoragePaths: Sendable, Equatable {
     public var configDirectory: URL
     public var sessionsDirectory: URL
     public var sourcesDirectory: URL
-    public var skillsDirectory: URL
     public var tasksDirectory: URL
     public var automationsDirectory: URL
     public var labelsDirectory: URL
@@ -33,7 +32,6 @@ public struct AppStoragePaths: Sendable, Equatable {
         configDirectory: URL? = nil,
         sessionsDirectory: URL? = nil,
         sourcesDirectory: URL? = nil,
-        skillsDirectory: URL? = nil,
         tasksDirectory: URL? = nil,
         automationsDirectory: URL? = nil,
         labelsDirectory: URL? = nil,
@@ -59,14 +57,12 @@ public struct AppStoragePaths: Sendable, Equatable {
         let resolvedConfigDirectory = configDirectory ?? applicationSupportDirectory.appendingPathComponent("config", isDirectory: true)
         let resolvedSessionsDirectory = sessionsDirectory ?? applicationSupportDirectory.appendingPathComponent("sessions", isDirectory: true)
         let resolvedSourcesDirectory = sourcesDirectory ?? applicationSupportDirectory.appendingPathComponent("sources", isDirectory: true)
-        let resolvedSkillsDirectory = skillsDirectory ?? applicationSupportDirectory.appendingPathComponent("skills", isDirectory: true)
         let resolvedGraphDirectory = graphDirectory ?? applicationSupportDirectory.appendingPathComponent("graph", isDirectory: true)
         let resolvedLogsDirectory = logsDirectory ?? applicationSupportDirectory.appendingPathComponent("logs", isDirectory: true)
 
         self.configDirectory = resolvedConfigDirectory
         self.sessionsDirectory = resolvedSessionsDirectory
         self.sourcesDirectory = resolvedSourcesDirectory
-        self.skillsDirectory = resolvedSkillsDirectory
         self.tasksDirectory = tasksDirectory ?? applicationSupportDirectory.appendingPathComponent("tasks", isDirectory: true)
         self.automationsDirectory = automationsDirectory ?? applicationSupportDirectory.appendingPathComponent("automations", isDirectory: true)
         self.labelsDirectory = labelsDirectory ?? applicationSupportDirectory.appendingPathComponent("labels", isDirectory: true)
@@ -110,7 +106,6 @@ public struct AppStoragePaths: Sendable, Equatable {
             configDirectory,
             sessionsDirectory,
             sourcesDirectory,
-            skillsDirectory,
             tasksDirectory,
             automationsDirectory,
             labelsDirectory,

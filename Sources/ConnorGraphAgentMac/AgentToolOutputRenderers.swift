@@ -15,8 +15,6 @@ struct AgentToolInvocationRenderer: View {
             switch invocation.semanticKind {
             case .shellCommand, .swiftBuild, .swiftTest, .swiftRun, .xcodeBuild, .git, .packageManager, .python, .node:
                 AgentShellToolOutputView(invocation: invocation)
-            case .mcp:
-                AgentMCPToolOutputView(invocation: invocation)
             case .browser:
                 AgentGenericToolOutputView(title: "Browser Output", text: invocation.outputText ?? invocation.errorText, resultJSON: invocation.resultJSON, severity: invocation.severity)
             case .writeFile, .editFile:
@@ -85,23 +83,6 @@ private struct AgentShellToolOutputView: View {
     }
 }
 
-private struct AgentMCPToolOutputView: View {
-    var invocation: AgentToolInvocationPresentation
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AgentChatLayout.spaceS) {
-            ToolRendererSectionHeader(title: "MCP Output", systemImage: "server.rack", copyValue: invocation.outputText ?? invocation.resultJSON)
-            if let target = invocation.target, !target.isEmpty {
-                Text(target)
-                    .font(AgentChatTypography.monoMeta)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-            AgentGenericToolOutputView(title: "Result", text: invocation.outputText ?? invocation.errorText, resultJSON: invocation.resultJSON, severity: invocation.severity, wrapsInCard: false)
-        }
-        .toolRendererCard()
-    }
-}
 
 private struct AgentFileChangeToolOutputView: View {
     var change: AgentToolChangePresentation

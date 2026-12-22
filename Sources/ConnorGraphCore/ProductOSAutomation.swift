@@ -13,7 +13,6 @@ public enum ProductOSAutomationTriggerKind: String, Codable, Sendable, Equatable
     case sessionArchived
     case sessionRestored
     case sourceRegistryChanged
-    case skillRegistryChanged
 }
 
 public struct ProductOSAutomationTrigger: Codable, Sendable, Equatable {
@@ -41,17 +40,15 @@ public enum ProductOSAutomationActionKind: String, Codable, Sendable, Equatable,
     case setSessionStatus
     case addSessionLabel
     case removeSessionLabel
-    case triggerSkill
     case createArtifactPlaceholder
 }
 
 public struct ProductOSAutomationAction: Codable, Sendable, Equatable, Identifiable {
-    private enum CodingKeys: String, CodingKey { case id, kind, label, skillID, message }
+    private enum CodingKeys: String, CodingKey { case id, kind, label, message }
     public var id: String
     public var kind: ProductOSAutomationActionKind
     public var status: AgentSessionStatus? = nil
     public var label: AgentSessionLabel?
-    public var skillID: String?
     public var message: String
 
     public init(
@@ -59,14 +56,12 @@ public struct ProductOSAutomationAction: Codable, Sendable, Equatable, Identifia
         kind: ProductOSAutomationActionKind,
         status: AgentSessionStatus? = nil,
         label: AgentSessionLabel? = nil,
-        skillID: String? = nil,
         message: String
     ) {
         self.id = id
         self.kind = kind
         self.status = status
         self.label = label
-        self.skillID = skillID
         self.message = message
     }
 }

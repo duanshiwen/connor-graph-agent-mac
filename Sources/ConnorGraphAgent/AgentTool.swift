@@ -495,23 +495,6 @@ public struct AgentToolCall: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct AgentToolInstructionPromotion: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable, Equatable {
-        case validatedSkill
-    }
-
-    public var kind: Kind
-    public var identifier: String
-    public var displayName: String
-    public var instructions: String
-
-    public init(kind: Kind, identifier: String, displayName: String, instructions: String) {
-        self.kind = kind
-        self.identifier = identifier
-        self.displayName = displayName
-        self.instructions = instructions
-    }
-}
 
 public struct AgentToolResult: Codable, Sendable, Equatable, Identifiable {
     public var id: String
@@ -527,15 +510,12 @@ public struct AgentToolResult: Codable, Sendable, Equatable, Identifiable {
     /// Optional model-only multimodal content emitted by a trusted built-in tool.
     /// The loop injects it into the current run but it is never persisted as conversation history.
     public var modelContentParts: [AgentModelMessageContentPart]?
-    /// Internal instruction payload. The agent loop accepts this only from a
-    /// successful built-in activation tool and never exposes it as ordinary tool text.
-    public var instructionPromotion: AgentToolInstructionPromotion?
     /// Optional conversational output emitted by a trusted built-in tool.
     /// It remains a standard assistant message and does not terminate the run.
     public var assistantMessage: AgentMessage?
 
     private enum CodingKeys: String, CodingKey {
-        case id, runID, sessionID, toolCallID, toolName, contentText, contentJSON, citations, createdAt, error, instructionPromotion, assistantMessage
+        case id, runID, sessionID, toolCallID, toolName, contentText, contentJSON, citations, createdAt, error, assistantMessage
     }
 
     public init(
@@ -549,8 +529,7 @@ public struct AgentToolResult: Codable, Sendable, Equatable, Identifiable {
         citations: [String] = [],
         createdAt: Date = Date(),
         error: String? = nil,
-        modelContentParts: [AgentModelMessageContentPart]? = nil,
-        instructionPromotion: AgentToolInstructionPromotion? = nil
+        modelContentParts: [AgentModelMessageContentPart]? = nil
     ) {
         self.id = id
         self.runID = runID
@@ -563,7 +542,6 @@ public struct AgentToolResult: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.error = error
         self.modelContentParts = modelContentParts
-        self.instructionPromotion = instructionPromotion
         self.assistantMessage = nil
     }
 
@@ -580,7 +558,6 @@ public struct AgentToolResult: Codable, Sendable, Equatable, Identifiable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         error = try container.decodeIfPresent(String.self, forKey: .error)
         modelContentParts = nil
-        instructionPromotion = try container.decodeIfPresent(AgentToolInstructionPromotion.self, forKey: .instructionPromotion)
         assistantMessage = try container.decodeIfPresent(AgentMessage.self, forKey: .assistantMessage)
     }
 
@@ -596,7 +573,6 @@ public struct AgentToolResult: Codable, Sendable, Equatable, Identifiable {
         try container.encode(citations, forKey: .citations)
         try container.encode(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(error, forKey: .error)
-        try container.encodeIfPresent(instructionPromotion, forKey: .instructionPromotion)
         try container.encodeIfPresent(assistantMessage, forKey: .assistantMessage)
     }
 }

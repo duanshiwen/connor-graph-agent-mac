@@ -8,8 +8,6 @@ struct AppCommercialReadinessDashboardBuilder {
         activeChatSession: AgentSession,
         governanceConfig: AppSessionGovernanceConfig,
         artifactDirectoriesReady: Bool,
-        sourceRuntimeConfigurations: [MCPSourceRuntimeConfiguration],
-        skillRuntimeDefinitions: [SkillRuntimeDefinition],
         automationConfig: ProductOSAutomationConfig,
         graphMemoryDashboard: GraphMemoryDashboard
     ) -> CommercialReadinessDashboard {
@@ -17,8 +15,6 @@ struct AppCommercialReadinessDashboardBuilder {
             sessions: chatSessions.isEmpty ? [activeChatSession] : chatSessions,
             governanceConfig: governanceConfig,
             artifactDirectoriesReady: artifactDirectoriesReady,
-            sources: sourceRuntimeConfigurations,
-            skills: skillRuntimeDefinitions,
             automationConfig: automationConfig,
             graphMemoryDashboard: graphMemoryDashboard,
             shell: .default,

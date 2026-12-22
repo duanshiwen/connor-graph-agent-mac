@@ -40,8 +40,6 @@ extension ChatSessionCommanding {
     func localAttachmentFileURL(_ attachment: AgentMessageAttachmentRef) -> URL?
     func retryAttachmentExtraction(attachmentID: String)
     func currentModelSupportsImages() -> Bool
-    func setActiveSkill(slug: String)
-    func clearActiveSkill()
     func restoreDraftForFailedSubmission(sessionID: String, text: String)
     func toggleSpeechTranscriptionForSelectedSession()
     func beginSpeechTranscriptionForSelectedSession(speechInsertionRange: NSRange?)
@@ -80,7 +78,6 @@ extension ChatComposerCommanding {
     func selectDefaultLLMThinkingLevel(_ level: AppLLMThinkingLevel)
     func reloadLLMModelConnections() async
     func setSessionRemoteKnowledgeBaseIDs(_ ids: [String]?)
-    func setSessionAllowedMCPToolNames(_ names: [String]?)
 }
 
 extension ChatRunCommanding {
@@ -123,12 +120,10 @@ struct ChatFeatureDependencies {
     let inputSettings: InputSettingsFeatureModel
     let userPreferences: UserPreferencesFeatureModel
     let workspaceSettings: WorkspaceSettingsFeatureModel
-    let skills: SkillRuntimeFeatureModel
     let contacts: ContactsFeatureModel
     let governance: GovernanceFeatureModel
     let aiConnections: AIConnectionsFeatureModel
     let knowledgeMarketplace: CloudKnowledgeMarketplaceStore
-    let sources: SourceRuntimeFeatureModel
     let speech: AssistantSpeechController
     let permissionMode: () -> AgentPermissionMode
     let sessionHasLLMOverride: () -> Bool
@@ -233,7 +228,6 @@ final class ClosureChatRunPort: ChatRunCommanding {
     let defaultThinkingAction: (AppLLMThinkingLevel) -> Void
     let reloadModelsAction: () async -> Void
     let remoteKnowledgeAction: ([String]?) -> Void
-    let mcpToolsAction: ([String]?) -> Void
     var activeSessionBackgroundTasks: [AppSessionBackgroundTask] { backgroundTasks() }
     var hasRunningActiveSessionBackgroundTask: Bool { hasBackgroundTask() }
     var latestChatSummaryFreshness: AgentSessionSummaryFreshness? { summaryFreshness() }
@@ -255,15 +249,14 @@ final class ClosureChatRunPort: ChatRunCommanding {
     func selectDefaultLLMThinkingLevel(_ level: AppLLMThinkingLevel) { defaultThinkingAction(level) }
     func reloadLLMModelConnections() async { await reloadModelsAction() }
     func setSessionRemoteKnowledgeBaseIDs(_ ids: [String]?) { remoteKnowledgeAction(ids) }
-    func setSessionAllowedMCPToolNames(_ names: [String]?) { mcpToolsAction(names) }
-    init(backgroundTasks: @escaping () -> [AppSessionBackgroundTask], hasBackgroundTask: @escaping () -> Bool, summaryFreshness: @escaping () -> AgentSessionSummaryFreshness?, summaryContext: @escaping () -> String, submitNewChat: @escaping (String, String?) async -> String?, submit: @escaping (String, Bool, String?, [AgentMessageAttachmentRef]?, [PersonReference]) async -> String?, reviseNoteBody: @escaping (String, String, String) async -> Bool, cancel: @escaping () -> Void, permission: @escaping (AgentPermissionMode) -> Void, timeline: @escaping (AgentChatTurnProcessPresentation) async -> [AgentEventPresentation], markdown: @escaping (String) -> AgentMarkdownPersistentCacheContext?, copy: @escaping (AgentChatMessagePresentation) -> Void, export: @escaping (AgentChatMessagePresentation, Date) -> Void, speak: @escaping (AgentChatMessagePresentation) -> Void, download: @escaping (AttachmentPreviewModel) -> Void, clearOverride: @escaping () -> Void, selectModel: @escaping (String, AppLLMProviderMode, String?) -> Void, thinking: @escaping (AppLLMThinkingLevel) -> Void, defaultThinking: @escaping (AppLLMThinkingLevel) -> Void, reloadModels: @escaping () async -> Void, remoteKnowledge: @escaping ([String]?) -> Void, mcpTools: @escaping ([String]?) -> Void,
+    init(backgroundTasks: @escaping () -> [AppSessionBackgroundTask], hasBackgroundTask: @escaping () -> Bool, summaryFreshness: @escaping () -> AgentSessionSummaryFreshness?, summaryContext: @escaping () -> String, submitNewChat: @escaping (String, String?) async -> String?, submit: @escaping (String, Bool, String?, [AgentMessageAttachmentRef]?, [PersonReference]) async -> String?, reviseNoteBody: @escaping (String, String, String) async -> Bool, cancel: @escaping () -> Void, permission: @escaping (AgentPermissionMode) -> Void, timeline: @escaping (AgentChatTurnProcessPresentation) async -> [AgentEventPresentation], markdown: @escaping (String) -> AgentMarkdownPersistentCacheContext?, copy: @escaping (AgentChatMessagePresentation) -> Void, export: @escaping (AgentChatMessagePresentation, Date) -> Void, speak: @escaping (AgentChatMessagePresentation) -> Void, download: @escaping (AttachmentPreviewModel) -> Void, clearOverride: @escaping () -> Void, selectModel: @escaping (String, AppLLMProviderMode, String?) -> Void, thinking: @escaping (AppLLMThinkingLevel) -> Void, defaultThinking: @escaping (AppLLMThinkingLevel) -> Void, reloadModels: @escaping () async -> Void, remoteKnowledge: @escaping ([String]?) -> Void,
         steer: ((String, String?, [PersonReference]) async -> String?)? = nil,
         resume: (() -> Void)? = nil, queue: (() -> [AgentRunInstruction])? = nil,
         removeQueued: ((String) -> Void)? = nil,
         guideQueued: ((String) -> Void)? = nil,
         queuePaused: (() -> Bool)? = nil) {
         self.steerAction = steer; self.resumeAction = resume; self.queueAction = queue; self.removeQueuedAction = removeQueued; self.guideQueuedAction = guideQueued; self.queuePausedAction = queuePaused
-        self.backgroundTasks = backgroundTasks; self.hasBackgroundTask = hasBackgroundTask; self.summaryFreshness = summaryFreshness; self.summaryContext = summaryContext; submitNewChatAction = submitNewChat; submitAction = submit; reviseNoteBodyAction = reviseNoteBody; cancelAction = cancel; permissionAction = permission; timelineAction = timeline; markdownAction = markdown; copyAction = copy; exportAction = export; speakAction = speak; downloadAction = download; clearOverrideAction = clearOverride; selectModelAction = selectModel; thinkingAction = thinking; defaultThinkingAction = defaultThinking; reloadModelsAction = reloadModels; remoteKnowledgeAction = remoteKnowledge; mcpToolsAction = mcpTools
+        self.backgroundTasks = backgroundTasks; self.hasBackgroundTask = hasBackgroundTask; self.summaryFreshness = summaryFreshness; self.summaryContext = summaryContext; submitNewChatAction = submitNewChat; submitAction = submit; reviseNoteBodyAction = reviseNoteBody; cancelAction = cancel; permissionAction = permission; timelineAction = timeline; markdownAction = markdown; copyAction = copy; exportAction = export; speakAction = speak; downloadAction = download; clearOverrideAction = clearOverride; selectModelAction = selectModel; thinkingAction = thinking; defaultThinkingAction = defaultThinking; reloadModelsAction = reloadModels; remoteKnowledgeAction = remoteKnowledge
     }
 }
 

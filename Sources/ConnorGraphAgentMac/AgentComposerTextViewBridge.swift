@@ -5,7 +5,7 @@ import ConnorGraphAgent
 import ConnorGraphSearch
 import ConnorGraphAppSupport
 
-enum SkillPickerKeyCommand {
+enum PersonMentionKeyCommand {
     case moveUp
     case moveDown
     case confirm
@@ -23,13 +23,10 @@ struct SafeChatComposerTextView: NSViewRepresentable {
     var placeholder: String
     var isSpellCheckEnabled: Bool
     var sendShortcut: String
-    var isSkillPickerPresented: Bool = false
     var isPersonMentionPickerPresented: Bool = false
     var onSubmit: () -> Void
     var onImportFiles: ([URL]) -> Void
-    var onSlashCommand: ((CGRect, NSRange) -> Void)? = nil
-    var onSkillPickerKeyCommand: ((SkillPickerKeyCommand) -> Void)? = nil
-    var onPersonMentionPickerKeyCommand: ((SkillPickerKeyCommand) -> Void)? = nil
+    var onPersonMentionPickerKeyCommand: ((PersonMentionKeyCommand) -> Void)? = nil
     var onAttachmentImportError: ((String) -> Void)? = nil
     var onTextFileDropped: ((String) -> Void)? = nil
     var isNoteMode: Bool = false
@@ -74,12 +71,9 @@ struct SafeChatComposerTextView: NSViewRepresentable {
     private var textInputConfiguration: ComposerTextInputConfiguration {
         ComposerTextInputConfiguration(
             sendShortcut: sendShortcut,
-            isSkillPickerPresented: isSkillPickerPresented,
             isPersonMentionPickerPresented: isPersonMentionPickerPresented,
             onSubmit: onSubmit,
             onImportFiles: onImportFiles,
-            onSlashCommand: onSlashCommand,
-            onSkillPickerKeyCommand: onSkillPickerKeyCommand,
             onPersonMentionPickerKeyCommand: onPersonMentionPickerKeyCommand,
             onAttachmentImportError: onAttachmentImportError,
             onTextFileDropped: onTextFileDropped,
@@ -161,23 +155,6 @@ final class SubmitAwareTextView: NSTextView {
         super.insertNewline(sender)
     }
 
-    override func insertText(_ string: Any, replacementRange: NSRange) {
-        if inputCommandRouter.handleInsertText(string, replacementRange: replacementRange, textView: self, slashAnchorRect: slashCommandAnchorRect) { return }
-        super.insertText(string, replacementRange: replacementRange)
-    }
-
-    private func slashCommandAnchorRect() -> CGRect {
-        let location = selectedRange().location
-        let screenRect = firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
-        if let window {
-            let windowRect = window.convertFromScreen(screenRect)
-            let localRect = convert(windowRect, from: nil)
-            if localRect.isNull == false, localRect.isInfinite == false {
-                return localRect
-            }
-        }
-        return CGRect(x: textContainerInset.width, y: textContainerInset.height, width: 1, height: font?.pointSize ?? 16)
-    }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         inputCommandRouter.draggingEntered(sender.draggingPasteboard) ?? super.draggingEntered(sender)

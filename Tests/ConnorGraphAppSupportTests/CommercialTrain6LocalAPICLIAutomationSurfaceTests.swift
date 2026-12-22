@@ -69,7 +69,7 @@ struct CommercialTrain6LocalAPICLIAutomationSurfaceTests {
         let input = CommercialReadinessInput(
             sessionGovernance: .ready(sessionCount: 1, statusDefinitionCount: 5, labelDefinitionCount: 5, artifactDirectoriesReady: true),
             modelProvider: .ready(providerMode: .anthropicMessages, connectionKind: .anthropicCompatible, modelID: "claude-sonnet-4-5", healthStatus: "ready"),
-            extensionRuntime: .ready(enabledSourceCount: 1, loadedSkillCount: 1, enabledAutomationRuleCount: 2),
+            extensionRuntime: .ready(enabledAutomationRuleCount: 2),
             graphMemory: .ready(pendingCandidateCount: 0, openHoldCount: 0, recentChangeCount: 1, contextReady: true, ingestionReady: true, distillationReady: true),
             nativeUI: .ready(shellItemCount: 12, commandCount: 11, settingsPanelsReady: true, homeSurfaceReady: true, readinessDashboardLinked: true, primaryActionCount: 6, emptyStateCount: 4, keyboardShortcutCount: 10, settingsSectionCount: 7),
             localAutomationSurface: .ready(endpointCount: 8, cliCommandCount: 10, automationTriggerCount: 7, dryRunEvaluationReady: true, reviewedExecutionGateReady: true, auditSurfaceReady: true, localOnly: true)
@@ -87,7 +87,7 @@ struct CommercialTrain6LocalAPICLIAutomationSurfaceTests {
         let input = CommercialReadinessInput(
             sessionGovernance: .ready(sessionCount: 1, statusDefinitionCount: 5, labelDefinitionCount: 5, artifactDirectoriesReady: true),
             modelProvider: .ready(providerMode: .anthropicMessages, connectionKind: .anthropicCompatible, modelID: "claude-sonnet-4-5", healthStatus: "ready"),
-            extensionRuntime: .ready(enabledSourceCount: 1, loadedSkillCount: 1, enabledAutomationRuleCount: 1),
+            extensionRuntime: .ready(enabledAutomationRuleCount: 1),
             graphMemory: .ready(pendingCandidateCount: 0, openHoldCount: 0, recentChangeCount: 0, contextReady: true, ingestionReady: true, distillationReady: true),
             nativeUI: .ready(shellItemCount: 12, commandCount: 11, settingsPanelsReady: true, homeSurfaceReady: true, readinessDashboardLinked: true, primaryActionCount: 6, emptyStateCount: 4, keyboardShortcutCount: 10, settingsSectionCount: 7),
             localAutomationSurface: .ready(endpointCount: 8, cliCommandCount: 10, automationTriggerCount: 7, dryRunEvaluationReady: true, reviewedExecutionGateReady: false, auditSurfaceReady: true, localOnly: false)

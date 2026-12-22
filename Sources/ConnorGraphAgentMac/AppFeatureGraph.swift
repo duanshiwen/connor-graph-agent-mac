@@ -87,7 +87,6 @@ final class AppFeatureGraph {
     let graphDiagnostics: GraphDiagnosticsModel
     let productOS: ProductOSControlFeatureModel
     let tasks: TaskAutomationFeatureModel
-    let sources: SourceRuntimeFeatureModel
     let calendar: CalendarFeatureModel
     let contacts: ContactsFeatureModel
     let mail: MailFeatureModel
@@ -98,7 +97,6 @@ final class AppFeatureGraph {
     let rss: RSSFeatureModel
     let interactiveWeb: InteractiveWebFeatureModel
     let miniApps: MiniAppFeatureModel
-    let skills: SkillRuntimeFeatureModel
     let appSettings: AppSettingsFeatureModel
     let inputSettings: InputSettingsFeatureModel
     let userPreferences: UserPreferencesFeatureModel
@@ -123,7 +121,6 @@ final class AppFeatureGraph {
         graphDiagnostics: GraphDiagnosticsModel,
         productOS: ProductOSControlFeatureModel,
         tasks: TaskAutomationFeatureModel,
-        sources: SourceRuntimeFeatureModel,
         calendar: CalendarFeatureModel,
         contacts: ContactsFeatureModel,
         mail: MailFeatureModel,
@@ -134,7 +131,6 @@ final class AppFeatureGraph {
         rss: RSSFeatureModel,
         interactiveWeb: InteractiveWebFeatureModel,
         miniApps: MiniAppFeatureModel,
-        skills: SkillRuntimeFeatureModel,
         appSettings: AppSettingsFeatureModel,
         inputSettings: InputSettingsFeatureModel,
         userPreferences: UserPreferencesFeatureModel,
@@ -154,7 +150,6 @@ final class AppFeatureGraph {
         self.graphDiagnostics = graphDiagnostics
         self.productOS = productOS
         self.tasks = tasks
-        self.sources = sources
         self.calendar = calendar
         self.contacts = contacts
         self.mail = mail
@@ -165,7 +160,6 @@ final class AppFeatureGraph {
         self.rss = rss
         self.interactiveWeb = interactiveWeb
         self.miniApps = miniApps
-        self.skills = skills
         self.appSettings = appSettings
         self.inputSettings = inputSettings
         self.userPreferences = userPreferences

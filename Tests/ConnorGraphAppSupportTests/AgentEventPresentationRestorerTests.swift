@@ -113,7 +113,7 @@ private func persisted(_ event: AgentEvent, id: String, sequence: Int?, createdA
     case .compactionFailed(let payload): payloadJSON = encode(payload, using: encoder)
     case .sessionStatusChanged(let payload), .sessionLabelsChanged(let payload), .sessionArchived(let payload), .sessionRestored(let payload): payloadJSON = encode(payload, using: encoder)
     case .artifactCreated(let payload): payloadJSON = encode(payload, using: encoder)
-    case .sourceRegistryChanged(let payload), .skillRegistryChanged(let payload): payloadJSON = encode(payload, using: encoder)
+    case .sourceRegistryChanged(let payload), .retiredRegistryChange(let payload): payloadJSON = encode(payload, using: encoder)
     case .automationTriggered(let payload): payloadJSON = encode(payload, using: encoder)
     case .graphMemoryProposed(let payload), .graphMemoryCommitted(let payload), .graphMemoryHeld(let payload): payloadJSON = encode(payload, using: encoder)
     case .runFailed(let payload): payloadJSON = encode(payload, using: encoder)

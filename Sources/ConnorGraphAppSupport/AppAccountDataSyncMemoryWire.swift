@@ -100,24 +100,8 @@ struct SyncUserPreferences: Codable, Sendable, Equatable {
     }
 }
 
-// MARK: - 技能包同步（skills；仅用户级技能包，内置技能不参与）
 
-public struct SyncSkillPack: Codable, Sendable {
-    var id: String
-    var title: String
-    var category: String
-    var summary: String
-    var instructionsJson: String
-    var templatesJson: String
-    var enabled: Bool
-    var createdAt: Int64
-    var updatedAt: Int64
-}
 
-/// 技能删除 tombstone 载荷：仅含删除时间（epoch ms），按“最新操作优先”比较。
-public struct SyncSkillTombstone: Codable, Sendable {
-    var updatedAt: Int64
-}
 
 /// L0/L1 删除 tombstone 载荷：仅含删除时间（epoch ms）。
 public struct SyncTombstone: Codable, Sendable {

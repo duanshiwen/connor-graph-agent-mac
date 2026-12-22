@@ -146,7 +146,6 @@ final class AppRuntimeLifecycle {
     var governanceConfig: AppSessionGovernanceConfig { governanceModel.config }
     let productOSControlModel: ProductOSControlFeatureModel
     let taskAutomationModel: TaskAutomationFeatureModel
-    let sourceRuntimeModel: SourceRuntimeFeatureModel
     let calendarFeatureModel: CalendarFeatureModel
     let contactsFeatureModel: ContactsFeatureModel
     let mailFeatureModel: MailFeatureModel
@@ -160,7 +159,6 @@ final class AppRuntimeLifecycle {
     let rssFeatureModel: RSSFeatureModel
     let interactiveWebFeatureModel: InteractiveWebFeatureModel
     let miniAppFeatureModel: MiniAppFeatureModel
-    let skillRuntimeModel: SkillRuntimeFeatureModel
     let chatWorkspaceCoordinator = ChatWorkspaceCoordinator()
     let appSettingsModel: AppSettingsFeatureModel
     let inputSettingsModel: InputSettingsFeatureModel
@@ -296,9 +294,6 @@ final class AppRuntimeLifecycle {
         chatComposerCoordinator.restore(sessionID: sessionID)
         chatFeatureModel.composer.remoteKnowledgeBaseIDs = sessionID.flatMap {
             chatWorkspaceCoordinator.stateSnapshotsBySessionID[$0]?.remoteKnowledgeBaseIDs
-        }
-        chatFeatureModel.composer.allowedMCPToolNames = sessionID.flatMap {
-            chatWorkspaceCoordinator.stateSnapshotsBySessionID[$0]?.allowedMCPToolNames
         }
     }
 
@@ -473,7 +468,7 @@ final class AppRuntimeLifecycle {
             browserFeatureModel.toggleWorkspaceVisibility()
         case .checkCommercialReadiness:
             runCommercialReadinessReleaseGate()
-        case .openGraphMemoryReview, .openApprovals, .openSources, .openSkills, .openAutomation, .openLocalAutomationSurface, .openCalendarSources, .openContactsSources, .openMailSources, .openRSSSources, .openSettings:
+        case .openGraphMemoryReview, .openApprovals, .openAutomation, .openLocalAutomationSurface, .openCalendarSources, .openContactsSources, .openMailSources, .openRSSSources, .openSettings:
             if let command = ConnorNativeShellPresentation.default.command(for: commandID) {
                 navigate(to: command.target)
             }
@@ -540,8 +535,6 @@ final class AppRuntimeLifecycle {
             activeChatSession: activeChatSession,
             governanceConfig: governanceConfig,
             artifactDirectoriesReady: storagePaths != nil,
-            sourceRuntimeConfigurations: sourceRuntimeModel.configurations,
-            skillRuntimeDefinitions: skillRuntimeModel.definitions,
             automationConfig: productOSControlModel.automationConfig,
             graphMemoryDashboard: graphMemoryDashboardPresentation
         )
@@ -671,9 +664,6 @@ final class AppRuntimeLifecycle {
         )
         self.taskAutomationModel = TaskAutomationFeatureModel(
             repository: storagePaths.map { AppTaskManagementRepository(storagePaths: $0) }
-        )
-        self.sourceRuntimeModel = SourceRuntimeFeatureModel(
-            repository: storagePaths.map { AppMCPSourceRuntimeRepository(storagePaths: $0) }
         )
         let resolvedCalendarLegacyStore = calendarLegacyStore ?? storagePaths.map { paths in
             FileBackedCalendarSourceStore(storagePaths: paths)
@@ -809,10 +799,6 @@ final class AppRuntimeLifecycle {
             )
         } ?? RSSRuntime(repository: InMemoryRSSSourceRepository(), cache: InMemoryRSSSourceCache())
         self.rssFeatureModel = RSSFeatureModel(runtime: resolvedRSSRuntime)
-        self.skillRuntimeModel = SkillRuntimeFeatureModel(
-            repository: storagePaths.map { AppSkillRuntimeRepository(storagePaths: $0) },
-            storagePaths: storagePaths
-        )
         self.storagePaths = storagePaths
         if storagePaths != nil {
             self.nativeSourceSearchBackend = nativeSourceSearchBackend
@@ -1121,7 +1107,6 @@ final class AppRuntimeLifecycle {
                 defaultThinking: { [weak self] in self?.aiConnectionsRuntimeCoordinator.selectDefaultThinkingLevel($0) },
                 reloadModels: { [weak self] in await self?.aiConnectionsModel.reloadModelConnections() },
                 remoteKnowledge: { [weak self] in self?.setSessionRemoteKnowledgeBaseIDs($0) },
-                mcpTools: { [weak self] in self?.setSessionAllowedMCPToolNames($0) },
                 steer: { [weak self] prompt, display, people in await self?.submitChat(prompt: prompt, clearComposer: true, displayPrompt: display, personReferences: people, steer: true) },
                 resume: { [weak self] in self?.resumeRunQueue() },
                 queue: { [weak self] in self?.queuedRunInstructions() ?? [] },
@@ -1192,20 +1177,6 @@ final class AppRuntimeLifecycle {
                 self?.errorMessage = message
             }
         }
-        sourceRuntimeModel.workingDirectoryURLProvider = { [weak self] in
-            self?.workspaceSettingsModel.primaryRoot
-                .map(\.path)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-        }
-        sourceRuntimeModel.onEvent = { [weak self] event in
-            switch event {
-            case .operationSucceeded:
-                break
-            case .operationFailed(let message):
-                self?.errorMessage = message
-            }
-        }
         rssFeatureModel.sessionIDProvider = { [weak self] in
             guard let self else { return nil }
             return self.chatFeatureModel.sessions.selectedSessionID ?? self.activeChatSession.id
@@ -1259,24 +1230,6 @@ final class AppRuntimeLifecycle {
                 self.errorMessage = message
             case .settingsMessageChanged(let message):
                 self.setSettingsMessage(message, for: .preferences)
-            }
-        }
-        if chatSessionRepository != nil {
-            skillRuntimeModel.onAddRequest = { [weak self] request in
-                guard let self else { throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable }
-                return try await self.performAddSkillRequest(request)
-            }
-            skillRuntimeModel.onEditRequest = { [weak self] card, request in
-                guard let self else { throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable }
-                try await self.performEditSkillRequest(card: card, request: request)
-            }
-        }
-        skillRuntimeModel.onEvent = { [weak self] event in
-            switch event {
-            case .operationSucceeded:
-                break
-            case .operationFailed(let message):
-                self?.errorMessage = message
             }
         }
         chatSessionCoordinator.activeSessionIDProvider = { [weak self] in
@@ -1384,11 +1337,6 @@ final class AppRuntimeLifecycle {
         chatComposerCoordinator.autoSaveDraftsEnabled = { [weak self] in self?.inputSettingsModel.autoSaveDraftsEnabled ?? true }
         chatComposerCoordinator.speechEnabled = { [weak self] in self?.inputSettingsModel.sessionSpeechTranscriptionEnabled ?? false }
         chatComposerCoordinator.selectedModelID = { [weak self] in self?.aiConnectionsModel.selectedModel ?? "" }
-        chatComposerCoordinator.skillDisplayName = { [weak self] slug in
-            self?.skillRuntimeModel.definitions.first(where: { $0.slug == slug })?.manifest.name
-                ?? self?.skillRuntimeModel.presentation.cards.first(where: { $0.id == slug })?.title
-                ?? slug
-        }
         chatComposerCoordinator.onBackgroundTask = { [weak self] task in self?.chatBackgroundTaskCoordinator.upsert(task) }
         chatRunCoordinator.selectedSessionID = { [weak self] in self?.chatFeatureModel.sessions.selectedSessionID }
         chatRunCoordinator.onTimelineChanged = { [weak self] sessionID, timeline in
@@ -1457,8 +1405,6 @@ final class AppRuntimeLifecycle {
                 errorMessage = String(describing: error)
             }
         }
-        sourceRuntimeModel.reload()
-        skillRuntimeModel.reload()
         Task { await rssFeatureModel.reload() }
         Task { await calendarFeatureModel.reload() }
         Task { await contactsFeatureModel.reload() }
@@ -1600,8 +1546,6 @@ final class AppRuntimeLifecycle {
         if let snapshot {
             productOSControlModel.applyStartupSnapshot(snapshot.productOS)
             taskAutomationModel.applyStartupSnapshot(snapshot.tasks)
-            sourceRuntimeModel.applyStartupSnapshot(snapshot.sources)
-            skillRuntimeModel.applyStartupSnapshot(snapshot.skills)
             browserFeatureModel.applyStartupHistory(snapshot.browserHistory)
         }
 
@@ -1921,119 +1865,6 @@ final class AppRuntimeLifecycle {
         }
     }
 
-    private func performAddSkillRequest(_ request: String) async throws -> String {
-        guard let chatSessionRepository else {
-            throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable
-        }
-        let knownSkillSlugs = currentUserSkillSlugs()
-        let title = sanitizedSessionTitle("添加技能：\(request)")
-        let session = try chatSessionRepository.createSession(title: title)
-        rememberWorkspaceMode(.conversation, for: session.id)
-        try chatBackgroundTaskCoordinator.load(sessionID: session.id)
-        reloadChatSessions(restoreWorkspaceMode: false)
-        try await runAddSkillRequestInBackgroundSession(session: session, userRequest: request)
-        let createdSlug = try ensureSkillPackageExists(for: request, excluding: knownSkillSlugs)
-        reloadChatSessions(restoreWorkspaceMode: false)
-        return createdSlug
-    }
-
-    private func performEditSkillRequest(card: SkillManagerCard, request: String) async throws {
-        guard let chatSessionRepository else {
-            throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable
-        }
-        let title = sanitizedSessionTitle("编辑技能：\(card.title)")
-        let session = try chatSessionRepository.createSession(title: title)
-        rememberWorkspaceMode(.conversation, for: session.id)
-        try chatBackgroundTaskCoordinator.load(sessionID: session.id)
-        reloadChatSessions(restoreWorkspaceMode: false)
-        try await runSkillRequestInBackgroundSession(
-            session: session,
-            prompt: buildEditSkillAgentPrompt(card: card, userRequest: request),
-            displayPrompt: "编辑技能：\(card.title) — \(request)"
-        )
-        reloadChatSessions(restoreWorkspaceMode: false)
-    }
-
-    private func runAddSkillRequestInBackgroundSession(session: AgentSession, userRequest: String) async throws {
-        try await runSkillRequestInBackgroundSession(
-            session: session,
-            prompt: buildAddSkillAgentPrompt(userRequest: userRequest),
-            displayPrompt: "添加技能：\(userRequest)"
-        )
-    }
-
-    private func runSkillRequestInBackgroundSession(session: AgentSession, prompt: String, displayPrompt: String) async throws {
-        guard var manager = makeNativeSessionManager(for: session) else {
-            throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable
-        }
-        manager.permissionMode = .trustedWrite
-        let sessionID = session.id
-        let liveBackend = manager.backend
-        guard chatRunCoordinator.begin(sessionID: sessionID, backend: liveBackend) else {
-            throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable
-        }
-        defer { chatRunCoordinator.finish(sessionID: sessionID) }
-        _ = try await manager.submit(
-            prompt,
-            sessionSummary: nil,
-            displayPrompt: displayPrompt,
-            onRunStarted: { [weak self] runID in
-                _ = self?.chatRunCoordinator.registerRun(sessionID: sessionID, runID: runID, backend: liveBackend)
-            },
-            onEventPresentation: { [weak self] presentation in
-                guard let self else { return }
-                self.chatRunCoordinator.appendEvent(presentation, sessionID: sessionID)
-                if presentation.kind == AgentEventKind.permissionRequested.rawValue {
-                    // 后台技能 run 固定执行模式，所有权限（含发送邮件与发布互动网页）
-                    // 由 run 侧策略直接放行；保留重载作为安全兜底，若仍有请求进入待审批
-                    // 队列（例如非执行模式），让审批卡片/会话锁标记/系统通知照常出现，
-                    // 否则 run 一直等待且用户无处确认（与主会话路径的行为保持一致）。
-                    self.chatApprovalCoordinator.reload()
-                }
-                self.skillRuntimeModel.reloadIfNeeded(after: presentation)
-            }
-        )
-        chatApprovalCoordinator.reload()
-    }
-
-    private func buildAddSkillAgentPrompt(userRequest: String) -> String {
-        SkillAgentPromptBuilder().addSkillPrompt(
-            userRequest: userRequest,
-            skillRootPath: storagePaths?.skillsDirectory.path ?? "~/Library/Application Support/Connor/skills",
-            existingSlugs: currentUserSkillSlugs()
-        )
-    }
-
-    private func buildEditSkillAgentPrompt(card: SkillManagerCard, userRequest: String) -> String {
-        SkillAgentPromptBuilder().editSkillPrompt(card: card, userRequest: userRequest)
-    }
-
-    private func currentUserSkillSlugs() -> Set<String> {
-        guard let storagePaths else { return [] }
-        let root = storagePaths.skillsDirectory
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
-        return Set(entries.compactMap { entry in
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
-            guard FileManager.default.fileExists(atPath: entry.appendingPathComponent("SKILL.md").path) else { return nil }
-            return entry.lastPathComponent
-        })
-    }
-
-    private func ensureSkillPackageExists(for userRequest: String, excluding previousSlugs: Set<String>) throws -> String {
-        guard let storagePaths else { throw AppChatRuntimeUnavailableError.nativeSessionManagerUnavailable }
-        let currentSlugs = currentUserSkillSlugs()
-        if let created = currentSlugs.subtracting(previousSlugs).sorted().first {
-            return created
-        }
-        let planner = SkillCreationFallbackPlanner()
-        let identity = planner.suggestedIdentity(for: userRequest, existingSlugs: currentSlugs)
-        let directory = storagePaths.skillsDirectory.appendingPathComponent(identity.slug, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let skillURL = directory.appendingPathComponent("SKILL.md")
-        try planner.generatedSkillMarkdown(name: identity.name, slug: identity.slug, userRequest: userRequest).write(to: skillURL, atomically: true, encoding: .utf8)
-        return identity.slug
-    }
 
     func runCommercialReadinessReleaseGate() {
         productOSControlModel.runCommercialReadinessReleaseGate(dashboard: commercialReadinessDashboard)
@@ -2059,7 +1890,7 @@ final class AppRuntimeLifecycle {
             status: status,
             message: message
         )
-        let event: AgentEvent = kind == "source" ? .sourceRegistryChanged(payload) : .skillRegistryChanged(payload)
+        let event: AgentEvent = .sourceRegistryChanged(payload)
         chatFeatureModel.run.eventTimeline.insert(AgentEventPresenter().presentation(for: event), at: 0)
     }
 
@@ -2093,8 +1924,7 @@ final class AppRuntimeLifecycle {
             configuration: configuration,
             sessionWorkspace: chatWorkspaceCoordinator.stateSnapshotsBySessionID[session.id]?.workspace,
             sessionLLMOverride: chatWorkspaceCoordinator.stateSnapshotsBySessionID[session.id]?.llmOverride,
-            remoteKnowledgeBaseIDs: availableRemoteKnowledgeBaseIDs(),
-            allowedMCPToolNames: nil
+            remoteKnowledgeBaseIDs: availableRemoteKnowledgeBaseIDs()
         )
     }
 
@@ -2201,18 +2031,6 @@ final class AppRuntimeLifecycle {
         rebuildNativeSessionManagerForActiveSession()
     }
 
-    private func setSessionAllowedMCPToolNames(_ names: [String]?) {
-        guard let sessionID = chatFeatureModel.sessions.selectedSessionID else { return }
-        var state = chatWorkspaceCoordinator.stateSnapshotsBySessionID[sessionID]
-            ?? (try? chatSessionRepository?.loadSessionState(sessionID: sessionID))
-            ?? AppSessionStateSnapshot(sessionID: sessionID)
-        state.allowedMCPToolNames = names.map { Array(Set($0)).sorted() }
-        state.updatedAt = Date()
-        chatWorkspaceCoordinator.stateSnapshotsBySessionID[sessionID] = state
-        chatFeatureModel.composer.allowedMCPToolNames = state.allowedMCPToolNames
-        try? chatSessionRepository?.saveSessionState(state, sessionID: sessionID)
-        rebuildNativeSessionManagerForActiveSession()
-    }
 
     private func currentSessionIDForWorkspaceDrafts() -> String? {
         chatFeatureModel.sessions.selectedSessionID ?? activeChatSession.id
@@ -2584,8 +2402,7 @@ final class AppRuntimeLifecycle {
                         configuration: configuration,
                         sessionWorkspace: sessionState?.workspace,
                         sessionLLMOverride: sessionState?.llmOverride,
-                        remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs,
-                        allowedMCPToolNames: nil
+                        remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs
                     ) : nil
                     try Task.checkCancellation()
                     return NewSessionPreparationResult.success(
@@ -3169,8 +2986,7 @@ final class AppRuntimeLifecycle {
                 configuration: configuration,
                 sessionWorkspace: runtimeState?.workspace,
                 sessionLLMOverride: runtimeState?.llmOverride,
-                remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs,
-                allowedMCPToolNames: nil
+                remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs
             )
             guard !Task.isCancelled else { return }
             let elapsed = startedAt.duration(to: ContinuousClock.now)
@@ -3504,57 +3320,6 @@ final class AppRuntimeLifecycle {
         chatRunCoordinator.setTimeline(timeline, sessionID: sessionID)
     }
 
-    private func resolveActiveSkillInstructions(sessionID: String) -> String? {
-        guard let slug = chatFeatureModel.composer.activeSkillSlug else { return nil }
-        if let storagePaths {
-            let scanner = SkillPackageScanner.applicationDefault()
-            let snapshot = scanner.scan(storagePaths: storagePaths)
-            if let resolution = snapshot.resolution(slug: slug) {
-                let runtime = SkillInvocationRuntime()
-                let request = SkillInvocationRequest(
-                    slug: SkillSlug(slug),
-                    rawInvocation: "[skill:\(slug)]",
-                    arguments: "",
-                    mode: .manual,
-                    sessionID: sessionID
-                )
-                if let plan = try? runtime.buildPlan(request: request, resolution: resolution) {
-                    return plan.renderedInstructions
-                }
-            }
-        }
-        guard let card = skillRuntimeModel.presentation.cards.first(where: { $0.id == slug }) else { return nil }
-        return renderActiveSkillCardInstructions(card)
-    }
-
-    private func renderActiveSkillCardInstructions(_ card: SkillManagerCard) -> String? {
-        let body = card.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return nil }
-        let requiredSources = card.requiredSources.joined(separator: ", ")
-        return """
-        <connor-skill-invocation slug=\"\(card.id)\" sourceTier=\"\(card.sourceTier)\" risk=\"\(card.riskLabel)\">
-        # \(card.title)
-
-        Description: \(card.subtitle)
-        Skill ID: \(card.id)
-        Source tier: \(card.sourceTier)
-        Trust state: \(card.trustState)
-        Required sources: \(requiredSources)
-
-        \(body)
-        </connor-skill-invocation>
-        """
-    }
-
-    private func buildSkillChatPromptAugmentation(prompt: String, sessionID: String) -> SkillChatPromptAugmentation {
-        guard let storagePaths else {
-            return SkillChatPromptAugmentation(originalPrompt: prompt, augmentedPrompt: prompt)
-        }
-        return SkillChatPromptAugmentor(storagePaths: storagePaths).augment(
-            prompt: prompt,
-            sessionID: sessionID
-        )
-    }
 
     @discardableResult
     func submitNewChat(
@@ -3590,7 +3355,6 @@ final class AppRuntimeLifecycle {
         personReferences: [PersonReference] = [],
         onCancellation: (() -> Void)? = nil,
         existingUserMessageID: String? = nil,
-        usesActiveSkill: Bool = true,
         steer: Bool = false,
         targetSessionID: String? = nil,
         queuedInstruction: AgentRunInstruction? = nil
@@ -3653,18 +3417,10 @@ final class AppRuntimeLifecycle {
             title: initialTitle,
             enabled: ChatSessionTitleGenerationPreferences.isEnabled()
         )
-        let submittedActiveSkillSlug = usesActiveSkill ? chatFeatureModel.composer.activeSkillSlug : nil
-        let submittedActiveSkillDisplayName = usesActiveSkill ? chatFeatureModel.composer.activeSkillDisplayName : nil
-        let submittedActiveSkillContextSnapshot: String? = {
-            let displayName = submittedActiveSkillDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let slug = submittedActiveSkillSlug?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !displayName.isEmpty || !slug.isEmpty else { return nil }
-            return "Active skill: \(displayName.isEmpty ? slug : displayName)\(slug.isEmpty ? "" : " (\(slug))")"
-        }()
         let optimisticUserMessage = existingUserMessageID == nil ? AgentMessage(
             role: .user,
             content: displayPrompt?.isEmpty == false ? displayPrompt! : prompt,
-            contextSnapshot: submittedActiveSkillContextSnapshot,
+            contextSnapshot: nil,
             attachments: attachmentsForSubmission,
             personReferences: personReferences
         ) : nil
@@ -3712,27 +3468,17 @@ final class AppRuntimeLifecycle {
                 sessionKind: manager.session.governance.kind,
                 hasExistingMessages: !manager.session.messages.isEmpty
             )
-            let skillAugmentation = buildSkillChatPromptAugmentation(prompt: noteAugmentedPrompt, sessionID: submittingSessionID)
-            let resolvedSkillInstructions = usesActiveSkill
-                ? resolveActiveSkillInstructions(sessionID: submittingSessionID)
-                : nil
-            if resolvedSkillInstructions != nil {
-                chatComposerCoordinator.clearActiveSkill()
-            }
             let submitStartedAt = ContinuousClock.now
             if let queuedInstruction, let storagePaths {
                 try AgentRunMailboxRegistry.shared.mailbox(sessionID: submittingSessionID, directory: storagePaths.sessionsDirectory).prepareClaim(queuedInstruction.id)
             }
             let response = try await manager.submit(
-                skillAugmentation.augmentedPrompt,
+                noteAugmentedPrompt,
                 sessionSummary: nil,
                 displayPrompt: displayPrompt?.isEmpty == false ? displayPrompt : nil,
                 attachments: attachmentsForSubmission,
                 attachmentContextPlan: attachmentContextPlan,
                 personReferences: personReferences,
-                skillInstructions: resolvedSkillInstructions,
-                activeSkillSlug: resolvedSkillInstructions == nil ? nil : submittedActiveSkillSlug,
-                activeSkillDisplayName: resolvedSkillInstructions == nil ? nil : submittedActiveSkillDisplayName,
                 existingUserMessageID: existingUserMessageID,
                 onUserMessagePersisted: { [weak self] _ in
                     guard let self, shouldAutoGenerateInitialTitle else { return }
@@ -3753,7 +3499,6 @@ final class AppRuntimeLifecycle {
                     if presentation.kind == AgentEventKind.permissionRequested.rawValue {
                         self.chatApprovalCoordinator.reload()
                     }
-                    self.skillRuntimeModel.reloadIfNeeded(after: presentation)
                 }
             )
             let submitElapsed = submitStartedAt.duration(to: ContinuousClock.now)
@@ -3881,8 +3626,7 @@ final class AppRuntimeLifecycle {
                 prompt: prompt,
                 attachments: [],
                 personReferences: [],
-                existingUserMessageID: messageID,
-                usesActiveSkill: false
+                existingUserMessageID: messageID
             )
             return true
         } catch {
@@ -4133,7 +3877,6 @@ extension AppRuntimeLifecycle {
             defaultThinking: { [weak aiRuntime] in aiRuntime?.selectDefaultThinkingLevel($0) },
             reloadModels: { [weak aiConnections] in await aiConnections?.reloadModelConnections() },
             remoteKnowledge: { [weak model] in model?.setSessionRemoteKnowledgeBaseIDs($0) },
-            mcpTools: { [weak model] in model?.setSessionAllowedMCPToolNames($0) },
                 steer: { [weak model] prompt, display, people in await model?.submitChat(prompt: prompt, clearComposer: true, displayPrompt: display, personReferences: people, steer: true) },
                 resume: { [weak model] in model?.resumeRunQueue() },
                 queue: { [weak model] in model?.queuedRunInstructions() ?? [] },
@@ -4161,12 +3904,10 @@ extension AppRuntimeLifecycle {
                 inputSettings: model.inputSettingsModel,
                 userPreferences: model.userPreferencesModel,
                 workspaceSettings: model.workspaceSettingsModel,
-                skills: model.skillRuntimeModel,
                 contacts: model.contactsFeatureModel,
                 governance: model.governanceModel,
                 aiConnections: aiConnections,
                 knowledgeMarketplace: model.knowledgeMarketplaceStore,
-                sources: model.sourceRuntimeModel,
                 speech: model.assistantSpeechController,
                 permissionMode: { [weak model] in model?.agentPermissionMode ?? .askToWrite },
                 sessionHasLLMOverride: { [weak aiRuntime] in aiRuntime?.sessionHasOverride ?? false }
@@ -4191,7 +3932,6 @@ extension AppRuntimeLifecycle {
             graphDiagnostics: model.graphDiagnosticsModel,
             productOS: model.productOSControlModel,
             tasks: model.taskAutomationModel,
-            sources: model.sourceRuntimeModel,
             calendar: model.calendarFeatureModel,
             contacts: model.contactsFeatureModel,
             mail: model.mailFeatureModel,
@@ -4202,7 +3942,6 @@ extension AppRuntimeLifecycle {
             rss: model.rssFeatureModel,
             interactiveWeb: model.interactiveWebFeatureModel,
             miniApps: model.miniAppFeatureModel,
-            skills: model.skillRuntimeModel,
             appSettings: model.appSettingsModel,
             inputSettings: model.inputSettingsModel,
             userPreferences: model.userPreferencesModel,
@@ -4254,7 +3993,6 @@ extension AppRuntimeLifecycle {
             settings: AppRuntimeSettingsRepository(configDirectory: storagePaths.configDirectory),
             governance: AppSessionGovernanceConfigRepository(configDirectory: storagePaths.configDirectory),
             memory: memoryOSStore,
-            skillStore: SkillSyncStore(storagePaths: storagePaths),
             rss: rssFeatureModel.agentRuntime.repository,
             mail: mailFeatureModel.sourceRepository,
             llm: llmSettingsRepository,

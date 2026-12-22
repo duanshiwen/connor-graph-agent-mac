@@ -10,7 +10,6 @@ import ConnorGraphAppSupport
     #expect(paths.configDirectory.path == "/tmp/Application Support/Connor/config")
     #expect(paths.sessionsDirectory.path == "/tmp/Application Support/Connor/sessions")
     #expect(paths.sourcesDirectory.path == "/tmp/Application Support/Connor/sources")
-    #expect(paths.skillsDirectory.path == "/tmp/Application Support/Connor/skills")
     #expect(paths.graphDirectory.path == "/tmp/Application Support/Connor/graph")
     #expect(paths.logsDirectory.path == "/tmp/Application Support/Connor/logs")
     #expect(paths.sidecarsDirectory.path == "/tmp/Application Support/Connor/sidecars")
@@ -37,7 +36,6 @@ import ConnorGraphAppSupport
         paths.configDirectory,
         paths.sessionsDirectory,
         paths.sourcesDirectory,
-        paths.skillsDirectory,
         paths.graphDirectory,
         paths.graphIndexesDirectory,
         paths.graphExportsDirectory,

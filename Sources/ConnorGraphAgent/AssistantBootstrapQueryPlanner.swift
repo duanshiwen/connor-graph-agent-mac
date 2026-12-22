@@ -108,7 +108,7 @@ struct AssistantBootstrapQueryPlanner: Sendable {
         let pattern = #"[A-Za-z0-9][A-Za-z0-9._+\-]*"#
         guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        let recognizedLowercaseTerms: Set<String> = ["ai", "agent", "llm", "rag", "mcp", "memory", "os"]
+        let recognizedLowercaseTerms: Set<String> = ["ai", "agent", "llm", "rag", "memory", "os"]
         output += expression.matches(in: text, range: range).compactMap { match in
             guard let swiftRange = Range(match.range, in: text) else { return nil }
             let value = String(text[swiftRange]).trimmingCharacters(in: .whitespacesAndNewlines)

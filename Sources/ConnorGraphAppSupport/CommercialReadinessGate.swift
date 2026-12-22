@@ -5,7 +5,7 @@ import ConnorGraphAgent
 public enum CommercialReadinessPhase: String, Codable, Sendable, Equatable, Hashable, Identifiable, CaseIterable {
     case sessionGovernance
     case nativeModelProviders
-    case sourcesSkillsAutomations
+    case automations
     case graphMemoryLoop
     case nativeCommercialUI
     case nativeMailSystem
@@ -16,7 +16,7 @@ public enum CommercialReadinessPhase: String, Codable, Sendable, Equatable, Hash
         switch self {
         case .sessionGovernance: "Phase 1 · Session Governance"
         case .nativeModelProviders: "Phase 2 · Native Model Providers"
-        case .sourcesSkillsAutomations: "Phase 3 · Sources / Skills / Automations"
+        case .automations: "Phase 3 · Automations"
         case .graphMemoryLoop: "Phase 4 · Graph Memory Loop"
         case .nativeCommercialUI: "Phase 5 · Native Commercial UI"
         case .nativeMailSystem: "Phase 7 · Native Mail Data Source"
@@ -28,7 +28,7 @@ public enum CommercialReadinessPhase: String, Codable, Sendable, Equatable, Hash
         switch self {
         case .sessionGovernance: .agentChat
         case .nativeModelProviders: .settings
-        case .sourcesSkillsAutomations: .sources
+        case .automations: .automation
         case .graphMemoryLoop: .graphMemory
         case .nativeCommercialUI: .settings
         case .nativeMailSystem: .mail
@@ -72,13 +72,7 @@ public enum CommercialModelProviderReadiness: Codable, Sendable, Equatable {
 
 public enum CommercialExtensionRuntimeReadiness: Codable, Sendable, Equatable {
     case ready(
-        enabledSourceCount: Int,
-        loadedSkillCount: Int,
-        enabledAutomationRuleCount: Int,
-        healthySourceCount: Int = 0,
-        discoveredToolCount: Int = 0,
-        auditedInvocationCount: Int = 0,
-        governedSourcePolicy: Bool = true
+        enabledAutomationRuleCount: Int
     )
     case missing(String)
 }
@@ -317,35 +311,19 @@ public struct CommercialReadinessGate: Sendable, Equatable {
     private func extensionRuntimeCard(_ readiness: CommercialExtensionRuntimeReadiness) -> CommercialReadinessCard {
         switch readiness {
         case .ready(
-            let enabledSourceCount,
-            let loadedSkillCount,
-            let enabledAutomationRuleCount,
-            let healthySourceCount,
-            let discoveredToolCount,
-            let auditedInvocationCount,
-            let governedSourcePolicy
+            let enabledAutomationRuleCount
         ):
-            let blockingReasons = governedSourcePolicy ? [] : ["Source graph write policy is not Connor-governed"]
-            var metrics = [
-                "sources": "\(enabledSourceCount)",
-                "skills": "\(loadedSkillCount)",
+            let metrics = [
                 "automations": "\(enabledAutomationRuleCount)"
             ]
-            if healthySourceCount > 0 || discoveredToolCount > 0 || auditedInvocationCount > 0 || !governedSourcePolicy {
-                metrics["healthySources"] = "\(healthySourceCount)"
-                metrics["discoveredTools"] = "\(discoveredToolCount)"
-                metrics["sourceAudits"] = "\(auditedInvocationCount)"
-                metrics["governedSourcePolicy"] = governedSourcePolicy ? "true" : "false"
-            }
             return CommercialReadinessCard(
-                phase: .sourcesSkillsAutomations,
-                status: blockingReasons.isEmpty ? .ready : .blocked,
-                evidence: "\(enabledSourceCount) sources · \(healthySourceCount) healthy · \(discoveredToolCount) tools · \(loadedSkillCount) skills · \(enabledAutomationRuleCount) automations",
-                metrics: metrics,
-                blockingReasons: blockingReasons
+                phase: .automations,
+                status: .ready,
+                evidence: "\(enabledAutomationRuleCount) automations",
+                metrics: metrics
             )
         case .missing(let reason):
-            return blockedCard(phase: .sourcesSkillsAutomations, reason: reason)
+            return blockedCard(phase: .automations, reason: reason)
         }
     }
 

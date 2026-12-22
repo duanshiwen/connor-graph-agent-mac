@@ -8,27 +8,6 @@ import ConnorGraphAppSupport
 struct CommercialReadinessSnapshotBuilderTests {
     @Test func snapshotBuilderAggregatesExistingRuntimeObjectsIntoReadinessInput() {
         let session = AgentSession(id: "session-1", title: "Commercial Session")
-        let source = MCPSourceRuntimeConfiguration(
-            sourceID: "linear",
-            displayName: "Linear",
-            transport: .stdio(command: "npx", arguments: []),
-            status: .enabled,
-            credentialRequirement: .apiKeyHeader,
-            allowedCapabilities: [.readSession, .externalNetwork],
-            toolNamePrefix: "linear"
-        )
-        let skill = SkillRuntimeDefinition(
-            slug: "superpowers",
-            scope: .home,
-            manifest: SkillRuntimeManifest(
-                name: "Superpowers",
-                description: "TDD workflow",
-                triggers: [.manual],
-                requiredCapabilities: [.readSession]
-            ),
-            instructions: "Use disciplined TDD.",
-            skillURL: URL(fileURLWithPath: "/tmp/SKILL.md")
-        )
         let automation = ProductOSAutomationConfig(rules: [
             ProductOSAutomationRule(
                 id: "rule-1",
@@ -67,8 +46,6 @@ struct CommercialReadinessSnapshotBuilderTests {
                 modelID: "claude-sonnet-4-5",
                 healthStatus: "ok"
             ),
-            sources: [source],
-            skills: [skill],
             automationConfig: automation,
             graphMemoryDashboard: graphDashboard,
             shell: shell,
@@ -80,7 +57,7 @@ struct CommercialReadinessSnapshotBuilderTests {
         #expect(dashboard.cards[0].metrics["sessions"] == "1")
         #expect(dashboard.cards[1].evidence.contains("anthropic_messages"))
         #expect(dashboard.cards[1].evidence.contains("claude-sonnet-4-5"))
-        #expect(dashboard.cards[2].metrics == ["sources": "1", "skills": "1", "automations": "1"])
+        #expect(dashboard.cards[2].metrics == ["automations": "1"])
         #expect(dashboard.cards[3].metrics == ["candidates": "2", "holds": "1", "changes": "3"])
         #expect(dashboard.cards[4].metrics["settings"] == "ready")
     }
@@ -91,8 +68,6 @@ struct CommercialReadinessSnapshotBuilderTests {
             governanceConfig: .default,
             artifactDirectoriesReady: false,
             modelProvider: .missing("Native model provider has not been configured"),
-            sources: [],
-            skills: [],
             automationConfig: ProductOSAutomationConfig(rules: []),
             graphMemoryDashboard: nil,
             shell: .default,
@@ -105,7 +80,6 @@ struct CommercialReadinessSnapshotBuilderTests {
         #expect(blockedPhases == [
             .sessionGovernance,
             .nativeModelProviders,
-            .sourcesSkillsAutomations,
             .graphMemoryLoop,
             .nativeCommercialUI
         ])

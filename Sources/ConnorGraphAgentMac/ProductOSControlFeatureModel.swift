@@ -8,7 +8,6 @@ import ConnorGraphAppSupport
 final class ProductOSControlFeatureModel {
     enum RegistryKind: String {
         case source
-        case skill
     }
 
     enum Event {
@@ -163,26 +162,4 @@ final class ProductOSControlFeatureModel {
         }
     }
 
-    func setSkillRegistryStatus(id: String, status: ProductOSRegistryEntryStatus) {
-        do {
-            guard let registryRepository else { return }
-            registry = try registryRepository.setSkillStatus(id: id, status: status)
-            let message = "Skill \(id) is now \(status.rawValue). Skills are instruction profiles; graph memory writes remain governed."
-            self.message = message
-            onEvent?(.registryChanged(
-                kind: .skill,
-                entryID: id,
-                status: status,
-                message: message,
-                automationContext: ProductOSAutomationEventContext(
-                    triggerKind: .skillRegistryChanged,
-                    sessionID: sessionIDProvider(),
-                    registryEntryID: id
-                )
-            ))
-            onEvent?(.operationSucceeded)
-        } catch {
-            onEvent?(.operationFailed(String(describing: error)))
-        }
-    }
 }

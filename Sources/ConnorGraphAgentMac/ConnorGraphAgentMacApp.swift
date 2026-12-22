@@ -19,10 +19,8 @@ enum AppMenuPresentation {
     static let newNoteTitle = "新建笔记"
     static let importNotesTitle = "导入笔记…"
     static let importCenterTitle = "笔记导入中心…"
-    static let importSkillsTitle = "导入技能…"
     static let noteImportWizardWindowID = "note-import-wizard"
     static let noteImportCenterWindowID = "note-import-center"
-    static let skillImportWindowID = "skill-import"
     static let knowledgePublicationProgressWindowID = "knowledge-publication-progress"
 }
 
@@ -135,8 +133,6 @@ struct ConnorGraphAgentMacApp: App {
                     Button("邮件") { root.sendWhenInteractive(.selectSidebar(.mail)) }
                     Button("RSS") { root.sendWhenInteractive(.selectSidebar(.rss)) }
                     Button("互动网页") { root.sendWhenInteractive(.selectSidebar(.interactiveWeb)) }
-                    Button("数据源 / MCP") { root.sendWhenInteractive(.selectSidebar(.sources)) }
-                    Button("技能") { root.sendWhenInteractive(.selectSidebar(.skills)) }
                     Button("知识市场") { root.sendWhenInteractive(.selectSidebar(.knowledgeMarketplace)) }
                     Divider()
                     Button("定时任务") { root.sendWhenInteractive(.selectSidebar(.scheduledTasks)) }
@@ -169,12 +165,6 @@ struct ConnorGraphAgentMacApp: App {
         }
         .defaultSize(width: 900, height: 620)
 
-        Window("导入技能", id: AppMenuPresentation.skillImportWindowID) {
-            SkillImportWizardView(model: root.graph.skills)
-                .appFormTheme()
-            .tint(ConnorCraftPalette.accent)
-        }
-        .defaultSize(width: 820, height: 640)
 
         Window("知识库发布进度", id: AppMenuPresentation.knowledgePublicationProgressWindowID) {
             KnowledgePublicationProgressView(
@@ -216,10 +206,6 @@ private struct NoteImportFileCommands: Commands {
                 openWindow(id: AppMenuPresentation.noteImportCenterWindowID)
             }
 
-            Button(AppMenuPresentation.importSkillsTitle) {
-                root.graph.skills.prepareSkillImport()
-                openWindow(id: AppMenuPresentation.skillImportWindowID)
-            }
         }
     }
 }

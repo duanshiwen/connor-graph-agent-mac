@@ -46,12 +46,10 @@ struct CraftListPaneView: View {
                 InteractiveWebListRouteView(model: graph.interactiveWeb)
             case .miniApps:
                 MiniAppListRouteView(model: graph.miniApps)
+            case .finance:
+                CraftSimpleListPane(title: "财务", subtitle: "仅保存在这台 Mac 上", rows: [])
             case .mail:
                 MailListRouteView(model: graph.mail, forwarding: makeListItemForwarding(graph: graph))
-            case .sources:
-                CraftSourceListPane(model: graph.sources)
-            case .skills:
-                CraftSkillListPane(model: graph.skills)
             case .knowledgeMarketplace:
                 CloudKnowledgeMarketplaceListPane(
                     store: graph.knowledgeMarketplace,
@@ -149,10 +147,6 @@ struct CraftDetailPaneView: View {
                     graph.chatActions.composer.updateSelectedChatInputDraft("请调用 base.guide，appID 为 \(id)，mode 为 \(editing ? "authoring" : "usage")，然后\(editing ? "帮我修改" : "使用")这个小程序。")
                     _ = graph.shell.select(.agentChat)
                 }
-            case .sources:
-                SourceRuntimePanelView(model: graph.sources)
-            case .skills:
-                SkillRuntimePanelView(model: graph.skills)
             case .knowledgeMarketplace:
                 CloudKnowledgeMarketplaceDetailPane(
                     store: graph.knowledgeMarketplace,
@@ -160,6 +154,8 @@ struct CraftDetailPaneView: View {
                     sessions: graph.chat.sessions.allSessions,
                     sessionActions: graph.chatActions.session
                 )
+            case .finance:
+                AppLocalFinanceWorkspace(identity: identityStore)
             case .llmSettings:
                 ConnorSettingsDetailView(graph: graph, identityStore: identityStore)
             }

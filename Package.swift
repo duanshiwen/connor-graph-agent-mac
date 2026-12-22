@@ -47,7 +47,6 @@ let package = Package(
                 .product(name: "MailCore", package: "MailCoreSPM")
             ],
             resources: [
-                .copy("Resources/Skills"),
                 .copy("Resources/ModelCatalog"),
                 .copy("Resources/Calendar")
             ],

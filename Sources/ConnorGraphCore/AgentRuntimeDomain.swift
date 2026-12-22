@@ -69,7 +69,7 @@ public enum AgentEventKind: String, Codable, Sendable, Equatable {
     case sessionRestored
     case artifactCreated
     case sourceRegistryChanged
-    case skillRegistryChanged
+    case retiredRegistryChange = "skillRegistryChanged"
     case automationTriggered
     case graphMemoryProposed
     case graphMemoryCommitted

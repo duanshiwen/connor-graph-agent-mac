@@ -106,19 +106,12 @@ import ConnorGraphAgent
     #expect(classifier.activity(forRequestedCall: ls)?.icon == "folder")
 }
 
-@Test func classifiesMCPToolsAndUnknownTools() {
-    let mcp = AgentToolCall(id: "mcp-1", name: "mcp__kb-source__kb_search", argumentsJSON: "{\"query\":\"Connor\"}")
+@Test func classifiesUnknownTools() {
     let unknown = AgentToolCall(id: "unknown-1", name: "custom_tool", argumentsJSON: "{}")
 
     let classifier = AgentToolActivityClassifier()
-    let mcpActivity = classifier.activity(forRequestedCall: mcp)
     let unknownActivity = classifier.activity(forRequestedCall: unknown)
 
-    #expect(mcpActivity?.semanticKind == .mcp)
-    #expect(mcpActivity?.title == "mcp__kb-source__kb_search")
-    #expect(mcpActivity?.target == "kb_search")
-    #expect(mcpActivity?.subtitle == "MCP · kb-source")
-    #expect(mcpActivity?.icon == "server.rack")
 
     #expect(unknownActivity?.semanticKind == .unknown)
     #expect(unknownActivity?.title == "custom_tool")
@@ -130,12 +123,12 @@ import ConnorGraphAgent
     let query = AgentToolCall(
         id: "batch-query",
         name: "parallel_tool_query",
-        argumentsJSON: #"{"calls":[{"toolName":"mcp__lark__search","arguments":{}},{"toolName":"cloud_kb_knowledge_context","arguments":{}},{"toolName":"mail_search_messages","arguments":{}}]}"#
+        argumentsJSON: #"{"calls":[{"toolName":"cloud_kb_knowledge_context","arguments":{}},{"toolName":"mail_search_messages","arguments":{}}]}"#
     )
     let queryActivity = classifier.activity(forRequestedCall: query)
     #expect(queryActivity?.semanticKind == .parallelQuery)
-    #expect(queryActivity?.title == "mcp__lark__search、查询知识库知识、搜索邮件")
-    #expect(queryActivity?.subtitle == "并行查询 · MCP · 知识库 · 邮件")
+    #expect(queryActivity?.title == "查询知识库知识、搜索邮件")
+    #expect(queryActivity?.subtitle == "并行查询 · 知识库 · 邮件")
 
     let execution = AgentToolResult(
         toolCallID: "batch-execute",

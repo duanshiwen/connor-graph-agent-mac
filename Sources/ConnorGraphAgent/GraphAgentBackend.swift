@@ -16,11 +16,6 @@ public struct AgentChatRequest: Sendable, Equatable {
     public var conversationSummaryState: ConversationSummaryState?
     /// Relationship-aware Person Registry entries explicitly mentioned in the current user turn.
     public var explicitPersonContexts: [PersonContextSnapshot]
-    /// Skill instructions to inject into the system prompt for this turn.
-    public var skillInstructions: String?
-    /// Active skill metadata for auditing/presentation. The actual instructions remain in `skillInstructions`.
-    public var activeSkillSlug: String?
-    public var activeSkillDisplayName: String?
     /// Structured people explicitly selected in Composer for this turn.
     public var personReferences: [PersonReference]
 
@@ -36,10 +31,7 @@ public struct AgentChatRequest: Sendable, Equatable {
         attachmentRefs: [AgentMessageAttachmentRef] = [],
         attachmentContextPlan: AttachmentContextPlan = AttachmentContextPlan(),
         conversationSummaryState: ConversationSummaryState? = nil,
-        explicitPersonContexts: [PersonContextSnapshot] = [],
-        skillInstructions: String? = nil,
-        activeSkillSlug: String? = nil,
-        activeSkillDisplayName: String? = nil
+        explicitPersonContexts: [PersonContextSnapshot] = []
     ) {
         self.init(
             runID: runID,
@@ -54,9 +46,6 @@ public struct AgentChatRequest: Sendable, Equatable {
             attachmentContextPlan: attachmentContextPlan,
             conversationSummaryState: conversationSummaryState,
             explicitPersonContexts: explicitPersonContexts,
-            skillInstructions: skillInstructions,
-            activeSkillSlug: activeSkillSlug,
-            activeSkillDisplayName: activeSkillDisplayName,
             personReferences: []
         )
     }
@@ -74,9 +63,6 @@ public struct AgentChatRequest: Sendable, Equatable {
         attachmentContextPlan: AttachmentContextPlan = AttachmentContextPlan(),
         conversationSummaryState: ConversationSummaryState? = nil,
         explicitPersonContexts: [PersonContextSnapshot] = [],
-        skillInstructions: String? = nil,
-        activeSkillSlug: String? = nil,
-        activeSkillDisplayName: String? = nil,
         personReferences: [PersonReference]
     ) {
         self.runID = runID
@@ -91,9 +77,6 @@ public struct AgentChatRequest: Sendable, Equatable {
         self.attachmentContextPlan = attachmentContextPlan
         self.conversationSummaryState = conversationSummaryState
         self.explicitPersonContexts = explicitPersonContexts
-        self.skillInstructions = skillInstructions
-        self.activeSkillSlug = activeSkillSlug
-        self.activeSkillDisplayName = activeSkillDisplayName
         self.personReferences = personReferences
     }
 
@@ -107,17 +90,9 @@ public struct AgentChatRequest: Sendable, Equatable {
             userPrompt: currentUserMessage,
             sessionSummary: sessionSummary,
             recentMessages: recentMessages,
-            explicitPersonContexts: explicitPersonContexts,
+            explicitPersonContexts: explicitPersonContexts
         ).renderedPrompt
-        guard let skillInstructions = skillInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), !skillInstructions.isEmpty else {
             return basePrompt
-        }
-        return [
-            basePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            "<connor-active-selected-skill>\n\(skillInstructions)\n</connor-active-selected-skill>"
-        ]
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n\n")
     }
 }
 

@@ -555,8 +555,8 @@ import ConnorGraphStore
     try storagePaths.ensureDirectoryHierarchy()
     try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
 
-    let skillFile = storagePaths.skillsDirectory.appendingPathComponent("assistant-skill.md")
-    try "Hidden Connor skill content".write(to: skillFile, atomically: true, encoding: .utf8)
+    let configFile = storagePaths.configDirectory.appendingPathComponent("assistant-config.md")
+    try "Hidden Connor config content".write(to: configFile, atomically: true, encoding: .utf8)
 
     var runtimeSettings = AgentRuntimeSettings.default
     runtimeSettings.workspace.roots = [
@@ -578,7 +578,7 @@ import ConnorGraphStore
     let readResult = try await controller.toolRegistry.execute(
         AgentToolCall(
             name: "Shell",
-            argumentsJSON: #"{"command":"cat assistant-skill.md","workingDirectory":"\#(storagePaths.skillsDirectory.path)"}"#
+            argumentsJSON: #"{"command":"cat assistant-config.md","workingDirectory":"\#(storagePaths.configDirectory.path)"}"#
         ),
         context: AgentToolExecutionContext(
             runID: "run-hidden-data-read",
@@ -602,7 +602,7 @@ import ConnorGraphStore
         )
     )
 
-    #expect(readResult.contentText.contains("Hidden Connor skill content"))
+    #expect(readResult.contentText.contains("Hidden Connor config content"))
     #expect(listResult.contentText.contains("VisibleProject"))
     #expect(!listResult.contentText.contains("ConnorData"))
     #expect(listResult.contentJSON?.contains("ConnorData") != true)
@@ -655,11 +655,10 @@ private final class LocalToolsCredentialStore: CredentialStore, @unchecked Senda
     #expect(names.contains("memory_os_knowledge_context"))
     #expect(names.contains("memory_os_get_current_user_profile"))
     #expect(!names.contains("conversation_history_search"))
+    #expect(!names.contains { $0.hasPrefix("mcp__") || $0.hasPrefix("connor_skill_") })
     #expect(names.contains("web_search"))
     #expect(names.contains("web_fetch"))
     #expect(!names.contains("browser_fetch"))
-    #expect(names.contains("connor_skill_list"))
-    #expect(names.contains("connor_skill_activate"))
     #expect(names.contains("environment_history_coverage"))
     #expect(names.contains("environment_history_query"))
     #expect(names.contains("environment_history_compare"))

@@ -390,9 +390,8 @@ struct AppShellView: View {
                             workspaceEntry(.contacts, "人际关系", "person.2")
                             workspaceEntry(.calendar, "日历", "calendar")
                             workspaceEntry(.rss, "RSS 阅读", "dot.radiowaves.left.and.right")
-                            workspaceEntry(.skills, "技能", "bolt")
+                            workspaceEntry(.finance, "财务", "wallet.bifold")
                             workspaceEntry(.knowledgeMarketplace, "知识市场", "books.vertical")
-                            workspaceEntry(.sources, "MCP 数据源", "server.rack")
                             workspaceEntry(.scheduledTasks, "定时任务", "clock")
                             workspaceEntry(.interactiveWeb, "互动网页", "globe")
                             workspaceEntry(.miniApps, "小程序", "square.grid.2x2")
@@ -490,7 +489,7 @@ struct AppShellView: View {
         case .contacts:
             return graph.contacts.selectedContactID != nil
         default:
-            // 设置/来源/技能/自动化等页面本身即详情形态，直接全屏展示。
+            // 设置/自动化等页面本身即详情形态，直接全屏展示。
             return true
         }
     }

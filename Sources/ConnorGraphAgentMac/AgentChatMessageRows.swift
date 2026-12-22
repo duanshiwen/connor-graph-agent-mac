@@ -225,19 +225,6 @@ struct AgentChatMessageRow: View {
         }
     }
 
-    private var activeSkillLabel: String? {
-        guard let contextSnapshot = row.message.contextSnapshot else { return nil }
-        let prefix = "Active skill:"
-        guard let line = contextSnapshot
-            .components(separatedBy: .newlines)
-            .first(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix) })
-        else { return nil }
-        let label = line
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .dropFirst(prefix.count)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return label.isEmpty ? nil : label
-    }
 
     var body: some View {
         HStack(alignment: .top) {
@@ -300,9 +287,6 @@ struct AgentChatMessageRow: View {
         VStack(alignment: .leading, spacing: AgentChatLayout.spaceS) {
             if isNoteBody {
                 noteBodyHeader
-            }
-            if isUser, let activeSkillLabel {
-                userActiveSkillChip(activeSkillLabel)
             }
             messageContent
             if !supplementalAttachments.isEmpty {
@@ -373,28 +357,6 @@ struct AgentChatMessageRow: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private func userActiveSkillChip(_ label: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 10, weight: .semibold))
-            Text(label)
-                .font(AgentChatTypography.micro.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            Capsule(style: .continuous)
-                .fill(Color.accentColor.opacity(0.10))
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
-        )
-        .accessibilityLabel("本轮技能：\(label)")
-    }
 
     @ViewBuilder
     private var messageContent: some View {

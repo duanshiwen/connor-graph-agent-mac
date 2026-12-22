@@ -76,8 +76,8 @@ public struct AgentEventReplayer: Sendable {
             return .artifactCreated(try decoder.decode(AgentSessionArtifactEvent.self, from: data))
         case .sourceRegistryChanged:
             return .sourceRegistryChanged(try decoder.decode(AgentProductOSRegistryEvent.self, from: data))
-        case .skillRegistryChanged:
-            return .skillRegistryChanged(try decoder.decode(AgentProductOSRegistryEvent.self, from: data))
+        case .retiredRegistryChange:
+            return .retiredRegistryChange(try decoder.decode(AgentProductOSRegistryEvent.self, from: data))
         case .automationTriggered:
             return .automationTriggered(try decoder.decode(AgentAutomationPlaceholderEvent.self, from: data))
         case .graphMemoryProposed:

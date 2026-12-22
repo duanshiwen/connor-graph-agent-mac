@@ -129,19 +129,18 @@ import Testing
     let definitions = [
         AgentToolDefinition(name: "science_compute", description: "Evaluate an expression", inputSchema: .object(properties: [:], required: [])),
         AgentToolDefinition(name: "image_search", description: "Find images", inputSchema: .object(properties: [:], required: [])),
-        AgentToolDefinition(name: "connor_skill_list", description: "List installed skills", inputSchema: .object(properties: [:], required: [])),
         AgentToolDefinition(name: "get_current_environment", description: "Read environment context", inputSchema: .object(properties: [:], required: [])),
         AgentToolDefinition(name: "Read", description: "Read a workspace file", inputSchema: .object(properties: [:], required: []))
     ]
 
     let result = AssistantToolRouter().discovery(
-        query: "科学计算、图片、技能、天气和工作区文件",
+        query: "科学计算、图片、天气和工作区文件",
         definitions: definitions,
         maximumResults: 8
     )
 
     #expect(Set(result.tools.map(\.name)) == Set(definitions.map(\.name)))
-    #expect(Set(result.matchedNamespaces) == ["environment", "image", "science", "skill", "workspace"])
+    #expect(Set(result.matchedNamespaces) == ["environment", "image", "science", "workspace"])
 }
 
 @Test func toolCatalogIncludesNamespacePurposeInsteadOfCountsAlone() {
@@ -389,15 +388,12 @@ import Testing
     }
 }
 
-@Test func toolSearchDiscoversMCPAndLoadContentTools() {
+@Test func toolSearchDiscoversLoadContentTools() {
     let definitions = [
-        AgentToolDefinition(name: "mcp__github__get_repo", description: "Fetch repository details from the GitHub connector", inputSchema: .object(properties: [:], required: [])),
         AgentToolDefinition(name: "load_attachment_context", description: "Load selected historical session attachments into this run", inputSchema: .object(properties: [:], required: [])),
         AgentToolDefinition(name: "Read", description: "Read a workspace file", inputSchema: .object(properties: [:], required: [])),
         AgentToolDefinition(name: "mail_search_messages", description: "Search email inbox", inputSchema: .object(properties: [:], required: []))
     ]
-    let mcpMatches = AssistantToolRouter().discover(query: "mcp 外部工具 数据源", definitions: definitions)
-    #expect(mcpMatches.first?.name.hasPrefix("mcp__") == true)
     for query in ["加载附件", "读取内容", "load attachment context"] {
         let matches = AssistantToolRouter().discover(query: query, definitions: definitions)
         #expect(matches.first?.name == "load_attachment_context", "内容加载查询应命中 load_attachment_context: \(query)")

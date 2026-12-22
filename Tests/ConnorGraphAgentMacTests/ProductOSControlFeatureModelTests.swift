@@ -28,7 +28,6 @@ struct ProductOSControlFeatureModelTests {
         model.reloadExecutionHistory()
 
         #expect(model.registry.sources.isEmpty == false)
-        #expect(model.registry.skills.isEmpty == false)
         #expect(model.automationConfig.rules.contains(where: { $0.id == "important-label-adds-review-note" }))
         #expect(model.automationExecutionHistory.map(\.id) == [history.id])
         #expect(model.message == "Product OS 注册表已从康纳同学 Home 加载。")
@@ -87,16 +86,13 @@ struct ProductOSControlFeatureModelTests {
             }
         }
         let source = try #require(model.registry.sources.first)
-        let skill = try #require(model.registry.skills.first)
 
         model.setSourceRegistryStatus(id: source.id, status: .enabled)
-        model.setSkillRegistryStatus(id: skill.id, status: .enabled)
 
-        #expect(registryKinds == [.source, .skill])
-        #expect(contexts.map(\.sessionID) == ["session-current", "session-current"])
-        #expect(contexts.map(\.registryEntryID) == [source.id, skill.id])
+        #expect(registryKinds == [.source])
+        #expect(contexts.map(\.sessionID) == ["session-current"])
+        #expect(contexts.map(\.registryEntryID) == [source.id])
         #expect(model.registry.sources.first(where: { $0.id == source.id })?.status == .enabled)
-        #expect(model.registry.skills.first(where: { $0.id == skill.id })?.status == .enabled)
     }
 
     @Test func releaseGateStoresResultMessageAndNavigationIntent() {

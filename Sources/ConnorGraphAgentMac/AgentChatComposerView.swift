@@ -31,7 +31,7 @@ struct ComposerModelSelectionPresentation: Equatable, Sendable {
 enum ComposerPlaceholderPresentation {
     static func text(isNoteMode: Bool, hasWorkingDirectory: Bool, sendHint: String) -> String {
         if isNoteMode { return "写下你的笔记... 回车换行，发送请点击右侧按钮" }
-        let inputHints = "输入 / 调用技能，输入 @ 提及人物"
+        let inputHints = "输入 @ 提及人物"
         if !hasWorkingDirectory {
             return "\(inputHints)；如需创建、更新或删除文件，请先选择一个工作目录；\(sendHint)"
         }
@@ -55,14 +55,10 @@ struct AgentChatComposerView: View {
     @State private var isAcceptingInstruction = false
     @State private var isWorkspacePopoverPresented: Bool = false
     @State private var isImageImporterPresented: Bool = false
-    @State private var isSkillPickerPresented: Bool = false
-    @State private var slashSkillPickerAnchorRect: CGRect?
-    @State private var slashSkillPickerTriggerRange: NSRange?
     @State private var personMentionTrigger: PersonMentionTrigger?
     @State private var isPersonMentionPickerPresented: Bool = false
     @State private var personMentionPickerSelectionIndex: Int = 0
     @State private var composerSelectionTracker = ComposerTextSelectionTracker()
-    @State private var skillPickerSelectionIndex: Int = 0
     @State private var speechKeyboardMonitor: SpeechInputKeyboardMonitor?
     @State private var composerPersonMentions: [ComposerPersonMention] = []
     @State private var attachmentLibraryModel: AttachmentLibraryPickerModel?
@@ -161,9 +157,6 @@ struct AgentChatComposerView: View {
                     }
 
                     VStack(alignment: .leading, spacing: AgentChatLayout.spaceXS) {
-                        if composerState.activeSkillSlug != nil {
-                            activeSkillInlineChip
-                        }
 
                         composerTextEditor
 
@@ -375,12 +368,9 @@ struct AgentChatComposerView: View {
                 placeholder: composerPlaceholder,
                 isSpellCheckEnabled: chatActions.dependencies.inputSettings.spellCheckEnabled,
                 sendShortcut: chatActions.dependencies.inputSettings.composerSendShortcut,
-                isSkillPickerPresented: isSkillPickerPresented,
                 isPersonMentionPickerPresented: isPersonMentionPickerPresented,
                 onSubmit: submitLocalChatInput,
                 onImportFiles: importComposerFiles,
-                onSlashCommand: handleSlashCommand,
-                onSkillPickerKeyCommand: handleSkillPickerKeyCommand,
                 onPersonMentionPickerKeyCommand: handlePersonMentionPickerKeyCommand,
                 onAttachmentImportError: handleAttachmentImportError,
                 onTextFileDropped: { droppedText in
@@ -395,7 +385,6 @@ struct AgentChatComposerView: View {
                 isHTMLSourceMode: isEditingHTMLNote
             )
 
-            slashSkillPickerAnchor
             personMentionPickerAnchor
         }
     }
@@ -436,27 +425,6 @@ struct AgentChatComposerView: View {
         .padding(.bottom, AgentChatLayout.spaceXS)
     }
 
-    private var slashSkillPickerAnchor: some View {
-        let anchorRect = slashSkillPickerAnchorRect ?? .zero
-        return Color.clear
-            .frame(width: 1, height: max(18, anchorRect.height))
-            .offset(x: max(0, anchorRect.minX), y: max(0, anchorRect.maxY))
-            .popover(
-                isPresented: Binding(
-                    get: { isSkillPickerPresented && self.slashSkillPickerAnchorRect != nil },
-                    set: { isPresented in
-                        isSkillPickerPresented = isPresented
-                        if !isPresented {
-                            self.slashSkillPickerAnchorRect = nil
-                            self.slashSkillPickerTriggerRange = nil
-                        }
-                    }
-                ),
-                arrowEdge: .top
-            ) {
-                skillPickerPopoverContent
-            }
-    }
 
     private func importComposerFiles(_ urls: [URL]) {
         sendComposerAction(.importFiles(urls))
@@ -506,13 +474,6 @@ struct AgentChatComposerView: View {
         }
     }
 
-    private func handleSlashCommand(_ rect: CGRect, triggerRange: NSRange) {
-        slashSkillPickerAnchorRect = rect
-        slashSkillPickerTriggerRange = triggerRange
-        skillPickerSelectionIndex = preferredSkillPickerSelectionIndex()
-        isSkillPickerPresented = true
-        closePersonMentionPicker()
-    }
 
     private var personMentionPickerAnchor: some View {
         Color.clear
@@ -548,7 +509,6 @@ struct AgentChatComposerView: View {
             personMentionTrigger = trigger
             personMentionPickerSelectionIndex = 0
             isPersonMentionPickerPresented = true
-            closeSkillPicker()
         } else {
             closePersonMentionPicker()
         }
@@ -580,55 +540,8 @@ struct AgentChatComposerView: View {
         !localChatInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.composer.pendingActiveAttachmentRefs.isEmpty
     }
 
-    private func removeSlashSkillPickerTriggerIfNeeded() {
-        guard let triggerRange = slashSkillPickerTriggerRange,
-              let range = Range(triggerRange, in: localChatInput),
-              localChatInput[range] == "/"
-        else { return }
-        localChatInput.removeSubrange(range)
-        chatActions.composer.updateSelectedChatInputDraft(localChatInput)
-    }
 
-    private func preferredSkillPickerSelectionIndex() -> Int {
-        let cards = chatActions.dependencies.skills.presentation.cards
-        guard !cards.isEmpty else { return 0 }
-        if let activeSkillSlug = composerState.activeSkillSlug,
-           let activeIndex = cards.firstIndex(where: { $0.id == activeSkillSlug }) {
-            return activeIndex
-        }
-        return 0
-    }
-
-    private func handleSkillPickerKeyCommand(_ command: SkillPickerKeyCommand) {
-        let cards = chatActions.dependencies.skills.presentation.cards
-        switch command {
-        case .moveUp:
-            guard !cards.isEmpty else { return }
-            skillPickerSelectionIndex = (skillPickerSelectionIndex - 1 + cards.count) % cards.count
-        case .moveDown:
-            guard !cards.isEmpty else { return }
-            skillPickerSelectionIndex = (skillPickerSelectionIndex + 1) % cards.count
-        case .confirm:
-            guard cards.indices.contains(skillPickerSelectionIndex) else { return }
-            selectSkill(cards[skillPickerSelectionIndex])
-        case .cancel:
-            closeSkillPicker()
-        }
-    }
-
-    private func selectSkill(_ card: SkillManagerCard) {
-        sendComposerAction(.selectSkill(card.id))
-        removeSlashSkillPickerTriggerIfNeeded()
-        closeSkillPicker()
-    }
-
-    private func closeSkillPicker() {
-        isSkillPickerPresented = false
-        slashSkillPickerAnchorRect = nil
-        slashSkillPickerTriggerRange = nil
-    }
-
-    private func handlePersonMentionPickerKeyCommand(_ command: SkillPickerKeyCommand) {
+    private func handlePersonMentionPickerKeyCommand(_ command: PersonMentionKeyCommand) {
         let results = personMentionPickerResults
         switch command {
         case .moveUp:
@@ -1079,165 +992,8 @@ struct AgentChatComposerView: View {
         .accessibilityHint("选择模型和思考强度")
     }
 
-    private var activeSkillInlineChip: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 11, weight: .semibold))
-            Text(composerState.activeSkillDisplayName ?? "当前技能")
-                .font(AgentChatTypography.meta.weight(.medium))
-                .lineLimit(1)
-            Button {
-                sendComposerAction(.clearSkill)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor.opacity(0.72))
-        }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, AgentChatLayout.spaceS)
-        .frame(height: AgentChatLayout.chipHeight)
-        .background(
-            RoundedRectangle(cornerRadius: AgentChatLayout.radiusS, style: .continuous)
-                .fill(Color.accentColor.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: AgentChatLayout.radiusS, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.26), lineWidth: 1)
-        )
-        .help("当前技能：\(composerState.activeSkillDisplayName ?? "") — 点击 × 清除")
-    }
 
-    private var skillPickerButton: some View {
-        Button {
-            slashSkillPickerAnchorRect = nil
-            isSkillPickerPresented.toggle()
-        } label: {
-            AgentComposerOptionBadge(
-                title: "/技能",
-                systemImage: composerState.activeSkillSlug == nil ? "bolt" : "bolt.fill",
-                tint: isSkillPickerPresented ? composerControlActiveForeground : composerControlForeground,
-                showsChevron: false,
-                isActive: isSkillPickerPresented,
-                style: .compact,
-                showsBorder: false
-            )
-        }
-        .buttonStyle(.plain)
-        .popover(
-            isPresented: Binding(
-                get: { isSkillPickerPresented && slashSkillPickerAnchorRect == nil },
-                set: { isPresented in isSkillPickerPresented = isPresented }
-            ),
-            arrowEdge: .bottom
-        ) {
-            skillPickerPopoverContent
-        }
-        .help(composerState.activeSkillSlug != nil ? "当前技能：\(composerState.activeSkillDisplayName ?? "") — 点击 × 清除" : "输入 / 或点击选择技能")
-    }
 
-    private var skillPickerPopoverContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("选择技能")
-                .font(AgentChatTypography.sectionTitle)
-                .padding(12)
-
-            Divider()
-
-            let allSkills = chatActions.dependencies.skills.presentation.cards
-            if allSkills.isEmpty {
-                Text("暂无可用技能")
-                    .font(AgentChatTypography.micro)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                Spacer(minLength: 0)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(Array(allSkills.enumerated()), id: \.element.id) { index, card in
-                                let isKeyboardSelected = index == skillPickerSelectionIndex
-                                Button {
-                                    skillPickerSelectionIndex = index
-                                    selectSkill(card)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "bolt.fill")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(Color.accentColor)
-                                            .frame(width: 16)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(card.title)
-                                                .font(AgentChatTypography.meta.weight(.medium))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text(card.subtitle)
-                                                .font(AgentChatTypography.micro)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                        }
-                                        Spacer()
-                                        if card.id == composerState.activeSkillSlug {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(Color.accentColor)
-                                        }
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .contentShape(Rectangle())
-                                    .background(
-                                        RoundedRectangle(cornerRadius: AgentChatLayout.radiusS, style: .continuous)
-                                            .fill(isKeyboardSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .id(card.id)
-                            }
-                        }
-                        .padding(10)
-                    }
-                    .onChange(of: skillPickerSelectionIndex) { _, index in
-                        guard allSkills.indices.contains(index) else { return }
-                        withAnimation(.easeOut(duration: 0.12)) {
-                            proxy.scrollTo(allSkills[index].id, anchor: .center)
-                        }
-                    }
-                }
-            }
-
-            if composerState.activeSkillSlug != nil {
-                Divider()
-                Button {
-                    sendComposerAction(.clearSkill)
-                    isSkillPickerPresented = false
-                    slashSkillPickerAnchorRect = nil
-                    slashSkillPickerTriggerRange = nil
-                } label: {
-                    Label("清除当前技能", systemImage: "xmark.circle")
-                        .font(AgentChatTypography.micro)
-                }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-
-            Divider()
-
-            HStack(spacing: 4) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 10))
-                Text("在输入框中输入 / 也可唤出此列表")
-                    .font(AgentChatTypography.micro)
-            }
-            .foregroundStyle(.tertiary)
-            .padding(12)
-        }
-        .frame(width: ComposerPopoverLayout.width, height: ComposerPopoverLayout.height)
-    }
 
     private var attachmentButton: some View {
         let isNoteMode = composerState.displayMode == .note

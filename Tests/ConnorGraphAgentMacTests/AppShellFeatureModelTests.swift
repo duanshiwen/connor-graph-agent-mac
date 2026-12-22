@@ -19,8 +19,6 @@ import ConnorGraphAppSupport
         (.contacts, .contacts),
         (.mail, .mail),
         (.rss, .rss),
-        (.sources, .sources),
-        (.skills, .skills),
         (.settings, .llmSettings)
     ]
     for (route, selection) in routes {

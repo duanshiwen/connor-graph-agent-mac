@@ -11,14 +11,12 @@ public struct AgentPromptModuleID: RawRepresentable, Hashable, Sendable, Codable
     public static let conversationalProgress: Self = "conversational_progress"
     public static let instructionAppendix: Self = "instruction_appendix"
     public static let environmentSnapshot: Self = "environment_snapshot"
-    public static let activatedSkill: Self = "activated_skill"
 }
 
 public enum AgentPromptCapability: String, Hashable, Sendable, Codable {
     case currentTime
     case memory
     case note
-    case skills
     case people
     case calendar
     case mail
@@ -157,13 +155,10 @@ public enum AgentPromptModuleCatalog {
             dependencies: ["calendar_retrieval", "mail_retrieval"],
             toolFamilies: ["calendar", "mail"]
         ),
-        .init(id: "skill_discovery", title: "Skill Discovery Rules", requirement: .allOf([.skills]), toolFamilies: ["skills"]),
         .init(id: "note_retrieval", title: "Note Retrieval Rules", requirement: .allOf([.note]), toolFamilies: ["note"]),
         .init(id: "cloud_knowledge_retrieval", title: "Cloud Knowledge Retrieval Rules", requirement: .allOf([.cloudKnowledge]), toolFamilies: ["external-research"]),
         .init(id: "web_research", title: "Web Research Rules", requirement: .allOf([.web]), toolFamilies: ["external-research"]),
         .init(id: "retrieval_completion", title: "Retrieval Completion Rules"),
-        .init(id: "skill_instruction_authority", title: "Skill Instruction Authority"),
-        .init(id: "connor_skill_tools", title: "Connor Skill Tools", requirement: .allOf([.skills])),
         .init(id: "evidence_finalization", title: "Evidence, Tool Output, and Finalization"),
         .init(id: "person_registry", title: "Person Registry and Relationships", requirement: .allOf([.people])),
         .init(id: "native_personal_sources", title: "Native Personal Source Tools", requirement: .anyOf(nativeSourceCapabilities)),
@@ -281,7 +276,6 @@ public enum AgentPromptCapabilityResolver {
         include(.currentTime) { $0 == AgentCurrentTimePreflightPolicy.requiredToolName }
         include(.memory) { $0.hasPrefix("memory_os_") }
         include(.note) { $0.hasPrefix("note_") }
-        include(.skills) { $0.hasPrefix("connor_skill_") }
         include(.people) { $0.hasPrefix("contact") || $0.hasPrefix("person_") }
         include(.calendar) { $0.hasPrefix("calendar_") }
         include(.mail) { $0.hasPrefix("mail_") }

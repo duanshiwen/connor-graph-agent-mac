@@ -48,7 +48,8 @@ public struct AppSessionStateSnapshot: Codable, Equatable, Sendable {
     public var attachmentSummary: AppSessionAttachmentSummary?
     public var llmOverride: SessionLLMOverride?
     public var remoteKnowledgeBaseIDs: [String]?
-    public var allowedMCPToolNames: [String]?
+    // Retain a previous version's optional field on round trips only.
+    private var allowedMCPToolNames: [String]? = nil
     /// 会话级权限覆盖；nil 表示跟随全局默认权限。
     public var permissionMode: AgentPermissionMode?
 
@@ -64,7 +65,6 @@ public struct AppSessionStateSnapshot: Codable, Equatable, Sendable {
         attachmentSummary: AppSessionAttachmentSummary? = nil,
         llmOverride: SessionLLMOverride? = nil,
         remoteKnowledgeBaseIDs: [String]? = nil,
-        allowedMCPToolNames: [String]? = nil,
         permissionMode: AgentPermissionMode? = nil
     ) {
         self.schemaVersion = schemaVersion
@@ -78,7 +78,6 @@ public struct AppSessionStateSnapshot: Codable, Equatable, Sendable {
         self.attachmentSummary = attachmentSummary
         self.llmOverride = llmOverride
         self.remoteKnowledgeBaseIDs = remoteKnowledgeBaseIDs
-        self.allowedMCPToolNames = allowedMCPToolNames
         self.permissionMode = permissionMode
     }
 }

@@ -83,7 +83,6 @@ public struct AssistantToolRouter: Sendable, Equatable {
         .init(name: "science", summary: "scientific calculation, statistics, linear algebra, units, and optimization / 科学计算、统计、线性代数、单位与优化", aliases: ["science", "compute", "calculation", "statistics", "math", "mathematics", "unit", "科学", "计算", "统计", "数学", "公式", "单位", "代数", "方程", "概率"]),
         .init(name: "image", summary: "image search, generation, editing, and presentation / 图片搜索、生成、编辑与展示", aliases: ["image", "photo", "picture", "illustration", "图片", "图像", "照片", "配图", "插图", "绘画"]),
         .init(name: "environment", summary: "current environment, location, and weather context / 当前环境、位置与天气", aliases: ["environment", "location", "weather", "环境", "位置", "地点", "天气", "温度", "时区"]),
-        .init(name: "skill", summary: "installed skills and reusable workflows / 已安装技能与工作流", aliases: ["skill", "workflow", "技能", "工作流", "能力"]),
         .init(name: "graph", summary: "knowledge graph search and graph-backed records / 知识图谱搜索与图谱记录", aliases: ["graph", "knowledge graph", "图谱", "知识图谱", "关系图", "实体关系"]),
         .init(name: "workspace", summary: "workspace files, search, local editing, and shell commands / 工作区文件、搜索、编辑与 Shell 命令", aliases: ["workspace", "local files", "code", "file", "write", "save", "export", "patch", "shell", "command", "terminal", "run", "execute", "git", "build", "compile", "工作区", "本地文件", "本地", "代码", "文件", "目录", "文件夹", "项目", "工程", "写", "写入", "导出", "保存", "落盘", "补丁", "修改", "编辑", "执行", "运行", "终端", "命令", "命令行", "构建", "编译", "跑命令", "执行命令", "终端命令", "写文件", "写入文件", "创建文件", "新建文件", "新增文件", "生成文件", "建文件", "改文件", "编辑文件", "修改文件", "更新文件", "保存文件", "删除文件", "移除文件", "文件操作", "文件管理", "增删改", "读写", "存盘", "打补丁"]),
         // M7 路由描述纯能力化：base 只按平台能力（小应用/结构化数据/表格/方法）描述与路由，
@@ -91,7 +90,6 @@ public struct AssistantToolRouter: Sendable, Equatable {
         // 业务语义由各 App 的 guide.usage 双态指南承担，路由面不感知）。
         .init(name: "base", summary: "Connor Base 小应用平台：结构化小应用、表格与声明式方法执行 / base apps, structured data, tables, methods", aliases: ["base", "小应用", "表格", "结构化数据", "结构化记忆", "多维表格", "子库", "方法", "base.app", "base.method"]),
         .init(name: "knowledge", summary: "cloud knowledge-base search and retrieval / 云端知识库搜索与读取", aliases: ["knowledge", "knowledge base", "cloud knowledge", "知识", "知识库", "云知识库", "云端"]),
-        .init(name: "mcp", summary: "MCP external tools and data sources registered for this run / MCP 外部工具与数据源", aliases: ["mcp", "connector", "external tool", "external tools", "data source", "mcp 工具", "mcp工具", "外部工具", "数据源", "连接器", "插件", "外部连接"]),
         .init(name: "load", summary: "loading saved attachments, content, and context into the conversation / 加载附件、内容与上下文", aliases: ["load", "attachment", "attachments", "load content", "加载", "附件", "载入", "加载内容", "读取内容", "上下文内容"])
     ]
 
@@ -258,7 +256,6 @@ public struct AssistantToolRouter: Sendable, Equatable {
             ("time_", "science"),
             ("get_current_environment", "environment"),
             ("environment_", "environment"),
-            ("connor_skill_", "skill"),
             ("generate_image", "image"),
             ("edit_image", "image"),
             ("present_image", "image"),
@@ -313,7 +310,6 @@ public struct AssistantToolRouter: Sendable, Equatable {
             case "calendar": return toolName.contains("write") ? 8 : 0
             case "contact": return toolName.contains("create") ? 8 : 0
             case "rss": return toolName.contains("add_source") ? 8 : 0
-            case "skill": return toolName.contains("create") ? 8 : 0
             case "image": return (toolName.contains("generate") || toolName.contains("create")) ? 8 : 0
             case "workspace": return (toolName == "write" || toolName == "applypatch") ? 8 : ((toolName == "edit" || toolName == "multiedit") ? 6 : 0)
             default: return 0
@@ -323,7 +319,6 @@ public struct AssistantToolRouter: Sendable, Equatable {
             case "task": return toolName.contains("delete") ? 8 : 0
             case "note": return toolName.contains("delete") ? 8 : 0
             case "rss": return toolName.contains("remove_source") ? 8 : 0
-            case "skill": return toolName.contains("delete") ? 8 : 0
             case "workspace": return toolName == "applypatch" ? 8 : 0
             default: return 0
             }
@@ -344,7 +339,6 @@ public struct AssistantToolRouter: Sendable, Equatable {
             switch namespace {
             case "task": return toolName.contains("list") ? 6 : 0
             case "session": return toolName.contains("list") ? 6 : 0
-            case "skill": return toolName.contains("list") ? 6 : 0
             case "contact": return (toolName.contains("list") || toolName.contains("read")) ? 4 : 0
             case "mail": return toolName.contains("list") ? 4 : 0
             case "calendar": return (toolName.contains("search") || toolName.contains("upcoming")) ? 4 : 0
@@ -419,13 +413,11 @@ public struct AssistantToolRouter: Sendable, Equatable {
         .init("science", ["science", "math", "mathematics", "statistics", "compute", "calculate", "calculation", "unit", "科学", "数学", "统计", "计算", "公式", "单位", "方程", "概率", "代数", "线性", "算"]),
         .init("image", ["image", "photo", "picture", "illustration", "icon", "图片", "图像", "照片", "配图", "插图", "绘画", "画"]),
         .init("environment", ["environment", "location", "weather", "temperature", "环境", "位置", "地点", "天气", "温度", "时区"]),
-        .init("skill", ["skill", "workflow", "capability", "技能", "工作流", "能力"]),
         .init("graph", ["graph", "knowledge", "relation", "entity", "图谱", "知识图谱", "关系", "实体"]),
         .init("workspace", ["workspace", "file", "folder", "directory", "code", "project", "local", "write", "save", "export", "patch", "工作区", "文件", "文件夹", "目录", "代码", "项目", "本地", "写", "写入", "导出", "保存", "落盘", "补丁", "修改", "编辑", "写文件", "写入文件", "创建文件", "新建文件", "新增文件", "生成文件", "建文件", "改文件", "编辑文件", "修改文件", "更新文件", "保存文件", "删除文件", "移除文件", "文件操作", "文件管理", "增删改", "读写", "存盘", "打补丁"]),
         .init("shell", ["shell", "terminal", "command", "cli", "console", "bash", "zsh", "终端", "命令", "命令行", "控制台"]),
         .init("run", ["run", "execute", "exec", "执行", "运行", "跑", "跑命令", "跑测试", "执行命令"]),
         .init("git", ["git", "version control", "version-control", "仓库", "版本控制"]),
-        .init("mcp", ["mcp", "connector", "data source", "external tool", "外部工具", "数据源", "连接器"]),
         .init("load", ["load", "attachment", "attachments", "加载", "附件", "载入", "读取内容"]),
         .init("session", ["session", "conversation", "chat", "会话", "对话", "聊天", "交谈"]),
         .init("send", ["send", "compose", "draft", "reply", "forward", "发送", "撰写", "回复", "转发"]),
@@ -577,7 +569,7 @@ public enum AssistantDecisionToolContract {
     public static let definitions: [AgentToolDefinition] = [
         AgentToolDefinition(
             name: searchName,
-            description: "Discover callable capabilities in the current session's approved Tool Registry, MCP, and knowledge catalog. This returns exact tool names and complete input schemas but never reads source data or performs an action. The query may name one or more capability domains in the user's language. Use once for the missing domains, then call the returned native tools; do not repeat the same discovery query.",
+            description: "Discover callable capabilities in the current session's approved Tool Registry and knowledge catalog. This returns exact tool names and complete input schemas but never reads source data or performs an action. The query may name one or more capability domains in the user's language. Use once for the missing domains, then call the returned native tools; do not repeat the same discovery query.",
             inputSchema: .closedObject(properties: [
                 "query": .string(description: "One or more compact capability domains in the user's language. Keep dates, record IDs, and operation arguments for the returned native tool calls."),
                 "maxResults": .integer(description: "Optional result limit from 1 through 16; default 8.")

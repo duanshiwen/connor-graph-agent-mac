@@ -20,7 +20,6 @@ struct AppFeatureGraphTests {
         #expect(graph.chatActions.dependencies.appSettings === graph.appSettings)
         #expect(graph.chatActions.dependencies.inputSettings === graph.inputSettings)
         #expect(graph.chatActions.dependencies.workspaceSettings === graph.workspaceSettings)
-        #expect(graph.chatActions.dependencies.skills === graph.skills)
         #expect(graph.chatActions.dependencies.contacts === graph.contacts)
         #expect(graph.chatActions.dependencies.governance === graph.governance)
         #expect(graph.chatActions.dependencies.aiConnections === graph.aiConnections)

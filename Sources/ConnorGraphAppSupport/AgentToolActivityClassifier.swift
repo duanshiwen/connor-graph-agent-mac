@@ -205,7 +205,6 @@ public struct AgentToolActivityClassifier: Sendable {
         case "parallel_tool_query", "parallel_tool_execute":
             return batchDescriptor(rawToolName: rawToolName, arguments: arguments, result: result)
         default:
-            if let mcp = mcpDescriptor(rawToolName) { return mcp }
             if rawToolName.localizedCaseInsensitiveContains("browser") {
                 return ToolDescriptor(semanticKind: .browser, title: "浏览网页", target: rawToolName, subtitle: nil, icon: "safari")
             }
@@ -264,20 +263,6 @@ public struct AgentToolActivityClassifier: Sendable {
         return ToolDescriptor(semanticKind: .shellCommand, title: "Shell", target: target?.nilIfEmpty, subtitle: nil, icon: "terminal")
     }
 
-    private func mcpDescriptor(_ rawToolName: String) -> ToolDescriptor? {
-        guard rawToolName.hasPrefix("mcp__") else { return nil }
-        let parts = rawToolName.split(separator: "__", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 3 else {
-            return ToolDescriptor(semanticKind: .mcp, title: rawToolName, target: nil, subtitle: "MCP", icon: "server.rack")
-        }
-        return ToolDescriptor(
-            semanticKind: .mcp,
-            title: rawToolName,
-            target: parts.dropFirst(2).joined(separator: "__"),
-            subtitle: "MCP · \(parts[1])",
-            icon: "server.rack"
-        )
-    }
 
     private func batchDescriptor(rawToolName: String, arguments: [String: Any], result: [String: Any]) -> ToolDescriptor {
         let isQuery = rawToolName == "parallel_tool_query"
@@ -303,7 +288,7 @@ public struct AgentToolActivityClassifier: Sendable {
         )
     }
 
-    /// 批量行里展示中文工具名；无法解析的 MCP/未知工具保留原名，浏览器类工具统一为“浏览网页”。
+    /// 批量行里展示中文工具名；无法解析的 未知工具保留原名，浏览器类工具统一为“浏览网页”。
     private func localizedToolName(_ raw: String) -> String {
         let display = AgentToolDisplayNameResolver.displayName(rawToolName: raw, semanticKind: .unknown)
         if display != raw { return display }
@@ -320,7 +305,6 @@ public struct AgentToolActivityClassifier: Sendable {
 
     private func toolCategory(_ rawToolName: String) -> String {
         let name = rawToolName.lowercased()
-        if name.hasPrefix("mcp__") { return "MCP" }
         if name.hasPrefix("cloud_kb_") { return "知识库" }
         if name.hasPrefix("memory_os_") || name == "memory_query" { return "记忆" }
         if name.hasPrefix("mail_") { return "邮件" }
@@ -330,7 +314,6 @@ public struct AgentToolActivityClassifier: Sendable {
         if name.hasPrefix("contact") || name.hasPrefix("person") { return "人际关系" }
         if name.hasPrefix("session_") { return "会话" }
         if name.hasPrefix("tasks_") { return "任务" }
-        if name.hasPrefix("connor_skill_") || name.hasPrefix("skill_") { return "技能" }
         if name.hasPrefix("science_") { return "计算" }
         if ["read", "readmany", "ls", "glob", "grep"].contains(name) { return "文件读取" }
         if ["write", "writebatch", "edit", "multiedit"].contains(name) { return "文件修改" }

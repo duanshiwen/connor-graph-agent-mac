@@ -226,14 +226,6 @@ public struct AutomationEngine: Sendable {
                 )))
                 appliedPlans.append(plan)
 
-            case .triggerSkill:
-                events.append(.automationTriggered(AgentAutomationPlaceholderEvent(
-                    runID: runID,
-                    sessionID: run.context.sessionID,
-                    trigger: "triggerSkill",
-                    message: "Skill trigger requested: \(plan.action.skillID ?? "unknown"). \(plan.action.message)"
-                )))
-                appliedPlans.append(plan)
 
             case .createArtifactPlaceholder:
                 events.append(.artifactCreated(AgentSessionArtifactEvent(

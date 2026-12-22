@@ -146,8 +146,6 @@ struct AppRouteViewDependencyTests {
         let designSystem = try String(contentsOf: projectSourceURL(named: "AppShellDesignSystem.swift"), encoding: .utf8)
         let listPanes = try String(contentsOf: projectSourceURL(named: "AppListDetailPanes.swift"), encoding: .utf8)
         let marketplace = try String(contentsOf: projectSourceURL(named: "CloudKnowledgeMarketplaceView.swift"), encoding: .utf8)
-        let sources = try String(contentsOf: projectSourceURL(named: "MCPSourceListViews.swift"), encoding: .utf8)
-        let skills = try String(contentsOf: projectSourceURL(named: "SkillManagerListViews.swift"), encoding: .utf8)
 
         #expect(designSystem.contains("struct AppListPaneHeader<Actions: View>: View"))
         #expect(designSystem.contains("ZStack"))
@@ -158,8 +156,6 @@ struct AppRouteViewDependencyTests {
         #expect(listPanes.contains("AppListPaneHeader(title: \"邮件\")"))
         #expect(listPanes.contains("AppListPaneHeader(title: \"RSS 阅读\")"))
         #expect(marketplace.contains("Text(\"知识市场\")"))
-        #expect(sources.contains("AppListPaneHeader(title: \"外部工具连接\""))
-        #expect(skills.contains("AppListPaneHeader(title: \"技能\")"))
     }
 
     @Test func peopleRouteMergesConnorFriendsWithoutStandaloneContactsRoute() throws {
@@ -281,8 +277,7 @@ struct AppRouteViewDependencyTests {
         case .rss: "rss"
         case .interactiveWeb: "interactiveWeb"
         case .miniApps: "miniApps"
-        case .sources: "sources"
-        case .skills: "skills"
+        case .finance: "finance"
         case .knowledgeMarketplace: "knowledgeMarketplace"
         case .llmSettings: "llmSettings"
         }

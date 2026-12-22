@@ -90,12 +90,12 @@ struct CraftPrimarySidebarView: View {
                         SidebarRow(title: "日历", systemImage: "calendar", count: graph.calendar.presentation.eventCount, isSelected: selection == .calendar) { select(.calendar) }
                         SidebarRow(title: "邮件", systemImage: "envelope", count: mailSidebarCount, isSelected: selection == .mail) { select(.mail) }
                         SidebarRow(title: "RSS", systemImage: "dot.radiowaves.up.forward", count: rssUnreadCount, isSelected: selection == .rss) { select(.rss) }
-                        SidebarRow(title: "MCP", systemImage: "server.rack", count: graph.sources.configurations.count, isSelected: selection == .sources) { select(.sources) }
                     }
 
-                    SidebarRow(title: "技能", systemImage: "bolt", count: graph.skills.presentation.summary.total, isSelected: selection == .skills) { select(.skills) }
 
-                    SidebarRow(title: "知识市场", systemImage: "books.vertical.fill", count: marketplaceCount, isSelected: selection == .knowledgeMarketplace) { select(.knowledgeMarketplace) }
+                    SidebarRow(title: "财务", systemImage: "wallet.bifold", count: 0, isSelected: selection == .finance) { select(.finance) }
+
+            SidebarRow(title: "知识市场", systemImage: "books.vertical.fill", count: marketplaceCount, isSelected: selection == .knowledgeMarketplace) { select(.knowledgeMarketplace) }
 
                     SidebarRow(title: "互动网页", systemImage: "globe", isSelected: selection == .interactiveWeb) { select(.interactiveWeb) }
 

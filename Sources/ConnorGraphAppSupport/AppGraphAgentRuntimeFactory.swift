@@ -122,11 +122,10 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         configuration: AgentLoopConfiguration = AgentLoopConfiguration(),
         sessionWorkspace: AppSessionWorkspaceReference? = nil,
         sessionLLMOverride: SessionLLMOverride? = nil,
-        remoteKnowledgeBaseIDs: [String]? = nil,
-        allowedMCPToolNames: [String]? = nil
+        remoteKnowledgeBaseIDs: [String]? = nil
     ) -> AgentLoopChatController<AnyAgentModelProvider> {
         AgentLoopChatController(
-            loopController: makeAgentLoopController(permissionMode: permissionMode, configuration: configuration, sessionWorkspace: sessionWorkspace, sessionLLMOverride: sessionLLMOverride, remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs, allowedMCPToolNames: allowedMCPToolNames),
+            loopController: makeAgentLoopController(permissionMode: permissionMode, configuration: configuration, sessionWorkspace: sessionWorkspace, sessionLLMOverride: sessionLLMOverride, remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs),
             session: session,
             groupID: groupID,
             memoryOSFacade: makeMemoryOSFacade()
@@ -139,8 +138,7 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         configuration: AgentLoopConfiguration = AgentLoopConfiguration(),
         sessionWorkspace: AppSessionWorkspaceReference? = nil,
         sessionLLMOverride: SessionLLMOverride? = nil,
-        remoteKnowledgeBaseIDs: [String]? = nil,
-        allowedMCPToolNames: [String]? = nil
+        remoteKnowledgeBaseIDs: [String]? = nil
     ) -> NativeSessionManager {
         let intentProvider = makeAgentModelProvider(sessionLLMOverride: sessionLLMOverride)
         let settings = (try? settingsRepository.loadSettings()) ?? .default
@@ -172,7 +170,7 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
             return LLMResponse(text: response.text ?? "", citations: [])
         }
         return NativeSessionManager(
-            backend: AgentLoopBackend(loopController: makeAgentLoopController(permissionMode: permissionMode, configuration: configuration, sessionWorkspace: sessionWorkspace, sessionLLMOverride: sessionLLMOverride, remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs, allowedMCPToolNames: allowedMCPToolNames)),
+            backend: AgentLoopBackend(loopController: makeAgentLoopController(permissionMode: permissionMode, configuration: configuration, sessionWorkspace: sessionWorkspace, sessionLLMOverride: sessionLLMOverride, remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs)),
             sessionRepository: AppChatSessionRepository(store: store),
             session: session,
             groupID: groupID,
@@ -202,21 +200,6 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         }
     }
 
-    private func registerPersistedMCPSourceTools(
-        into registry: inout AgentToolRegistry,
-        workingDirectory: URL,
-        allowedToolNames: [String]?
-    ) {
-        guard let storagePaths else { return }
-        let repository = AppMCPSourceRuntimeRepository(storagePaths: storagePaths)
-        guard let catalog = try? MCPClientPool.loadEnabledPersistedCatalog(
-            repository: repository,
-            allowedToolNames: allowedToolNames,
-            workingDirectory: workingDirectory
-        ), !catalog.isEmpty else { return }
-        let pool = MCPClientPool(repository: repository, currentDirectoryURL: workingDirectory)
-        MCPToolRegistryBridge().registerTools(catalog: catalog, into: &registry, router: pool)
-    }
 
     private func makePersonRegistryContactRuntime(memoryOSFacade: AppMemoryOSFacade?) -> (any AgentContactRuntime)? {
         if let personProfileStore {
@@ -248,8 +231,7 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         configuration: AgentLoopConfiguration = AgentLoopConfiguration(),
         sessionWorkspace: AppSessionWorkspaceReference? = nil,
         sessionLLMOverride: SessionLLMOverride? = nil,
-        remoteKnowledgeBaseIDs: [String]? = nil,
-        allowedMCPToolNames: [String]? = nil
+        remoteKnowledgeBaseIDs: [String]? = nil
     ) -> AgentLoopController<AnyAgentModelProvider> {
         let searchService = SQLiteGraphHybridSearchService(store: store)
         let modelProvider = makeAgentModelProvider(sessionLLMOverride: sessionLLMOverride)
@@ -334,10 +316,6 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
                     memory: FileMemoryRegistrationService(facade: memoryOSFacade, store: fileArtifactStore)
                 ))
             }
-            let skillMutationService = SkillManagerMutationService(storagePaths: storagePaths)
-            registry.register(ConnorSkillCreateTool(service: skillMutationService))
-            registry.register(ConnorSkillUpdateTool(service: skillMutationService))
-            registry.register(ConnorSkillDeleteTool(service: skillMutationService))
             registry.registerTaskManagementTools(repository: AppTaskManagementRepository(storagePaths: storagePaths))
             registry.registerInteractiveWebTools(runtime: InteractiveWebToolRuntime(
                 storagePaths: storagePaths,
@@ -442,11 +420,6 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
             registry.register(BrowserDownloadTool(handler: browserControlHandler))
             registry.register(BrowserHandoffTool(handler: browserControlHandler))
         }
-        registerPersistedMCPSourceTools(
-            into: &registry,
-            workingDirectory: resolvedWorkspace.primary.url,
-            allowedToolNames: allowedMCPToolNames
-        )
         // 控制电脑工具族：AX 无障碍树 + CGEvent 键鼠 + 屏幕截图（权限面 readSystem*/controlSystemInput）
         // observe/batch 为提速组合工具：observe 一次返回截图+交互元素，batch 一次执行多动作
         registry.register(MacosScreenshotTool())
@@ -460,10 +433,6 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         registry.register(MacosObserveTool())
         registry.register(MacosInputBatchTool())
         if let storagePaths {
-            let scanner = SkillPackageScanner.applicationDefault()
-            let snapshot = scanner.scan(storagePaths: storagePaths)
-            registry.register(SkillActivateTool(packages: snapshot.packages))
-            registry.register(SkillListTool(packages: snapshot.packages))
             registry.register(LoadAttachmentContextAgentTool(store: AppSessionAttachmentStore(paths: storagePaths)))
         }
         // 图片生成/编辑一律使用会话当前模型连接；当前模型不具备图片能力时整个工具组隐藏，

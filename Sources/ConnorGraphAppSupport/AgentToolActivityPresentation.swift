@@ -26,10 +26,15 @@ public enum AgentToolSemanticKind: String, Codable, Sendable, Equatable {
     case node
     case browser
     case calendar
-    case mcp
     case parallelQuery
     case batchExecution
     case unknown
+
+    // Old tool kinds remain readable in the activity timeline, without a renderer.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .unknown
+    }
 }
 
 public enum AgentToolDisplayNameResolver {
@@ -41,8 +46,6 @@ public enum AgentToolDisplayNameResolver {
         "note_search": "搜索笔记", "note_get": "读取笔记详情",
         "browser_history_search": "搜索浏览历史", "browser_history_get": "读取浏览记录",
         "generate_image": "生成图片", "edit_image": "编辑图片", "image_search": "搜索图片", "present_image": "载入图片",
-        "connor_skill_activate": "启用技能", "connor_skill_list": "查看可用技能", "skill_list": "查看可用技能",
-        "connor_skill_create": "创建技能", "connor_skill_update": "更新技能", "connor_skill_delete": "删除技能",
         "session_list": "查看会话",
         "session_batch_delete": "批量删除会话",
         "personality_get_current": "查看康纳同学性格",
@@ -91,7 +94,6 @@ public enum AgentToolDisplayNameResolver {
         if semanticKind == .parallelQuery || semanticKind == .batchExecution {
             return fallback.isEmpty ? semanticDisplayName(semanticKind) : fallback
         }
-        if normalized.hasPrefix("mcp__") { return rawToolName }
         if normalized == "bash", semanticKind != .unknown, semanticKind != .shellCommand {
             return semanticDisplayName(semanticKind)
         }
@@ -109,7 +111,6 @@ public enum AgentToolDisplayNameResolver {
         case .swiftBuild, .swiftTest, .swiftRun, .xcodeBuild, .git, .packageManager, .python, .node: return "开发工具"
         case .browser: return "网页"
         case .calendar: return "日历"
-        case .mcp: return "MCP"
         case .parallelQuery: return "并行查询"
         case .batchExecution: return "批量执行"
         case .unknown:
@@ -121,7 +122,6 @@ public enum AgentToolDisplayNameResolver {
             if name.hasPrefix("contact") || name.hasPrefix("person") { return "人际关系" }
             if name.hasPrefix("session_") { return "会话" }
             if name.hasPrefix("tasks_") { return "任务" }
-            if name.hasPrefix("connor_skill_") || name.hasPrefix("skill_") { return "技能" }
             if name.hasPrefix("science_") { return "计算" }
             if name.hasPrefix("browser_") || name.hasPrefix("web_") { return "网页" }
             return "其他"
@@ -147,7 +147,6 @@ public enum AgentToolDisplayNameResolver {
         case .node: return "运行 JavaScript 工具"
         case .browser: return "浏览网页"
         case .calendar: return "操作日历"
-        case .mcp: return "调用外部工具"
         case .parallelQuery: return "并行查询"
         case .batchExecution: return "批量执行"
         case .unknown: return "执行工具操作"

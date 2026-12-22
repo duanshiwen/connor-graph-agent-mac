@@ -183,8 +183,7 @@ final class ChatRunCoordinator {
         configuration: AgentLoopConfiguration = AgentLoopConfiguration(),
         sessionWorkspace: AppSessionWorkspaceReference? = nil,
         sessionLLMOverride: SessionLLMOverride? = nil,
-        remoteKnowledgeBaseIDs: [String]? = nil,
-        allowedMCPToolNames: [String]? = nil
+        remoteKnowledgeBaseIDs: [String]? = nil
     ) -> NativeSessionManager? {
         runtimeFactory?.makeNativeSessionManager(
             session: session,
@@ -192,8 +191,7 @@ final class ChatRunCoordinator {
             configuration: configuration,
             sessionWorkspace: sessionWorkspace,
             sessionLLMOverride: sessionLLMOverride,
-            remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs,
-            allowedMCPToolNames: allowedMCPToolNames
+            remoteKnowledgeBaseIDs: remoteKnowledgeBaseIDs
         )
     }
 

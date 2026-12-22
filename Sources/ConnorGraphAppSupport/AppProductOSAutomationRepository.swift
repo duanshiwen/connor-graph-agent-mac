@@ -78,13 +78,30 @@ public struct AppProductOSAutomationRepository: Sendable {
     public var executionHistoryURL: URL { storagePaths.automationsDirectory.appendingPathComponent("automation-execution-history.json") }
     public var labelsMirrorURL: URL { storagePaths.labelsDirectory.appendingPathComponent("labels.json") }
 
+    // Keep retired rules opaque. Never run only the surviving actions of a mixed rule.
+    private func isRetired(_ rule: [String: Any]) -> Bool {
+        let trigger = rule["trigger"] as? [String: Any]
+        let actions = rule["actions"] as? [[String: Any]] ?? []
+        return trigger?["kind"] as? String == "skillRegistryChanged"
+            || actions.contains { $0["kind"] as? String == "triggerSkill" }
+    }
+
+    private func storedConfig() throws -> ([String: Any], [[String: Any]]) {
+        let data = try Data(contentsOf: automationConfigURL)
+        guard var config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rules = config["rules"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        config["rules"] = rules.filter { !isRetired($0) }
+        return (config, rules.filter { isRetired($0) })
+    }
+
     public func loadOrCreateDefault(governanceConfig: AppSessionGovernanceConfig = .default) throws -> ProductOSAutomationConfig {
         try storagePaths.ensureDirectoryHierarchy()
         try mirrorGovernanceConfig(governanceConfig)
         if FileManager.default.fileExists(atPath: automationConfigURL.path) {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            var config = try decoder.decode(ProductOSAutomationConfig.self, from: try Data(contentsOf: automationConfigURL))
+            let (active, _) = try storedConfig()
+            var config = try decoder.decode(ProductOSAutomationConfig.self, from: JSONSerialization.data(withJSONObject: active))
             config.rules.removeAll { $0.trigger.kind == .sessionStatusChanged || $0.actions.contains { $0.kind == .setSessionStatus } }
             try validate(config)
             return config
@@ -104,7 +121,18 @@ public struct AppProductOSAutomationRepository: Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(normalized).write(to: automationConfigURL, options: .atomic)
+        let encoded = try encoder.encode(normalized)
+        guard FileManager.default.fileExists(atPath: automationConfigURL.path) else {
+            try encoded.write(to: automationConfigURL, options: .atomic)
+            return
+        }
+        let (_, retired) = try storedConfig()
+        guard var current = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        current["rules"] = (current["rules"] as? [[String: Any]] ?? []) + retired
+        try JSONSerialization.data(withJSONObject: current, options: [.prettyPrinted, .sortedKeys])
+            .write(to: automationConfigURL, options: .atomic)
     }
 
     public func setRuleEnabled(id: String, isEnabled: Bool, governanceConfig: AppSessionGovernanceConfig = .default) throws -> ProductOSAutomationConfig {
@@ -185,8 +213,6 @@ public struct AppProductOSAutomationRepository: Sendable {
             if action.status == nil { throw AppProductOSAutomationError.missingRequiredActionField("setSessionStatus requires status") }
         case .addSessionLabel, .removeSessionLabel:
             if action.label == nil { throw AppProductOSAutomationError.missingRequiredActionField("\(action.kind.rawValue) requires label") }
-        case .triggerSkill:
-            guard let skillID = action.skillID, !skillID.isEmpty else { throw AppProductOSAutomationError.missingRequiredActionField("triggerSkill requires skillID") }
         case .appendTimelineEvent, .createArtifactPlaceholder:
             break
         }

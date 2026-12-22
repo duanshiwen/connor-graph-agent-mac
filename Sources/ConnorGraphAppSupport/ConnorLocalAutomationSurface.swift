@@ -243,7 +243,7 @@ public enum ConnorLocalAutomationSurfaceCatalog {
         .init(id: .automations, method: .get, path: "/v1/automations", summary: "List governed automation rules.", auditCategory: "local.automation", cliEquivalent: "connor automations list"),
         .init(id: .automationEvaluate, method: .post, path: "/v1/automations/evaluate", summary: "Dry-run an automation trigger and return governed action plans.", riskLevel: .reviewRequired, requiredCapabilities: [.readSession, .proposeGraphWrite], requiresReview: false, auditCategory: "local.automation.evaluate", cliEquivalent: "connor automations evaluate --dry-run"),
         .init(id: .automationExecuteReviewed, method: .post, path: "/v1/automations/execute-reviewed", summary: "Execute reviewed safe automation actions only.", riskLevel: .stateChanging, requiredCapabilities: [.commitGraphWrite], requiresReview: true, auditCategory: "local.automation.execute", cliEquivalent: "connor automations execute-reviewed <evaluation-id>"),
-        .init(id: .sourceHealth, method: .get, path: "/v1/sources/health", summary: "Return Source/MCP platform health.", auditCategory: "local.sources", cliEquivalent: "connor sources health"),
+        .init(id: .sourceHealth, method: .get, path: "/v1/sources/health", summary: "Return source health.", auditCategory: "local.sources", cliEquivalent: "connor sources health"),
         .init(id: .graphMemoryReview, method: .get, path: "/v1/memory/review", summary: "Return graph memory review summary.", auditCategory: "local.memory", cliEquivalent: "connor memory review --summary")
     ]
 

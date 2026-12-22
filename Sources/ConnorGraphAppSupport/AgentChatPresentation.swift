@@ -114,7 +114,6 @@ public struct AgentChatTurnProcessPresentation: Sendable, Equatable, Identifiabl
     public var assistantMessageID: String?
     public var runID: String?
     public var aggregatesRunActivity: Bool
-    public var activeSkillLabel: String?
 
     public init(
         completedAssistant row: AgentChatMessagePresentation,
@@ -147,7 +146,6 @@ public struct AgentChatTurnProcessPresentation: Sendable, Equatable, Identifiabl
         self.assistantMessageID = row.id
         self.runID = row.message.runID
         self.aggregatesRunActivity = aggregatesRunActivity
-        self.activeSkillLabel = Self.activeSkillLabel(from: sourceUserMessage?.message.contextSnapshot)
         if let inspection = row.message.promptInspection {
             self.summary = Self.completedSummary(turnNumber: row.turnNumber, inspection: inspection, fullConversationMessageCount: conversationHistoryCount)
         } else {
@@ -188,7 +186,6 @@ public struct AgentChatTurnProcessPresentation: Sendable, Equatable, Identifiabl
         self.assistantMessageID = nil
         self.runID = nil
         self.aggregatesRunActivity = false
-        self.activeSkillLabel = Self.activeSkillLabel(from: sourceUserMessage?.message.contextSnapshot)
         switch state {
         case .running:
             self.summary = "第 \(pending.turnNumber) 轮 · 正在处理 · 完整历史 \(conversationHistoryCount) 条"
@@ -228,7 +225,6 @@ public struct AgentChatTurnProcessPresentation: Sendable, Equatable, Identifiabl
             && lhs.assistantMessageID == rhs.assistantMessageID
             && lhs.runID == rhs.runID
             && lhs.aggregatesRunActivity == rhs.aggregatesRunActivity
-            && lhs.activeSkillLabel == rhs.activeSkillLabel
     }
 
     private static func historiesAreEqual(_ lhs: Self, _ rhs: Self) -> Bool {
@@ -241,19 +237,6 @@ public struct AgentChatTurnProcessPresentation: Sendable, Equatable, Identifiabl
         "第 \(turnNumber) 轮 · 本轮提示词：摘要\(inspection.includesSummary ? "已包含" : "未包含") · 对话上下文 \(inspection.recentMessageCount) 条 · 完整历史 \(fullConversationMessageCount) 条 · 约 \(inspection.estimatedPromptTokenCount) tokens · \(AgentChatMessagePresentation.budgetStatusText(inspection.promptBudgetStatus))"
     }
 
-    private static func activeSkillLabel(from contextSnapshot: String?) -> String? {
-        guard let contextSnapshot else { return nil }
-        let prefix = "Active skill:"
-        guard let line = contextSnapshot
-            .components(separatedBy: .newlines)
-            .first(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix) })
-        else { return nil }
-        let label = line
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .dropFirst(prefix.count)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return label.isEmpty ? nil : label
-    }
 }
 
 public struct AgentChatTurnTimestampPresentation: Sendable, Equatable {

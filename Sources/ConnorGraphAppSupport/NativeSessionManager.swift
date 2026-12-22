@@ -174,9 +174,6 @@ public struct NativeSessionManager: Sendable {
         personReferences: [PersonReference] = [],
         explicitPersonContexts: [PersonContextSnapshot] = [],
 
-        skillInstructions: String? = nil,
-        activeSkillSlug: String? = nil,
-        activeSkillDisplayName: String? = nil,
         existingUserMessageID: String? = nil,
         rehydratedHistoricalAttachmentIDs: Set<String> = [],
         onUserMessagePersisted: (@MainActor @Sendable (AgentMessage) -> Void)? = nil,
@@ -199,12 +196,6 @@ public struct NativeSessionManager: Sendable {
         let allowedAttachmentIDs = Set(recentMessages.flatMap(\.attachments).map(\.id) + attachments.map(\.id))
             .union(rehydratedHistoricalAttachmentIDs)
         let routedAttachmentContextPlan = attachmentContextPlan.filtered(allowedAttachmentIDs: allowedAttachmentIDs)
-        let activeSkillContextSnapshot: String? = {
-            let displayName = activeSkillDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let slug = activeSkillSlug?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !displayName.isEmpty || !slug.isEmpty else { return nil }
-            return "Active skill: \(displayName.isEmpty ? slug : displayName)\(slug.isEmpty ? "" : " (\(slug))")"
-        }()
         let userMessage: AgentMessage
         if let existingUserMessageID {
             guard let existing = session.messages.first(where: {
@@ -219,7 +210,7 @@ public struct NativeSessionManager: Sendable {
                 displayPrompt ?? prompt,
                 attachments: attachments,
                 personReferences: personReferences,
-                contextSnapshot: activeSkillContextSnapshot
+                contextSnapshot: nil
             )
             try persistSession()
             if let onUserMessagePersisted { await onUserMessagePersisted(userMessage) }
@@ -238,9 +229,6 @@ public struct NativeSessionManager: Sendable {
             attachmentContextPlan: routedAttachmentContextPlan,
             conversationSummaryState: conversationSummaryState,
             explicitPersonContexts: explicitPersonContexts,
-            skillInstructions: skillInstructions,
-            activeSkillSlug: activeSkillSlug,
-            activeSkillDisplayName: activeSkillDisplayName,
             personReferences: personReferences
         )
         request.browserReadOnly = browserReadOnly
@@ -251,12 +239,6 @@ public struct NativeSessionManager: Sendable {
             "queue": "single-session",
             "input_mode": existingUserMessageID == nil ? "appended_user_message" : "existing_user_message"
         ]
-        if let activeSkillSlug, !activeSkillSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            runMetadata["active_skill_slug"] = activeSkillSlug
-        }
-        if let activeSkillDisplayName, !activeSkillDisplayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            runMetadata["active_skill_display_name"] = activeSkillDisplayName
-        }
         var run = AgentRun(
             id: request.runID,
             sessionID: session.id,

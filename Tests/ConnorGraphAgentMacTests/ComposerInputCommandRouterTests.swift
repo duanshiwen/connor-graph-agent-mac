@@ -7,17 +7,14 @@ import Testing
 struct ComposerInputCommandRouterTests {
     @Test func returnConfirmsPersonMentionPickerInsteadOfSubmitting() {
         var didSubmit = false
-        var receivedCommand: SkillPickerKeyCommand?
+        var receivedCommand: PersonMentionKeyCommand?
 
         let router = ComposerInputCommandRouter()
         router.configuration = ComposerTextInputConfiguration(
             sendShortcut: "return",
-            isSkillPickerPresented: false,
             isPersonMentionPickerPresented: true,
             onSubmit: { didSubmit = true },
             onImportFiles: { _ in },
-            onSlashCommand: nil,
-            onSkillPickerKeyCommand: nil,
             onPersonMentionPickerKeyCommand: { receivedCommand = $0 },
             onAttachmentImportError: nil
         )
@@ -31,17 +28,14 @@ struct ComposerInputCommandRouterTests {
 
     @Test func arrowAndEscapeRouteToPersonMentionPickerWhenPresented() throws {
         var didSubmit = false
-        var receivedCommands: [SkillPickerKeyCommand] = []
+        var receivedCommands: [PersonMentionKeyCommand] = []
 
         let router = ComposerInputCommandRouter()
         router.configuration = ComposerTextInputConfiguration(
             sendShortcut: "return",
-            isSkillPickerPresented: false,
             isPersonMentionPickerPresented: true,
             onSubmit: { didSubmit = true },
             onImportFiles: { _ in },
-            onSlashCommand: nil,
-            onSkillPickerKeyCommand: nil,
             onPersonMentionPickerKeyCommand: { receivedCommands.append($0) },
             onAttachmentImportError: nil
         )
@@ -57,45 +51,17 @@ struct ComposerInputCommandRouterTests {
         #expect(receivedCommands == [.moveUp, .moveDown, .cancel])
     }
 
-    @Test func skillPickerKeepsPriorityOverPersonMentionPicker() {
-        var skillCommands: [SkillPickerKeyCommand] = []
-        var personCommands: [SkillPickerKeyCommand] = []
-        var didSubmit = false
-
-        let router = ComposerInputCommandRouter()
-        router.configuration = ComposerTextInputConfiguration(
-            sendShortcut: "return",
-            isSkillPickerPresented: true,
-            isPersonMentionPickerPresented: true,
-            onSubmit: { didSubmit = true },
-            onImportFiles: { _ in },
-            onSlashCommand: nil,
-            onSkillPickerKeyCommand: { skillCommands.append($0) },
-            onPersonMentionPickerKeyCommand: { personCommands.append($0) },
-            onAttachmentImportError: nil
-        )
-
-        let handled = router.handleInsertNewline(currentEvent: nil)
-
-        #expect(handled == true)
-        #expect(didSubmit == false)
-        #expect(skillCommands == [.confirm])
-        #expect(personCommands.isEmpty)
-    }
 
     @Test func shiftReturnDoesNotConfirmPersonMentionPickerOrSubmit() throws {
-        var personCommands: [SkillPickerKeyCommand] = []
+        var personCommands: [PersonMentionKeyCommand] = []
         var didSubmit = false
 
         let router = ComposerInputCommandRouter()
         router.configuration = ComposerTextInputConfiguration(
             sendShortcut: "return",
-            isSkillPickerPresented: false,
             isPersonMentionPickerPresented: true,
             onSubmit: { didSubmit = true },
             onImportFiles: { _ in },
-            onSlashCommand: nil,
-            onSkillPickerKeyCommand: nil,
             onPersonMentionPickerKeyCommand: { personCommands.append($0) },
             onAttachmentImportError: nil
         )
@@ -113,7 +79,6 @@ struct ComposerInputCommandRouterTests {
         let router = ComposerInputCommandRouter()
         router.configuration = ComposerTextInputConfiguration(
             sendShortcut: "return",
-            isSkillPickerPresented: false,
             onSubmit: { didSubmit = true },
             onImportFiles: { _ in },
             isNoteMode: true
@@ -130,7 +95,6 @@ struct ComposerInputCommandRouterTests {
         let router = ComposerInputCommandRouter()
         router.configuration = ComposerTextInputConfiguration(
             sendShortcut: "cmd-return",
-            isSkillPickerPresented: false,
             onSubmit: { didSubmit = true },
             onImportFiles: { _ in },
             isNoteMode: true
@@ -145,11 +109,10 @@ struct ComposerInputCommandRouterTests {
 
     @Test func noteModeStillConfirmsPickerWithReturn() {
         var didSubmit = false
-        var receivedCommand: SkillPickerKeyCommand?
+        var receivedCommand: PersonMentionKeyCommand?
         let router = ComposerInputCommandRouter()
         router.configuration = ComposerTextInputConfiguration(
             sendShortcut: "return",
-            isSkillPickerPresented: false,
             isPersonMentionPickerPresented: true,
             onSubmit: { didSubmit = true },
             onImportFiles: { _ in },
@@ -164,122 +127,9 @@ struct ComposerInputCommandRouterTests {
         #expect(receivedCommand == .confirm)
     }
 
-    @Test func slashAtAnyPositionDoesNotConsumeTextInsertionOrInvokeSynchronously() async throws {
-        var didInvokeSlashCommand = false
-        let textView = NSTextView()
-        textView.string = "hello"
-        textView.setSelectedRange(NSRange(location: 5, length: 0))
 
-        let router = ComposerInputCommandRouter()
-        router.configuration = ComposerTextInputConfiguration(
-            sendShortcut: "return",
-            isSkillPickerPresented: false,
-            onSubmit: {},
-            onImportFiles: { _ in },
-            onSlashCommand: { _, _ in didInvokeSlashCommand = true },
-            onSkillPickerKeyCommand: nil,
-            onAttachmentImportError: nil
-        )
 
-        let handled = router.handleInsertText(
-            "/" as NSString,
-            replacementRange: NSRange(location: NSNotFound, length: 0),
-            textView: textView,
-            slashAnchorRect: { CGRect(x: 0, y: 0, width: 1, height: 18) }
-        )
 
-        #expect(handled == false)
-        #expect(didInvokeSlashCommand == false)
-    }
-
-    @Test func slashWithNSNotFoundReplacementRangeDoesNotCrashOrConsumeInsertion() async throws {
-        var didInvokeSlashCommand = false
-        let textView = NSTextView()
-        textView.string = ""
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
-
-        let router = ComposerInputCommandRouter()
-        router.configuration = ComposerTextInputConfiguration(
-            sendShortcut: "return",
-            isSkillPickerPresented: false,
-            onSubmit: {},
-            onImportFiles: { _ in },
-            onSlashCommand: { _, _ in didInvokeSlashCommand = true },
-            onSkillPickerKeyCommand: nil,
-            onAttachmentImportError: nil
-        )
-
-        let handled = router.handleInsertText(
-            "/" as NSString,
-            replacementRange: NSRange(location: NSNotFound, length: 0),
-            textView: textView,
-            slashAnchorRect: { CGRect(x: 0, y: 0, width: 1, height: 18) }
-        )
-
-        #expect(handled == false)
-        #expect(didInvokeSlashCommand == false)
-    }
-
-    @Test func slashTriggersCommandAfterAppKitInsertion() async throws {
-        var invokedRange: NSRange?
-        let textView = NSTextView()
-        textView.string = "hello"
-        textView.setSelectedRange(NSRange(location: 5, length: 0))
-
-        let router = ComposerInputCommandRouter()
-        router.configuration = ComposerTextInputConfiguration(
-            sendShortcut: "return",
-            isSkillPickerPresented: false,
-            onSubmit: {},
-            onImportFiles: { _ in },
-            onSlashCommand: { _, range in invokedRange = range },
-            onSkillPickerKeyCommand: nil,
-            onAttachmentImportError: nil
-        )
-
-        let handled = router.handleInsertText(
-            "/" as NSString,
-            replacementRange: NSRange(location: NSNotFound, length: 0),
-            textView: textView,
-            slashAnchorRect: { CGRect(x: 0, y: 0, width: 1, height: 18) }
-        )
-
-        #expect(handled == false)
-        textView.string = "hello/"
-        textView.setSelectedRange(NSRange(location: 6, length: 0))
-
-        try await Task.sleep(for: .milliseconds(50))
-
-        #expect(invokedRange == NSRange(location: 5, length: 1))
-    }
-
-    @Test func nonSlashInputDoesNotTriggerSlashCommand() async throws {
-        var didInvokeSlashCommand = false
-        let textView = NSTextView()
-        textView.string = "hello"
-        textView.setSelectedRange(NSRange(location: 5, length: 0))
-
-        let router = ComposerInputCommandRouter()
-        router.configuration = ComposerTextInputConfiguration(
-            sendShortcut: "return",
-            isSkillPickerPresented: false,
-            onSubmit: {},
-            onImportFiles: { _ in },
-            onSlashCommand: { _, _ in didInvokeSlashCommand = true },
-            onSkillPickerKeyCommand: nil,
-            onAttachmentImportError: nil
-        )
-
-        let handled = router.handleInsertText(
-            "a" as NSString,
-            replacementRange: NSRange(location: NSNotFound, length: 0),
-            textView: textView,
-            slashAnchorRect: { CGRect(x: 0, y: 0, width: 1, height: 18) }
-        )
-
-        #expect(handled == false)
-        #expect(didInvokeSlashCommand == false)
-    }
 
     private static func keyEvent(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags = []) -> NSEvent? {
         NSEvent.keyEvent(

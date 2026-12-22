@@ -14,8 +14,6 @@ public enum ConnorNativeShellItem: String, Codable, Sendable, Equatable, Hashabl
     case contacts
     case mail
     case rss
-    case sources
-    case skills
     case settings
 
     public var id: String { rawValue }
@@ -86,8 +84,6 @@ public enum ConnorNativeShellCommandID: String, Codable, Sendable, Equatable, Ha
     case toggleBrowser
     case openGraphMemoryReview
     case openApprovals
-    case openSources
-    case openSkills
     case openAutomation
     case openLocalAutomationSurface
     case openCalendarSources
@@ -187,10 +183,6 @@ public struct ConnorNativeShellRouteResolver: Sendable {
             ConnorNativeShellRoute(item: item, legacySidebarID: "mail")
         case .rss:
             ConnorNativeShellRoute(item: item, legacySidebarID: "rss")
-        case .sources:
-            ConnorNativeShellRoute(item: item, legacySidebarID: "sources")
-        case .skills:
-            ConnorNativeShellRoute(item: item, legacySidebarID: "skills")
         case .settings:
             ConnorNativeShellRoute(item: item, legacySidebarID: "llmSettings")
         }
@@ -246,8 +238,6 @@ public struct ConnorNativeShellPresentation: Codable, Sendable, Equatable {
                 ConnorNativeShellSidebarItem(id: .contacts, title: "Contacts", subtitle: "Native contacts source", systemImage: "person.crop.circle.badge", badgeStyle: .info, isPrimary: true, riskLevel: .medium, emptyStateTitle: "还没有连接通讯录", emptyStateActionTitle: "添加账户"),
                 ConnorNativeShellSidebarItem(id: .mail, title: "Mail", subtitle: "Native mail data source", systemImage: "envelope", badgeStyle: .info, isPrimary: true, riskLevel: .high, emptyStateTitle: "还没有连接邮箱", emptyStateActionTitle: "添加邮箱"),
                 ConnorNativeShellSidebarItem(id: .rss, title: "RSS", subtitle: "Native feed intelligence", systemImage: "dot.radiowaves.left.and.right", badgeStyle: .info, isPrimary: true, riskLevel: .medium, emptyStateTitle: "还没有添加 RSS 源", emptyStateActionTitle: "添加 RSS 源"),
-                ConnorNativeShellSidebarItem(id: .sources, title: "Sources", subtitle: "MCP source runtime", systemImage: "externaldrive.connected.to.line.below", riskLevel: .medium),
-                ConnorNativeShellSidebarItem(id: .skills, title: "Skills", subtitle: "Governed instruction profiles", systemImage: "sparkles.rectangle.stack")
             ]),
             ConnorNativeShellSidebarGroup(id: "system", title: "System", items: [
                 ConnorNativeShellSidebarItem(id: .settings, title: "Settings", subtitle: "Models, policy, appearance", systemImage: "gearshape", isPrimary: true)
@@ -258,8 +248,6 @@ public struct ConnorNativeShellPresentation: Codable, Sendable, Equatable {
             ConnorNativeShellCommand(id: .toggleBrowser, title: "打开浏览器", systemImage: "globe", keyboardShortcut: "⌘B", target: .browserWorkspace, groupID: "work", keywords: ["browser", "web", "浏览器"]),
             ConnorNativeShellCommand(id: .openGraphMemoryReview, title: "Open Graph Memory", systemImage: "brain.head.profile", keyboardShortcut: "⌘2", target: .graphMemory, groupID: "memory", isPrimaryAction: true, riskLevel: .medium, keywords: ["memory", "review", "graph"]),
             ConnorNativeShellCommand(id: .openApprovals, title: "Open Approvals", systemImage: "checkmark.shield", keyboardShortcut: "⌘3", target: .approvals, groupID: "governance", isPrimaryAction: true, riskLevel: .high, keywords: ["permission", "approval", "policy"]),
-            ConnorNativeShellCommand(id: .openSources, title: "Open Sources", systemImage: "externaldrive.connected.to.line.below", keyboardShortcut: "⌘4", target: .sources, groupID: "extensions", keywords: ["mcp", "source", "tools"]),
-            ConnorNativeShellCommand(id: .openSkills, title: "Open Skills", systemImage: "sparkles.rectangle.stack", keyboardShortcut: "⌘5", target: .skills, groupID: "extensions", keywords: ["skill", "instruction"]),
             ConnorNativeShellCommand(id: .openAutomation, title: "Open Automation", systemImage: "bolt.badge.clock", keyboardShortcut: "⌘6", target: .automation, groupID: "governance", riskLevel: .medium, keywords: ["automation", "rules"]),
             ConnorNativeShellCommand(id: .openLocalAutomationSurface, title: "Open Local API / CLI", systemImage: "terminal", keyboardShortcut: "⌘7", target: .localAutomationSurface, groupID: "governance", isPrimaryAction: true, riskLevel: .medium, keywords: ["local", "api", "cli", "automation", "script"]),
             ConnorNativeShellCommand(id: .openMailSources, title: "Open Mail", systemImage: "envelope", keyboardShortcut: "⌘8", target: .mail, groupID: "extensions", isPrimaryAction: true, riskLevel: .high, keywords: ["mail", "email", "imap", "smtp", "inbox"]),

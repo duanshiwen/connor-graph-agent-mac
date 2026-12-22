@@ -18,8 +18,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     case rss = "RSS"
     case interactiveWeb = "互动网页"
     case miniApps = "小程序"
-    case sources = "Sources"
-    case skills = "Skills"
+    case finance = "财务"
     case knowledgeMarketplace = "知识市场"
     case llmSettings = "模型设置"
 

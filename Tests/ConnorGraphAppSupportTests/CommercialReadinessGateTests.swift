@@ -21,8 +21,6 @@ struct CommercialReadinessGateTests {
                 healthStatus: "ok"
             ),
             extensionRuntime: .ready(
-                enabledSourceCount: 2,
-                loadedSkillCount: 4,
                 enabledAutomationRuleCount: 3
             ),
             graphMemory: .ready(
@@ -43,7 +41,7 @@ struct CommercialReadinessGateTests {
         #expect(dashboard.cards.map(\.phase) == [
             .sessionGovernance,
             .nativeModelProviders,
-            .sourcesSkillsAutomations,
+            .automations,
             .graphMemoryLoop,
             .nativeCommercialUI,
             .localAPICLIAutomationSurface,
@@ -53,7 +51,7 @@ struct CommercialReadinessGateTests {
         #expect(dashboard.cards[0].title == "Phase 1 · Session Governance")
         #expect(dashboard.cards[1].evidence.contains("anthropic_messages"))
         #expect(dashboard.cards[1].evidence.contains("claude-sonnet-4-5"))
-        #expect(dashboard.cards[2].metrics == ["sources": "2", "skills": "4", "automations": "3"])
+        #expect(dashboard.cards[2].metrics == ["automations": "3"])
         #expect(dashboard.cards[3].target == .graphMemory)
         #expect(dashboard.cards[4].target == .settings)
         #expect(dashboard.cards[5].target == .localAutomationSurface)
@@ -75,7 +73,7 @@ struct CommercialReadinessGateTests {
         #expect(dashboard.overallStatus == .blocked)
         #expect(dashboard.readyCount == 5)
         #expect(dashboard.blockedCount == 2)
-        #expect(dashboard.cards.filter { $0.status == .blocked }.map(\.phase) == [.sessionGovernance, .sourcesSkillsAutomations])
+        #expect(dashboard.cards.filter { $0.status == .blocked }.map(\.phase) == [.sessionGovernance, .automations])
         #expect(dashboard.cards.first?.blockingReasons == ["No persisted session repository configured"])
         #expect(dashboard.summary == "5/7 commercial readiness phases ready · 2 blocked")
     }

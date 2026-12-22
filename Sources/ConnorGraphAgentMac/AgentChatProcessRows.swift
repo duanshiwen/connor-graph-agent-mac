@@ -522,7 +522,6 @@ struct AgentToolActivityRow: View {
     private var visibleTarget: String? {
         guard let target = activity.target?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty else { return nil }
         if target.caseInsensitiveCompare(activity.rawToolName) == .orderedSame { return nil }
-        if target.hasPrefix("mcp__") { return nil }
         return target
     }
 

@@ -14,10 +14,6 @@ public struct CommercialReadinessSnapshotBuilder: Sendable, Equatable {
             modelID: "claude-sonnet-4-5",
             healthStatus: "configured"
         ),
-        sources: [MCPSourceRuntimeConfiguration],
-        sourceHealthRecords: [MCPSourceRuntimeHealthRecord] = [],
-        sourceAuditRecords: [MCPSourceRuntimeAuditRecord] = [],
-        skills: [SkillRuntimeDefinition],
         automationConfig: ProductOSAutomationConfig,
         graphMemoryDashboard: GraphMemoryDashboard?,
         shell: ConnorNativeShellPresentation,
@@ -37,32 +33,10 @@ public struct CommercialReadinessSnapshotBuilder: Sendable, Equatable {
                 restorableSnapshotReady: artifactDirectoriesReady
             )
 
-        let enabledSources = sources.filter { $0.status == .enabled }
         let enabledAutomations = automationConfig.rules.filter(\.isEnabled)
-        let enabledSourceIDs = Set(enabledSources.map(\.sourceID))
-        let healthySourceCount = sourceHealthRecords.filter { enabledSourceIDs.contains($0.sourceID) && $0.healthStatus == .healthy }.count
-        let discoveredToolCount = sourceHealthRecords
-            .filter { enabledSourceIDs.contains($0.sourceID) }
-            .reduce(0) { $0 + $1.discoveredToolCount }
-        let governedSourcePolicy = enabledSources.allSatisfy { $0.graphWritePolicy != .allowAll }
-        let extensionRuntime: CommercialExtensionRuntimeReadiness
-        if enabledSources.isEmpty {
-            extensionRuntime = .missing("No enabled source runtime")
-        } else if !sourceHealthRecords.isEmpty && healthySourceCount == 0 {
-            extensionRuntime = .missing("Enabled source runtime exists but no healthy source has been discovered")
-        } else if !governedSourcePolicy {
-            extensionRuntime = .missing("Enabled source runtime includes unsafe graph write policy")
-        } else {
-            extensionRuntime = .ready(
-                enabledSourceCount: enabledSources.count,
-                loadedSkillCount: skills.count,
-                enabledAutomationRuleCount: enabledAutomations.count,
-                healthySourceCount: healthySourceCount,
-                discoveredToolCount: discoveredToolCount,
-                auditedInvocationCount: sourceAuditRecords.count,
-                governedSourcePolicy: governedSourcePolicy
-            )
-        }
+        let extensionRuntime: CommercialExtensionRuntimeReadiness = .ready(
+            enabledAutomationRuleCount: enabledAutomations.count
+        )
 
         let graphMemory: CommercialGraphMemoryReadiness
         if let graphMemoryDashboard {

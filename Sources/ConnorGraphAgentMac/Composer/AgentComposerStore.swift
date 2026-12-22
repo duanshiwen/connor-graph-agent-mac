@@ -21,15 +21,12 @@ struct AgentComposerStore {
             input: input,
             pendingAttachments: model.composer.pendingAttachmentRefs,
             pendingAttachmentRejections: model.composer.pendingAttachmentRejections,
-            activeSkillSlug: model.composer.activeSkillSlug,
-            activeSkillDisplayName: model.composer.activeSkillDisplayName,
             canSubmit: canSubmit && !actions.session.isLoadingSelectedChatSessionDetail,
             isSubmitting: model.run.isSubmitting,
             displayMode: (isNoteBeforeFirstMessage || isNoteEditing) ? .note : .normal,
             selectedModel: actions.dependencies.aiConnections.selectedModel,
             sessionHasLLMOverride: actions.dependencies.sessionHasLLMOverride(),
             remoteKnowledgeBaseIDs: model.composer.remoteKnowledgeBaseIDs,
-            allowedMCPToolNames: model.composer.allowedMCPToolNames,
             permissionMode: actions.dependencies.permissionMode(),
             selectedSessionStatus: selectedSession?.governance.status,
             isSpeechTranscriptionEnabled: actions.dependencies.inputSettings.sessionSpeechTranscriptionEnabled,
@@ -55,18 +52,12 @@ struct AgentComposerStore {
             actions.composer.removePendingAttachment(id: id)
         case .previewAttachment(let attachment):
             actions.composer.previewAttachment(attachment)
-        case .selectSkill(let slug):
-            actions.composer.setActiveSkill(slug: slug)
-        case .clearSkill:
-            actions.composer.clearActiveSkill()
         case .setPermissionMode(let mode):
             actions.run.setAgentPermissionMode(mode)
         case .setSessionStatus(let status):
             DispatchQueue.main.async { actions.session.setSelectedSessionStatus(status) }
         case .setRemoteKnowledgeBaseIDs(let ids):
             actions.run.setSessionRemoteKnowledgeBaseIDs(ids)
-        case .setAllowedMCPToolNames(let names):
-            actions.run.setSessionAllowedMCPToolNames(names)
         case .toggleBrowserWorkspaceVisibility:
             actions.dependencies.browser.toggleWorkspaceVisibility()
         case .toggleSpeechTranscription:

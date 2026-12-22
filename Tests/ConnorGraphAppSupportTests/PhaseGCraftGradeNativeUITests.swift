@@ -25,8 +25,6 @@ struct PhaseGCraftGradeNativeUITests {
             .toggleBrowser,
             .openGraphMemoryReview,
             .openApprovals,
-            .openSources,
-            .openSkills,
             .openAutomation,
             .openLocalAutomationSurface,
             .openMailSources,
@@ -59,10 +57,6 @@ struct PhaseGCraftGradeNativeUITests {
         #expect(resolver.route(for: .calendar).legacySidebarID == "calendar")
         #expect(resolver.route(for: .contacts).legacySidebarID == "contacts")
         #expect(resolver.route(for: .rss).legacySidebarID == "rss")
-        #expect(resolver.route(for: .sources).legacySidebarID == "sources")
-        #expect(resolver.route(for: .skills).legacySidebarID == "skills")
-        #expect(resolver.route(for: .sources).isPlaceholder == false)
-        #expect(resolver.route(for: .skills).isPlaceholder == false)
     }
 
 }

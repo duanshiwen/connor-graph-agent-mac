@@ -142,27 +142,6 @@ extension AppAccountDataSyncMemoryWireTests {
 }
 
 extension AppAccountDataSyncMemoryWireTests {
-    @Test func sharedSkillKeepsWireIdentityMetadataAndRemoteDeletion() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let paths = AppStoragePaths(applicationSupportDirectory: root)
-        let store = SkillSyncStore(storagePaths: paths)
-        let url = try #require(Bundle.module.url(forResource: "account-sync-config-v1", withExtension: "json", subdirectory: "SessionSync"))
-        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-        let wire = try JSONDecoder().decode(SyncSkillPack.self, from: JSONSerialization.data(withJSONObject: fixture["skill"]!))
-        try store.apply(wire)
-        let received = try #require(try store.pack(id: wire.id))
-        #expect(received.id == wire.id && received.templatesJson == wire.templatesJson)
-        #expect(received.category == wire.category && received.instructionsJson == wire.instructionsJson)
-        #expect(received.updatedAt == wire.updatedAt && received.enabled == wire.enabled)
-        try store.delete(id: wire.id)
-        #expect(try store.pack(id: wire.id) == nil)
-        let deletions = AccountSyncLocalDeletions(directory: paths.configDirectory)
-        try deletions.record(collection: "skills", id: wire.id)
-        #expect(try AccountSyncLocalDeletions(directory: paths.configDirectory).pending()["skills|\(wire.id)"] != nil)
-        try deletions.clear("skills|\(wire.id)")
-        #expect(try deletions.pending().isEmpty)
-    }
 
     @Test func mailboxDeletionSurvivesStoreRestartAndRemoteDeleteDoesNotEcho() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

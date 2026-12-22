@@ -505,12 +505,12 @@ private struct PhasedArtifactTool: AgentTool {
 @Test func externalResearchBatchesMixSourcesPreserveInputOrderAndBlockDuplicates() async {
     let coordinator = AgentExternalResearchCoordinator(sources: [
         AnyAgentExternalKnowledgeSource(PhasedTestKnowledgeSource(id: "web", kind: .web, delay: 40_000_000)),
-        AnyAgentExternalKnowledgeSource(PhasedTestKnowledgeSource(id: "mcp", kind: .mcp, delay: 1_000_000)),
+        AnyAgentExternalKnowledgeSource(PhasedTestKnowledgeSource(id: "other", kind: .otherReadOnly, delay: 1_000_000)),
         AnyAgentExternalKnowledgeSource(PhasedTestKnowledgeSource(id: "kb", kind: .knowledgeBase, delay: 5_000_000))
     ])
     let requests = [
         AgentExternalResearchRequest(id: "1", sourceID: "web", query: "one"),
-        AgentExternalResearchRequest(id: "2", sourceID: "mcp", query: "two"),
+        AgentExternalResearchRequest(id: "2", sourceID: "other", query: "two"),
         AgentExternalResearchRequest(id: "3", sourceID: "kb", query: "three")
     ]
     let first = await coordinator.externalResearchSearchBatch(requests)
@@ -659,7 +659,7 @@ private struct PhasedArtifactTool: AgentTool {
 
     for try await _ in loop.run(.init(
         sessionID: "memory-disabled-other-tools-required",
-        userMessage: "必须实际调用一个 Wikidata MCP 工具，不调用本地 Memory 或任何写入工具"
+        userMessage: "必须实际调用一个 Wikidata 工具，不调用本地 Memory 或任何写入工具"
     )) {}
 
     let requests = await provider.capturedRequests()
@@ -917,13 +917,13 @@ private func assertToolResultsImmediatelyFollowAssistantToolCalls(in requests: [
 @Test func phasedParallelQueryTrustsExternalToolsAndPreservesStructuredEvidence() async throws {
     let probe = PhasedConcurrencyProbe()
     var registry = AgentToolRegistry()
-    registry.register(PhasedExternalJSONTool(name: "mcp__wikidata__search_items", probe: probe))
+    registry.register(PhasedExternalJSONTool(name: "external_wikidata_search_items", probe: probe))
     registry.register(PhasedExternalJSONTool(name: "cloud_kb_knowledge_context", probe: probe))
     let provider = PhasedLoopModelProvider(responses: [
         .init(text: nil, toolCalls: [.init(
             id: "strategy-query",
             name: AgentPhaseToolContract.externalSearchBatchName,
-            argumentsJSON: #"{"calls":[{"toolName":"mcp__wikidata__search_items","arguments":{}},{"toolName":"cloud_kb_knowledge_context","arguments":{}}]}"#
+            argumentsJSON: #"{"calls":[{"toolName":"external_wikidata_search_items","arguments":{}},{"toolName":"cloud_kb_knowledge_context","arguments":{}}]}"#
         )], finishReason: .toolCalls),
         .init(text: nil, toolCalls: [.init(id: "commit", name: AgentPhaseToolContract.commitStrategyName, argumentsJSON: #"{"provisionalApproach":"p","recommendedApproach":"r","taskMode":"research","memoryDecision":{"action":"skip","reason":"userExplicitlyDisabled"}}"#)], finishReason: .toolCalls),
         .init(text: nil, toolCalls: [.init(id: "prepare", name: AgentPhaseToolContract.prepareFinalOutputName, argumentsJSON: #"{"reason":"answer"}"#)], finishReason: .toolCalls),
@@ -938,7 +938,7 @@ private func assertToolResultsImmediatelyFollowAssistantToolCalls(in requests: [
     #expect(requests[1].messages.contains {
         $0.role == .tool && $0.toolCallID == "strategy-query"
             && $0.content.contains("Alan Turing was born in 1912.")
-            && $0.content.contains("mcp__wikidata__search_items")
+            && $0.content.contains("external_wikidata_search_items")
             && $0.content.contains("cloud_kb_knowledge_context")
     })
 }

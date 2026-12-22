@@ -440,7 +440,6 @@ public actor AppAccountDataSyncCoordinator {
         static let memoryL3 = "memory_l3"
         static let memoryL4Entities = "memory_l4_entities"
         static let memoryL4Relations = "memory_l4_relations"
-        static let skills = "skills"
         static let governanceLabels = "governance_labels"
         static let rssSubscriptions = "rss_subscriptions"
         static let mailMessages = "mail_messages"
@@ -462,7 +461,6 @@ public actor AppAccountDataSyncCoordinator {
         case SyncCollection.mailMessages: return true
         case SyncCollection.memoryL0, SyncCollection.memoryL0Spans, SyncCollection.memoryL1: return true
         case "memory_l2", "memory_l2_nodes", "memory_l3", "memory_l4_entities", "memory_l4_relations": return true
-        case SyncCollection.skills: return true
         default: return false
         }
     }
@@ -548,7 +546,6 @@ public actor AppAccountDataSyncCoordinator {
     private let settings: AppRuntimeSettingsRepository
     private let governance: AppSessionGovernanceConfigRepository?
     private let memory: SQLiteMemoryOSStore?
-    private let skillStore: SkillSyncStore?
     private let rss: (any RSSSourceRepository)?
     private let mail: (any MailSourceRepository)?
     private let llm: AppLLMSettingsRepository?
@@ -562,9 +559,9 @@ public actor AppAccountDataSyncCoordinator {
     private var projectionFailures: Set<String> = []
     private var cachedCheckpoint: (key: String, data: Data, state: PersistedState)?
 
-    public init(sessions: AppChatSessionRepository, settings: AppRuntimeSettingsRepository, governance: AppSessionGovernanceConfigRepository? = nil, memory: SQLiteMemoryOSStore?, skillStore: SkillSyncStore? = nil, rss: (any RSSSourceRepository)? = nil, mail: (any MailSourceRepository)? = nil, llm: AppLLMSettingsRepository? = nil, identity: AppUserIdentityStore, miniAppDirectory: URL? = nil, defaults: UserDefaults = .standard, onReceived: (@Sendable (AppAccountDataSyncResult) async -> Void)? = nil) {
+    public init(sessions: AppChatSessionRepository, settings: AppRuntimeSettingsRepository, governance: AppSessionGovernanceConfigRepository? = nil, memory: SQLiteMemoryOSStore?, rss: (any RSSSourceRepository)? = nil, mail: (any MailSourceRepository)? = nil, llm: AppLLMSettingsRepository? = nil, identity: AppUserIdentityStore, miniAppDirectory: URL? = nil, defaults: UserDefaults = .standard, onReceived: (@Sendable (AppAccountDataSyncResult) async -> Void)? = nil) {
         self.miniAppDirectory = miniAppDirectory ?? settings.configDirectory.deletingLastPathComponent().appendingPathComponent("artifacts/base",isDirectory:true)
-        self.sessions = sessions; self.settings = settings; self.governance = governance; self.memory = memory; self.skillStore = skillStore; self.rss = rss; self.mail = mail; self.llm = llm; self.identity = identity; self.defaults = defaults; self.onReceived = onReceived
+        self.sessions = sessions; self.settings = settings; self.governance = governance; self.memory = memory; self.rss = rss; self.mail = mail; self.llm = llm; self.identity = identity; self.defaults = defaults; self.onReceived = onReceived
         encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
         decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
     }
@@ -612,7 +609,7 @@ public actor AppAccountDataSyncCoordinator {
                     continue
                 }
             }
-            let tombstoneCollections: Set<String> = ["base_apps", "sessions", "notes", "skills", "memory_l0", "memory_l0_spans", "memory_l1", "memory_l2", "memory_l2_nodes", "memory_l3", "memory_l4_entities", "memory_l4_relations", "governance_labels", "rss_subscriptions"]
+            let tombstoneCollections: Set<String> = ["base_apps", "sessions", "notes", "memory_l0", "memory_l0_spans", "memory_l1", "memory_l2", "memory_l2_nodes", "memory_l3", "memory_l4_entities", "memory_l4_relations", "governance_labels", "rss_subscriptions"]
             guard !change.deleted || tombstoneCollections.contains(change.collection) else { continue }
             do {
                 var clear = try decrypted(change, using: cipher)
@@ -873,12 +870,12 @@ public actor AppAccountDataSyncCoordinator {
                 payload: cipher.encrypt(jsonValue(SyncTombstone(updatedAt: Int64(Date().timeIntervalSince1970 * 1_000))),
                                         collection: parts[0], recordID: parts[1]), deleted: true))
         }
-        // 技能包、L0/L1/标签按“最新操作优先”：本地已删除且此前同步过的记录回推 tombstone（载荷带删除时间）。
+        // L0/L1/标签按“最新操作优先”：本地已删除且此前同步过的记录回推 tombstone（载荷带删除时间）。
         // 集合级防护：本机该集合投影完全为空时不回推 tombstone——空列表更可能是本地数据
         // 丢失/列表被清空，而不是“删光了全部”，避免一台空设备把其它端的数据也清掉。
         // 会话与 RSS 订阅源不走这里：它们使用显式、持久化的删除标记，见下方单独逻辑。
         let nowMillis = Int64(Date().timeIntervalSince1970 * 1_000)
-        let tombstonePrefixes = includeDeletions ? ["skills|", "memory_l0|", "memory_l0_spans|", "memory_l1|", "governance_labels|"] : []
+        let tombstonePrefixes = includeDeletions ? ["memory_l0|", "memory_l0_spans|", "memory_l1|", "governance_labels|"] : []
         var projectedCollections = Set(projected.keys.map { String($0.split(separator: "|", maxSplits: 1)[0]) })
         projectedCollections.formUnion(liveMemoryKeys.map { String($0.split(separator: "|", maxSplits: 1)[0]) })
         for key in state.records.keys where tombstonePrefixes.contains(where: { key.hasPrefix($0) }) {
@@ -952,7 +949,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
 
         for (key, deletedAt) in try AccountSyncLocalDeletions(directory: settings.configDirectory).pending() where includeDeletions {
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
+            guard parts.count == 2, parts[0] == "governance_labels" else { continue }
             mutations.removeAll { $0.collection == parts[0] && $0.recordId == parts[1] }
             mutations.append(try ConnorSyncChange(collection: parts[0], recordId: parts[1], baseVersion: state.records[key]?.version ?? 0,
                 payload: cipher.encrypt(jsonValue(SyncTombstone(updatedAt: deletedAt)), collection: parts[0], recordID: parts[1]), deleted: true))
@@ -1137,7 +1134,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         var live = try await projections(memorySnapshot: nil, mailSnapshot: emptyMail, baseAccount: account,
                                          sessionIDs: selectedSessions)
         var supportsCurrentRecords = true
-        let repairs = retryBatch(state.recordRepairs, after: state.recordRepairAfter)
+        let repairs = retryBatch(state.recordRepairs.filter { !$0.hasPrefix("skills|") }, after: state.recordRepairAfter)
         state.recordRepairAfter = repairs.last
         let keys = Set(live.keys).union(repairs).sorted().map { key -> ConnorSyncRecordKey in
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
@@ -1190,7 +1187,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         result.hasReceiveProgress = result.hasReceiveProgress || page.nextCursor > state.cursor
         state.cursor = page.nextCursor
         result.hasMoreHistory = result.hasMoreHistory || page.hasMore
-        let pendingKeys = retryBatch(Set(state.pending.keys), after: state.pendingRetryAfter)
+        let pendingKeys = retryBatch(Set(state.pending.keys.filter { !$0.hasPrefix("skills|") }), after: state.pendingRetryAfter)
         state.pendingRetryAfter = pendingKeys.last
         try saveState(state, key: stateKey) // Receive cursor and encrypted failures survive a dependency-fetch failure.
         do {
@@ -1285,9 +1282,12 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         try saveState(state, key: stateKey)
         defaults.set(generation, forKey: "ConnorAccountSyncScannedProjectionGeneration.\(account)")
         result.hasMoreHistory = result.hasMoreHistory || !state.sessionQueue.ids.isEmpty || !state.memoryQueue.ids.isEmpty || !state.mailQueue.ids.isEmpty
-        if !state.pending.isEmpty || !failed.isEmpty || !state.recordRepairs.isEmpty {
-            result.failureMessage = "部分数据尚未同步：\(state.pending.count) 条接收待修复，\(failed.union(state.recordRepairs).count) 条上传未确认，将自动重试。其他变化继续同步。"
-        } else if !result.hasMoreHistory && !state.dirtyKeys.isEmpty {
+        // Leave obsolete queue payloads on disk, outside the active retry and failure counts.
+        let activePending = state.pending.keys.filter { !$0.hasPrefix("skills|") }
+        let activeFailures = failed.union(state.recordRepairs).filter { !$0.hasPrefix("skills|") }
+        if !activePending.isEmpty || !activeFailures.isEmpty {
+            result.failureMessage = "部分数据尚未同步：\(activePending.count) 条接收待修复，\(activeFailures.count) 条上传未确认，将自动重试。其他变化继续同步。"
+        } else if !result.hasMoreHistory && state.dirtyKeys.contains(where: { !$0.hasPrefix("skills|") }) {
             result.failureMessage = "仍有未确认的同步记录，已保留并将自动重试。"
         } else if !supportsCurrentRecords {
             result.failureMessage = "当前服务器需要更新，才能在历史补同步期间即时同步新变化。"
@@ -1389,11 +1389,6 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                 }
             }
         }
-        if includeControls, let skillStore {
-            for pack in try skillStore.listUserPacks() {
-                values[recordKey(SyncCollection.skills, pack.id)] = try jsonValue(pack)
-            }
-        }
         // 会话标签定义（名称/颜色/图标）随账号同步：以最近编辑时间合并，删除同样传播。
         if includeControls, let governance {
             let config = try governance.loadOrCreateDefault()
@@ -1426,7 +1421,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
 
     private func apply(_ change: ConnorSyncChange, allowSessionRestore: Bool = false) async throws -> AppliedChangeKind? {
         switch (change.collection, change.recordId) {
-        // 合并同步：tombstone 集合（技能包、L0/L1 记忆层、标签、RSS 订阅源与会话）
+        // 合并同步：tombstone 集合（L0/L1 记忆层、标签、RSS 订阅源与会话）
         // 按“最新操作优先”应用删除；其它集合的远端变化一律合并落库。
         case ("notes", _):
             var canonical = change
@@ -1561,23 +1556,6 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             let wire: SyncMemoryL4Relation = try decode(change.payload)
             try memory.withForeignKeysDisabled { try memory.upsert(entityStatement: wire.makeEntityStatement()) }
             return nil
-        case ("skills", let id):
-            if !change.deleted, try AccountSyncLocalDeletions(directory: settings.configDirectory).pending()["skills|\(id)"] != nil { return nil }
-            guard let skillStore else { return nil }
-            if change.deleted {
-                let tombstone: SyncSkillTombstone = try decode(change.payload)
-                let local = try skillStore.pack(id: id)
-                if tombstone.updatedAt > (local?.updatedAt ?? 0) {
-                    try skillStore.delete(id: id)
-                }
-            } else {
-                let wire: SyncSkillPack = try decode(change.payload)
-                let local = try skillStore.pack(id: id)
-                if local == nil || wire.updatedAt > local!.updatedAt {
-                    try skillStore.apply(wire)
-                }
-            }
-            return nil
         case ("governance_labels", let id):
             if !change.deleted, try AccountSyncLocalDeletions(directory: settings.configDirectory).pending()["governance_labels|\(id)"] != nil { return nil }
             guard let governance else { return nil }
@@ -1663,7 +1641,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
         if let tag = SessionChunks.tag(payload) { return tag }
         if case .object(let root) = payload, root["mailboxAddress"] != nil, root["schemaVersion"] != nil { return try SharedMailStore.semanticHash(payload) }
         var canonical = payload
-        // Most records are memory, settings or skills. Reject their shape before
+        // Most records are memory, or settings. Reject their shape before
         // encoding the entire payload merely to attempt a session decode.
         if case .object(let root) = payload,
            root["id"] != nil, root["title"] != nil,

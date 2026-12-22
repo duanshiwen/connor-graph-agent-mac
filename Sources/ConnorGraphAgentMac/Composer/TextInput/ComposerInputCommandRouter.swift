@@ -17,9 +17,6 @@ final class ComposerInputCommandRouter {
     }
 
     func handleKeyDown(_ event: NSEvent) -> Bool {
-        if routePickerKeyCommand(for: event.keyCode, using: configuration.onSkillPickerKeyCommand, when: configuration.isSkillPickerPresented) {
-            return true
-        }
         if routePickerKeyCommand(for: event.keyCode, using: configuration.onPersonMentionPickerKeyCommand, when: configuration.isPersonMentionPickerPresented) {
             return true
         }
@@ -30,10 +27,6 @@ final class ComposerInputCommandRouter {
         let flags = currentEvent?.modifierFlags ?? []
         if flags.contains(.shift) || flags.contains(.option) {
             return false
-        }
-        if configuration.isSkillPickerPresented {
-            configuration.onSkillPickerKeyCommand?(.confirm)
-            return true
         }
         if configuration.isPersonMentionPickerPresented {
             configuration.onPersonMentionPickerKeyCommand?(.confirm)
@@ -56,7 +49,7 @@ final class ComposerInputCommandRouter {
 
     private func routePickerKeyCommand(
         for keyCode: UInt16,
-        using handler: ((SkillPickerKeyCommand) -> Void)?,
+        using handler: ((PersonMentionKeyCommand) -> Void)?,
         when isPresented: Bool
     ) -> Bool {
         guard isPresented else { return false }
@@ -78,23 +71,6 @@ final class ComposerInputCommandRouter {
         }
     }
 
-    func handleInsertText(_ string: Any, replacementRange: NSRange, textView: NSTextView, slashAnchorRect: @escaping () -> CGRect) -> Bool {
-        guard let str = string as? NSString, str.length == 1, str.character(at: 0) == UInt16(47) else { return false }
-        let slashLocation = textView.selectedRange().location
-        guard slashLocation != NSNotFound else { return false }
-        let onSlashCommand = configuration.onSlashCommand
-
-        DispatchQueue.main.async { [weak textView] in
-            guard let textView else { return }
-            let currentString = textView.string as NSString
-            guard slashLocation < currentString.length,
-                  currentString.character(at: slashLocation) == UInt16(47)
-            else { return }
-            onSlashCommand?(slashAnchorRect(), NSRange(location: slashLocation, length: 1))
-        }
-
-        return false
-    }
 
     func draggingEntered(_ pasteboard: NSPasteboard) -> NSDragOperation? {
         pasteboardExtractor.fileURLs(from: pasteboard).isEmpty ? nil : .copy

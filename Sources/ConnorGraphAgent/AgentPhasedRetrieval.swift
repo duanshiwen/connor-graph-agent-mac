@@ -407,8 +407,6 @@ public enum AgentProductionToolClassifier {
             || normalized == "apply_patch"
             || normalized == "write"
             || normalized == "edit"
-            || normalized.hasPrefix("connor_skill_create")
-            || normalized.hasPrefix("connor_skill_update")
             || normalized.hasPrefix("interactive_web_create_draft")
         {
             return true
@@ -425,7 +423,6 @@ public enum AgentProductionToolClassifier {
 
 public enum AgentExternalKnowledgeSourceKind: String, Codable, Sendable, Equatable {
     case web
-    case mcp
     case knowledgeBase
     case officialDocumentation
     case enterpriseKnowledge

@@ -29,8 +29,6 @@ struct AppStartupLightConstructionContractTests {
         #expect(content.contains("applyStartupHistory"))
         #expect(!content.contains("reloadRegistry()"))
         #expect(!content.contains("taskAutomationModel.reload()"))
-        #expect(!content.contains("sourceRuntimeModel.reload()"))
-        #expect(!content.contains("skillRuntimeModel.reload()"))
         #expect(!content.contains("browserFeatureModel.loadHistory()"))
 
         let interactive = try functionBody(
@@ -88,17 +86,6 @@ struct AppStartupLightConstructionContractTests {
         #expect(source.contains("AppMemoryOSSearchKernelFactory.healthReport"))
     }
 
-    @Test func skillPresentationIsBuiltDuringContentBootstrapNotRouteAppearance() throws {
-        let bootstrapSource = try projectSource(named: "AppContentBootstrapActor.swift")
-        #expect(bootstrapSource.contains("SkillPackageScanner.applicationDefault().scan(storagePaths: paths)"))
-        #expect(bootstrapSource.contains("SkillCommercialUIPresentationBuilder().build"))
-
-        let skillListSource = try projectSource(named: "SkillManagerListViews.swift")
-        #expect(!skillListSource.contains(".onAppear {\n            model.reload()"))
-
-        let composerSource = try projectSource(named: "AgentChatComposerView.swift")
-        #expect(!composerSource.contains(".onAppear {\n            chatActions.dependencies.skills.reload()"))
-    }
 
     private func functionBody(named marker: String, in source: String, endingAt endMarker: String) throws -> String {
         let start = try #require(source.range(of: marker))

@@ -90,10 +90,6 @@ final class AppShellFeatureModel {
             select(.mail)
         case .rss:
             select(.rss)
-        case .sources:
-            select(.sources)
-        case .skills:
-            select(.skills)
         case .settings:
             select(.llmSettings)
         }

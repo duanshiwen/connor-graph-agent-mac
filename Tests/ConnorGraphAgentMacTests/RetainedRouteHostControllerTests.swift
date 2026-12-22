@@ -60,7 +60,7 @@ struct RetainedRouteHostControllerTests {
 
     @Test func repeatedSwitchingNeverExceedsBoundAndLatestRouteWins() {
         let host = makeHost()
-        let sequence: [SidebarItem] = [.agentChat, .mail, .rss, .calendar, .contacts, .sources, .skills]
+        let sequence: [SidebarItem] = [.agentChat, .mail, .rss, .calendar, .contacts, .finance]
 
         for index in 0..<100 {
             host.activate(sequence[index % sequence.count])
