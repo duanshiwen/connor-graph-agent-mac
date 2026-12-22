@@ -1473,6 +1473,41 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,true)
     }
 
+    func testWideChartDecisionsBindBothGroups() throws {
+        let book=seed.bookID
+        func encode(_ e:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(e) }
+        let setup=try EntityEntry(kind:.setup).edit(EntityStream.replay([],book:book),journal:seed)
+        let first=try encode(setup)
+        let start=try EntityStream.replay([first],book:book)
+        var raw=[first],codes=[String]()
+        for n in 0..<127 {
+            let code="c"+String(n)
+            codes.append(code)
+            let entry=EntityEntry(kind:.expenseClass,funding:code,other:code)
+            raw.append(try encode(entry.edit(start,journal:seed)))
+        }
+        let chart=try EntityStream.replay(raw,book:book)
+        func names(_ codes:ArraySlice<String>,_ prefix:String) throws -> EntityStream.Edit {
+            try EntityEntry.rename(chart,book:book,names:codes.map { [$0,prefix+$0] })
+        }
+        XCTAssertThrowsError(try names(codes.prefix(65),"x"))
+        let left=try names(codes.prefix(64),"a")
+        for count in [65,127] {
+            let right=try names(codes[(count-64)..<count],"b")
+            let rows=try raw+[encode(left),encode(right)]
+            let fork=try EntityStream.replay(Array(rows.reversed()),book:book)
+            let id=try XCTUnwrap(fork.conflicts.first)
+            XCTAssertEqual(fork.linked(id).count,count)
+            var choices=Dictionary(uniqueKeysWithValues:left.affected_ids.map { ($0,left.op_id) })
+            XCTAssertThrowsError(try fork.combine(choices,book:book))
+            for item in right.affected_ids { choices[item]=right.op_id }
+            let vote=try fork.combine(choices,book:book)
+            let done=try EntityStream.replay([encode(vote)]+rows,book:book)
+            XCTAssertTrue(done.conflicts.isEmpty)
+            XCTAssertEqual(try EntityLedger(done).names["c63"],"bc63")
+        }
+    }
+
     func testJointChartRenameRequiresEveryAffectedAccountAndCategory() throws {
         let book=seed.bookID
         func encode(_ e:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(e) }

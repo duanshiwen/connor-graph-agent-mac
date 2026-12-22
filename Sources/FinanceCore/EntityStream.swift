@@ -529,7 +529,8 @@ struct EntityStream: Equatable, Sendable {
             changes.append([key,item.kind,ids.joined(separator: ","),item.value])
         }
         let postings=changes.filter { $0[1]=="posting" || $0[1]=="budget" }
-        guard parents.count<=4096,changes.count<=64 || postings.count==changes.count else { throw FinanceError.invalid }
+        let chartOnly=changes.allSatisfy { ($0[1]=="account" || $0[1]=="category") && $0[3].hasPrefix("[") }
+        guard parents.count<=4096,changes.count<=64 || postings.count==changes.count || chartOnly else { throw FinanceError.invalid }
         let linkedRows=changes.filter { ["posting","budget","account","category"].contains($0[1]) }
         for group in Dictionary(grouping:linkedRows,by:{ $0[2] }).values {
             guard Set(group.compactMap { selected[$0[0]] }).count==1 else { throw FinanceError.stale }
@@ -554,9 +555,11 @@ struct EntityStream: Equatable, Sendable {
               [book,e.op_id,e.command_id].allSatisfy(PostingDigests.validID),
               ["entity.write","entity.resolve"].contains(e.kind),
               (1...4096).contains(e.affected_ids.count),
-              e.affected_ids.count<=64 || (e.kind=="entity.resolve" && e.dependencies.isEmpty && e.body.changes.allSatisfy {
+              e.affected_ids.count<=64 || (e.kind=="entity.resolve" && e.dependencies.isEmpty && (e.body.changes.allSatisfy {
                   $0.count==4 && ($0[1]=="posting" || $0[1]=="budget") && !$0[2].isEmpty
-              }), ids(e.affected_ids), ids(e.dependencies), ids(e.parents),
+              } || e.body.changes.allSatisfy {
+                  $0.count==4 && ($0[1]=="account" || $0[1]=="category") && !$0[2].isEmpty && $0[3].hasPrefix("[")
+              })), ids(e.affected_ids), ids(e.dependencies), ids(e.parents),
               Set(e.parents).isDisjoint(with: e.dependencies), !e.parents.contains(e.op_id), !e.dependencies.contains(e.op_id),
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
