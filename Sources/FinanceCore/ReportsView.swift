@@ -24,6 +24,10 @@ struct ReportsView: View {
                         if report.currency != report.inputs.display, report.translation != nil {
                             FXQuestionView(service:service,journal:journal,report:report)
                         }
+                        DisclosureGroup("改用新币种或汇率另存") {
+                            Text("沿用本版月份，按当前流水和月末持仓重新计算。原版保留。")
+                            RateSelection(model:model,base:journal.ledger.currency,month:report.inputs.month,previous:report)
+                        }
                         Button("保留原版并重新计算") {
                             var inputs = report.inputsForRecalculation(in: journal)
                             inputs.previous = report.id
@@ -128,6 +132,9 @@ struct ReportDetail: View {
         ForEach(report.gaps, id: \.self) { gap in Text(gap) }
         if let prior = report.inputs.previous, let old = journal.history[prior]?.command.report,
            let changes = try? report.changes(since: old) {
+            if old.inputs.display != report.inputs.display {
+                Text("报告币种已变更。以下金额按账本币种 " + report.currency.rawValue + " 比较。")
+            }
             Text("变动流水 " + String(changes.count) + " 笔")
             LabeledContent("净消费变化", value: money(old.statement.expense) + " → " + money(report.statement.expense))
             LabeledContent("净资产变化", value: money(old.statement.netAssets) + " → " + money(report.statement.netAssets))

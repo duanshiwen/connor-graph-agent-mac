@@ -48,6 +48,7 @@ struct RateSelection: View {
     let model: FinanceViewModel
     let base: Currency
     let month: String
+    var previous:MonthReport?=nil
     @State private var unit: Currency?
     @State private var input = ""
     @State private var note = ""
@@ -70,7 +71,13 @@ struct RateSelection: View {
         Button("生成预览") {
             do {
                 let quotes = try ReportRateInput.parse(input, base: base, display: display, prior: prior)
-                let inputs = MonthReport.Inputs(month: month, display: display, dailyRates: quotes)
+                let inputs:MonthReport.Inputs
+                if let previous {
+                    guard let journal=model.journal else { throw FinanceError.stale }
+                    inputs=try previous.repriced(in:journal,display:display,rates:quotes)
+                } else {
+                    inputs=MonthReport.Inputs(month:month,display:display,dailyRates:quotes)
+                }
                 note = ""
                 Task { await model.prepareReport(inputs) }
             } catch { note = "请核对币对、日期、汇率和来源。" }

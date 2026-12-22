@@ -70,6 +70,12 @@ struct MonthReport: Codable, Equatable, Identifiable, Sendable {
         return next
     }
 
+    func repriced(in journal:Journal,display:Currency,rates:[ExchangeQuote]) throws -> Inputs {
+        guard journal.history[id]?.command.report==self,bookID==journal.bookID else { throw FinanceError.stale }
+        let current=inputsForRecalculation(in:journal)
+        return Inputs(month:inputs.month,display:display,holdings:current.holdings,previous:id,dailyRates:rates)
+    }
+
     func changes(since old: MonthReport) throws -> [String] {
         guard old.bookID == bookID, old.from == from, old.until == until else { throw FinanceError.invalid }
         let prior = Dictionary(uniqueKeysWithValues: old.evidence.map { ($0.posting.id, $0.operation) })

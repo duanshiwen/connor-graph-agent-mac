@@ -4,6 +4,54 @@ import CryptoKit
 @testable import FinanceCore
 
 final class ReportTests: XCTestCase, @unchecked Sendable {
+    func testRepriceDollarPortfolioAfterClosure() throws {
+        var journal=Journal(currency:.USD,timezone:"Asia/Shanghai",accounts:["bank":.asset,"broker":.asset,"gain":.income],liquid:["bank"])
+        var parent:String?
+        func trade(_ date:String,_ kind:Trade.Kind?,_ units:String,_ gross:String,_ fee:String) throws {
+            let id=financeID()
+            let event=kind.map { Trade(id:id,date:date,kind:$0,units:units,gross:gross,fee:fee) }
+            let revision=Investment(key:.init(account:"broker",instrument:"synthetic",currency:.USD),scale:0,cash:"bank",income:"gain",
+                trade:event,quote:kind==nil ? .init(date:date,source:"test",minor:1200):nil,parent:parent)
+            let command=try journal.investmentMutation(revision,request:id)
+            parent=try journal.apply(command,sync:false)
+        }
+        func save(_ report:MonthReport) throws {
+            let command=Mutation(requestID:report.id,bookID:journal.bookID,currency:.USD,changes:[],report:report)
+            _=try journal.apply(command,sync:false)
+        }
+        try trade("2024-02-28",.buy,"10","10000","200")
+        try trade("2024-02-29",.sell,"4","4800","100")
+        try trade("2024-02-29",.dividend,"0","300","0")
+        var rates=[ExchangeQuote(from:.USD,to:.CNY,date:"2024-02-28",rate:"7.20",source:"test"),
+                   ExchangeQuote(from:.USD,to:.CNY,date:"2024-02-29",rate:"7.30",source:"test")]
+        let input=MonthReport.Inputs(month:"2024-02",display:.CNY,dailyRates:rates)
+        XCTAssertNil(try journal.monthReport(input).translatedClosing)
+        try trade("2024-02-29",nil,"0","0","0")
+        let feb=try journal.monthReport(input)
+        XCTAssertEqual(feb.translation?.closing,14600)
+        XCTAssertEqual(feb.translation?.income,6716)
+        XCTAssertEqual(feb.translation?.valuation,7884)
+        try save(feb)
+        try trade("2024-03-01",.sell,"6","7200","100")
+        rates.append(.init(from:.USD,to:.CNY,date:"2024-03-01",rate:"7.40",source:"test"))
+        XCTAssertNil(try journal.monthReport(.init(month:"2024-03",display:.CNY,dailyRates:rates)).translatedClosing)
+        rates[2].confirmedPrior=true
+        let march=try journal.monthReport(.init(month:"2024-03",display:.CNY,dailyRates:rates))
+        XCTAssertEqual(march.translation?.closing,14060)
+        XCTAssertEqual(march.translation?.income,7252)
+        XCTAssertEqual(march.translation?.valuation,-7992)
+        XCTAssertEqual(march.translation?.difference,200)
+        try save(march)
+        let yen=ExchangeQuote(from:.USD,to:.JPY,date:"2024-02-28",rate:"150",source:"test",confirmedPrior:true)
+        let revised=try journal.monthReport(feb.repriced(in:journal,display:.JPY,rates:[yen]))
+        XCTAssertEqual(revised.translation?.closing,3000)
+        try save(revised)
+        let restored=try JSONDecoder().decode(Journal.self,from:JSONEncoder().encode(journal)).verifiedReplay()
+        XCTAssertEqual(restored.history[feb.id]?.command.report,feb)
+        XCTAssertEqual(restored.history[revised.id]?.command.report?.inputs.previous,feb.id)
+        XCTAssertEqual(restored.reports.count,3)
+    }
+
     func testImportedQuotesRequireExactPairAndSeparateCarryConsent() throws {
         let row = "2024-02-28,USD,CNY,7.20,手录"
         func read(_ text: String, prior: Bool = false) throws -> ExchangeQuote {
@@ -136,6 +184,15 @@ final class ReportTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try journal.monthReport(input).translatedClosing, 75015)
         XCTAssertEqual(saved.translatedClosing, 75016)
         _=try journal.apply(.init(requestID:saved.id,bookID:journal.bookID,currency:f.base,changes:[],report:saved),sync:false)
+        var repricedBook=journal
+        let yen=rates.map { ExchangeQuote(from:f.base,to:.JPY,date:$0.date,rate:"150",source:"fixture") }
+        let revised=try repricedBook.monthReport(saved.repriced(in:repricedBook,display:.JPY,rates:yen))
+        XCTAssertEqual(revised.inputs.previous,saved.id)
+        XCTAssertNotNil(revised.translatedClosing)
+        _=try repricedBook.apply(.init(requestID:revised.id,bookID:journal.bookID,currency:f.base,changes:[],report:revised),sync:false)
+        let replay=try repricedBook.verifiedReplay()
+        XCTAssertEqual(replay.history[saved.id]?.command.report,saved)
+        XCTAssertEqual(replay.history[revised.id]?.command.report,revised)
         var local=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"salary":.income],liquid:["bank"])
         let cash=try Posting(id:"local",business_date:"2024-02-02",entries:[Entry("bank",1000),Entry("salary",-1000)])
         _=try local.apply(.init(requestID:financeID(),bookID:local.bookID,currency:.CNY,
