@@ -37,7 +37,7 @@ extension Journal {
     // The availability set comes from verified originals in this local vault.
     // No path or local-availability flag belongs in the claim itself.
     func claimBalances(_ claims: [ExpenseClaim], available: Set<String> = []) throws -> [String: ClaimBalance] {
-        let available=available.subtracting(retiredOriginalIDs ?? [])
+        let available=available.subtracting(unavailableOriginalIDs ?? [])
         func identifier(_ s: String) -> Bool {
             (1...128).contains(s.utf8.count) && s.utf8.allSatisfy {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95

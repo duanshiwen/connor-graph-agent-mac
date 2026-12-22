@@ -608,7 +608,11 @@ actor FinanceService {
         guard let state else { throw FinanceError.locked }
         #if FINANCE_ISOLATED_TESTS
         var visible=state
-        visible.retiredOriginalIDs=Set(try retirementState().markers.map(\.blob)).union(state.retiredOriginalIDs ?? [])
+        let registry=try retirementState()
+        let retired=Set(registry.markers.map(\.blob)).union(state.retiredOriginalIDs ?? [])
+        let readable=Set(retired.filter{OriginalRetirement.keep(registry.forBlob($0),device:session.scope.device)})
+        visible.retiredOriginalIDs=retired
+        visible.unavailableOriginalIDs=retired.subtracting(readable)
         return visible
         #else
         return state
@@ -1002,13 +1006,11 @@ actor FinanceService {
     }
 
     func verifySharedProof(_ id:String,document:String,access:ImportSendAccess,displayed:EntityStream) throws {
-        guard try retirementState().forBlob(document).isEmpty else {throw FinanceError.denied}
         guard try inspectEntities(access)==displayed,
               try EntityLedger(displayed).proofs[id]?.matches(readOriginal(document))==true else { throw FinanceError.stale }
     }
 
     func prepareSharedProof(_ target:String,document:String?,access:ImportSendAccess,displayed:EntityStream) throws -> EntityPreview {
-        if let document {guard try retirementState().forBlob(document).isEmpty else {throw FinanceError.denied}}
         entityDraft=nil
         try access.check(session,book:displayed.bookID)
         let edit=try EntityProof.change(displayed,target,bytes:document.map { try readOriginal($0) })
@@ -3116,9 +3118,6 @@ actor FinanceService {
 
     private func validateClaimDocument(_ item: ClaimDocument?, id: String) throws {
         guard let item else { return }
-        #if FINANCE_ISOLATED_TESTS
-        guard try retirementState().forBlob(id).isEmpty else {throw FinanceError.denied}
-        #endif
         let journal = try snapshot()
         guard item.blob == id, journal.claimRevisionID == item.revision,
               try journal.currentClaims().staleTransactions.isEmpty,
@@ -3984,7 +3983,8 @@ actor FinanceService {
     func prepare(_ mutation: Mutation) throws -> Preview {
         #if FINANCE_ISOLATED_TESTS
         if let link=mutation.originalLink,link.attaching {
-            guard try retirementState().forBlob(link.document).isEmpty else {throw FinanceError.denied}
+            let marks=try retirementState().forBlob(link.document)
+            guard marks.isEmpty || OriginalRetirement.keep(marks,device:session.scope.device) else {throw FinanceError.denied}
         }
         #endif
         try prepareWithReview(mutation,review:nil)
