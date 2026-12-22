@@ -51,6 +51,10 @@ final class OriginalRetirementInteropTests:XCTestCase,@unchecked Sendable {
             if let original {XCTAssertEqual(raw,original)} else {original=raw}
             let scope=try FinanceBlob.Scope(owner:"42",epoch:"1",version:"2")
             var receiver=try FinanceBlob.Receiver(remote:records[0],scope:scope,book:book,content:key)
+            let escaped=Data(String(decoding:raw,as:UTF8.self).replacingOccurrences(of:"/",with:"\\/").replacingOccurrences(of:",",with:", ").utf8)
+            let alias=try FinanceRecord.seal(escaped,owner:"42",epoch:"1",version:"2",key:key)
+            let aliasReceiver=try FinanceBlob.Receiver(remote:alias,scope:scope,book:book,content:key)
+            XCTAssertEqual(try receiver.manifestIdentity(book:book),try aliasReceiver.manifestIdentity(book:book))
             for part in parts {try receiver.receive(part)}
             XCTAssertEqual(try receiver.read(),expected)
             let local=try OriginalRetirement.decode(records[1].open(owner:"42",epoch:"1",key:key))

@@ -819,6 +819,7 @@ actor FinanceService {
         }
         var originals=[String:FinanceRecord]()
         var digests=[String:SHA256.Digest]()
+        let retiredIDs=Set(try retirementState().markers.map(\.blob))
         var index=[String:Int]()
         var origins=[String:String]()
         func append(_ bytes:Data,id:String,device:String?) throws {
@@ -847,7 +848,9 @@ actor FinanceService {
                 guard let key=access.keys[version] else { throw FinanceError.denied }
                 let scope=try FinanceBlob.Scope(owner:inbox.owner,epoch:inbox.epoch,version:version)
                 let file=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
-                let id=file.transferID, digest=SHA256.hash(data:try file.manifestIdentity(book:book))
+                let id=file.transferID
+                if retiredIDs.contains(id) {continue}
+                let digest=SHA256.hash(data:try file.manifestIdentity(book:book))
                 if let known=digests[id], known != digest { throw FinanceError.corrupt }
                 digests[id]=digest
                 if let old=originals[id],old.recordId<record.recordId { continue }
@@ -894,7 +897,6 @@ actor FinanceService {
         for choices in before.options.values {
             for id in choices.keys { before.deliveryOrigins[id]=origins[id] }
         }
-        let retiredIDs=Set(try retirementState().markers.map(\.blob))
         before.originalOffers=originals.filter{!retiredIDs.contains($0.key)}
         if !batches.isEmpty {
             let journal = try snapshot()
