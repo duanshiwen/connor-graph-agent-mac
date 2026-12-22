@@ -10,13 +10,15 @@ actor FinanceCiphertextWorker {
     private let storageKey:SymmetricKey
     private let allowed:@Sendable () -> Bool
     private var receiving=false
+    private var paused=false
     init(transport:SyntheticFinancePull,file:URL,storageKey:SymmetricKey,
          allowed:@escaping @Sendable () -> Bool) {
         self.transport=transport;self.file=file;self.storageKey=storageKey;self.allowed=allowed
     }
     func receive(pageBudget:Int=4) async throws {
-        guard (1...16).contains(pageBudget),!receiving else {throw FinanceError.denied}
+        guard (1...16).contains(pageBudget),!receiving,!paused else {throw FinanceError.denied}
         receiving=true;defer{receiving=false}
+        do {
         var inbox=FinanceInbox(owner:transport.scope.owner,epoch:transport.scope.epoch)
         let aad=Data(("finance-background-ciphertext-v1|"+transport.scope.owner+"|"+transport.scope.epoch+"|"+transport.scope.device).utf8)
         try check()
@@ -42,6 +44,12 @@ actor FinanceCiphertextWorker {
             try check()
             try bytes.write(to:file,options:.atomic)
             if inbox.received==inbox.highWater{return}
+        }
+        } catch {
+            // A new independent grant creates a fresh worker. Connectivity
+            // must never revive a rejected device or changed epoch.
+            if !(error is CancellationError) && !(error is SyntheticFinancePull.Failure) {paused=true}
+            throw error
         }
     }
     private func check() throws {
