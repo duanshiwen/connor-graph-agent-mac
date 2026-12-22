@@ -16,6 +16,23 @@ final class WalletTests: XCTestCase {
         try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "csv")))
     }
 
+    func testRefundInboxIsSeparateFromExpenses() throws {
+        let csv = "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n" +
+            "2026-01-03 12:00:00,退款,a,b,收入,30,绑定卡,退款成功,x,m,z\n" +
+            "2026-01-02 12:00:00,退款,a,b,收入,30,绑定卡,处理中,y,m,z\n" +
+            "2026-01-01 12:00:00,购买,a,b,支出,100,绑定卡,支付成功,x,m,z\n"
+        let rows = try preview(Data(csv.utf8), sample)
+        XCTAssertEqual(rows.firstDay, "2026-01-01")
+        XCTAssertEqual(rows.lastDay, "2026-01-03")
+        XCTAssertEqual(rows.refunds.map(\.amount), [3000])
+        XCTAssertEqual(rows.preview.review, [2,3])
+        XCTAssertEqual(rows.added, [4])
+        XCTAssertEqual(rows.totals, "新增 CNY 借 100 · 贷 100 · 差额 0")
+        XCTAssertNotEqual(rows.refunds.first?.key, rows.preview.command.changes.first?.replacement?.strong_key)
+        let repeated = csv + "2026-01-04 12:00:00,退款,a,b,收入,31,绑定卡,退款成功,x,m,z\n"
+        XCTAssertTrue(try preview(Data(repeated.utf8), sample).refunds.isEmpty)
+    }
+
     func testWalletIdentityAndClassification() throws {
         var j = sample
         for (version, expected) in [("wechat-v1", "7cb668ea883736d3f9085de5ec255287d947b6021ac1c02915f37525efd04a47"),

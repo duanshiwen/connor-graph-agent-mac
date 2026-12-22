@@ -184,12 +184,24 @@ struct WalletReviewView: View {
         let rows = review.rows
         return List {
             Section(rows.wallet.version + " · 共 " + String(rows.total) + " 行") {
+                Text("文件 " + String(rows.preview.fileHash.prefix(12)))
+                if let first = rows.firstDay, let last = rows.lastDay {
+                    Text("可解析明细覆盖 \(first) 至 \(last)（含失败和待核对）")
+                }
+                Text(rows.totals)
                 count("新增", rows.added)
                 count("异常", rows.preview.invalid)
                 count(rows.wallet == .bank ? "重复或已匹配" : "重复", rows.preview.duplicates)
                 count("待核对", rows.preview.review)
                 count("跳过", rows.excluded)
                 if let prior = review.previous { Text("此前导入回执 " + prior) }
+            }
+            if !rows.refunds.isEmpty {
+                Section("待找原单 · 请核实到账后单独确认，本次不入账") {
+                    ForEach(rows.refunds, id: \.key) { item in
+                        LabeledContent("第 \(item.line) 行 · \(item.day)", value: model.money(item.amount))
+                    }
+                }
             }
             if let draft = review.approval {
                 Section("导入预览") {

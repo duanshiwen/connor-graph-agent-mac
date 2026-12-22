@@ -21,7 +21,27 @@ extension StatementCSV {
         }
     }
 
+    struct RefundCandidate: Sendable {
+        let line: Int
+        let day: String
+        let amount: Int64
+        let key: String
+    }
+
     struct WalletPreview: Sendable {
+        let firstDay, lastDay: String?
+        let refunds: [RefundCandidate]
+        var totals: String {
+            var debit = Decimal.zero, credit = Decimal.zero
+            for revision in preview.command.changes {
+                guard let tx = revision.replacement else { continue }
+                for item in tx.entries {
+                    if item.amount > 0 { debit += Decimal(item.amount) }
+                    else { credit -= Decimal(item.amount) }
+                }
+            }
+            return "新增 CNY 借 \(debit / 100) · 贷 \(credit / 100) · 差额 \((debit - credit) / 100)"
+        }
         let wallet: Wallet
         let headerLine: Int
         let added, excluded: [Int]
@@ -68,6 +88,9 @@ extension StatementCSV {
         var evidence = [BankEvidence]()
         let saved = journal.bankRecords
         var claimed = Set(saved.values.compactMap { $0.target == nil ? nil : $0.wallet })
+        var firstDay: String?, lastDay: String?
+        var refunds = [String: RefundCandidate]()
+        var seenRefunds = Set<String>()
         var seenBank = [String: [String]]()
          let direction = wallet == .bank ? 2 : (wallet == .wechat ? 4 : 5)
         let success = wallet == .wechat ? "支付成功" : "交易成功"
@@ -88,6 +111,8 @@ extension StatementCSV {
             var money = row[direction + 1]
             if wallet != .bank && (money.first == "¥" || money.first == "￥") { money.removeFirst() }
             guard let amount = try? Currency.CNY.parse(money) else { invalid.append(line); continue }
+            firstDay = min(firstDay ?? day, day)
+            lastDay = max(lastDay ?? day, day)
             let material: Data, account: String
             var matchOnly = false
             if wallet == .bank {
@@ -111,6 +136,17 @@ extension StatementCSV {
                 } else { review.append(line); continue }
             } else {
                 let status = row[direction + 3], order = row[direction + 4]
+                if row[1].contains("退款"), identifier(order) {
+                    let data = Data("wallet:v1:\(wallet.rawValue):\(sourceAccount):refund:\(order)".utf8)
+                    let digest = HMAC<SHA256>.authenticationCode(for: data, using: sourceKey)
+                        .map { String(format: "%02x", $0) }.joined()
+                    if !seenRefunds.insert(digest).inserted {
+                        refunds[digest] = nil
+                    } else if row[direction] == "收入", ["退款", "商户退款", "退款到账"].contains(row[1]),
+                              ["退款成功", "交易成功", "已到账"].contains(status), known[digest] == nil {
+                        refunds[digest] = RefundCandidate(line: line, day: day, amount: amount, key: digest)
+                    }
+                }
                 if ["支付失败", "交易失败", "交易关闭", "已关闭"].contains(status) {
                     excluded.append(line)
                     continue
@@ -170,7 +206,8 @@ extension StatementCSV {
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let command = Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY, changes: changes)
         let preview = Preview(fileHash: hash, command: command, duplicates: duplicates, invalid: invalid, review: review)
-        return WalletPreview(wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview, evidence: evidence)
+        return WalletPreview(firstDay: firstDay, lastDay: lastDay, refunds: refunds.values.sorted { $0.line < $1.line },
+                             wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview, evidence: evidence)
     }
 }
 
