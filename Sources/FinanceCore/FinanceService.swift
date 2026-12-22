@@ -1360,14 +1360,19 @@ actor FinanceService {
     }
     private func cleanRetiredOriginals() throws {
         cancelPartReview()
-        let registry=try retirementState(),store=try originals()
-        for id in Set(registry.markers.map(\.blob)) where !OriginalRetirement.keep(registry.forBlob(id),device:session.scope.device) {
-            let target=store.root.appendingPathComponent(id,isDirectory:true)
-            if FileManager.default.fileExists(atPath:target.path) {try FileManager.default.removeItem(at:target)}
-        }
-        if FileManager.default.fileExists(atPath:store.root.path) {
-            for name in try FileManager.default.contentsOfDirectory(atPath:store.root.path) where name.hasPrefix(".partial-") {
-                try FileManager.default.removeItem(at:store.root.appendingPathComponent(name))
+        let store=try originals(),registry=try retirementState()
+        let roots=Set(registry.originalRoots ?? []).union([store.root.path])
+        for path in roots {
+            let root=URL(fileURLWithPath:path,isDirectory:true)
+            guard FileManager.default.fileExists(atPath:root.path) else {continue}
+            let flags=try root.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey])
+            guard flags.isDirectory==true,flags.isSymbolicLink != true else {throw FinanceError.corrupt}
+            for id in Set(registry.markers.map(\.blob)) where !OriginalRetirement.keep(registry.forBlob(id),device:session.scope.device) {
+                let target=root.appendingPathComponent(id,isDirectory:true)
+                if FileManager.default.fileExists(atPath:target.path) {try FileManager.default.removeItem(at:target)}
+            }
+            for name in try FileManager.default.contentsOfDirectory(atPath:root.path) where name.hasPrefix(".partial-") {
+                try FileManager.default.removeItem(at:root.appendingPathComponent(name))
             }
         }
         NotificationCenter.default.post(name:.connorOriginalRetired,object:nil)
@@ -2907,7 +2912,20 @@ actor FinanceService {
         if FileManager.default.fileExists(atPath: root.path),
            try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true { throw FinanceError.corrupt }
         #if FINANCE_ISOLATED_TESTS
-        return OriginalStore(root:root,scope:scope,contentKey:derived,retired:try retirementState().markers,device:session.scope.device)
+        if sourceKey != nil {
+            let registry=try retirementStore()
+            if !(try registry.read().originalRoots ?? []).contains(root.path) {
+                try registry.update {state in state.originalRoots=Array(Set(state.originalRoots ?? []).union([root.path])).sorted()}
+            }
+        }
+        let retired=try retirementState()
+        if FileManager.default.fileExists(atPath:root.path) {
+            for id in Set(retired.markers.map(\.blob)) where !OriginalRetirement.keep(retired.forBlob(id),device:session.scope.device) {
+                let target=root.appendingPathComponent(id,isDirectory:true)
+                if FileManager.default.fileExists(atPath:target.path) {try FileManager.default.removeItem(at:target)}
+            }
+        }
+        return OriginalStore(root:root,scope:scope,contentKey:derived,retired:retired.markers,device:session.scope.device)
         #else
         return OriginalStore(root: root, scope: scope, contentKey: derived)
         #endif

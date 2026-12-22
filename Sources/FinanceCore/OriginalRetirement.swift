@@ -29,6 +29,7 @@ struct OriginalRetirement:Codable,Equatable,Sendable {
     }
     struct State:Codable,Sendable {
         var markers=[OriginalRetirement]()
+        var originalRoots:[String]?
         var pending=[Pending]()
         mutating func add(_ value:OriginalRetirement) throws {
             if let previous=markers.first(where:{$0.command==value.command}) {
