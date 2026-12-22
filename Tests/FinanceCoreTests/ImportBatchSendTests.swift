@@ -509,12 +509,32 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             $0.business_date=="2024-03-02" && $0.entries.contains(where:{ $0.account=="fees" && $0.amount==9 }) &&
             $0.entries.contains(where:{ $0.account=="food" && $0.amount==29 })
         })
+        let c=try XCTUnwrap(ledger.ledger.transactions.first {
+            $0.business_date=="2024-03-02" && $0.entries.last?.amount == -44
+        }?.id)
+        let combined=try await saved.prepareLocalBudget(["food","2024-02","positive","80","181","123"],cancel:c+","+selected.id)
+        try await saved.confirmLocal(combined.token)
+        let multi=try await saved.decisionList()
+        XCTAssertEqual(try EntityLedger(multi.view).totals.knownAssets,228)
+        let fresh=try await saved.prepareGraphs([data],material:backup.material,template:seed)
+        try await saved.confirm(fresh.token)
         let change=try await saved.prepareLocalBudget(["food","2024-02","positive","80","181","121"],cancel:selected.id)
         try await saved.confirmLocal(change.token)
         let amended=try await saved.decisionList()
         XCTAssertEqual(try EntityLedger(amended.view).totals.knownAssets,184)
         try await saved.close()
-        try await checkBudgetVoid(local,access:access,rotated:rotated,base:result.view)
+        if let destination=ProcessInfo.processInfo.environment["CONNOR_MANY_OUTPUT"] {
+            let basis=try await local.inspectEntities(access)
+            let draft=try await local.prepareSharedBudget(["food","2024-02","positive","80","181","123"],
+                cancel:c+","+selected.id,access:access,displayed:basis)
+            let emitted=try await local.confirmEntity(draft.ticket,access:access)
+            let updated=try await local.inspectEntities(access)
+            XCTAssertEqual(updated.history.count,184)
+            XCTAssertEqual(try EntityLedger(updated).totals.knownAssets,228)
+            try JSONEncoder().encode([emitted]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+        } else {
+            try await checkBudgetVoid(local,access:access,rotated:rotated,base:result.view)
+        }
         print("Mixed adjustments 187 passed")
     }
 
@@ -561,8 +581,38 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let recent=Set(edits.map(\.op_id))
         let previous=try disputed.history.values.filter { !recent.contains($0.op_id) }.map { try JSONEncoder().encode($0) }
         let basis=try EntityStream.replay(previous,book:seed.bookID)
+        try checkMultiRemoval(previous:disputed,basis:basis,winner:winner)
         try await checkLateVotes(local,access:access,key:rotated,basis:basis,done:done,ids:ids)
         print("Budget peers six-way passed")
+    }
+
+    private func checkMultiRemoval(previous:EntityStream,basis:EntityStream,winner:EntityStream.Edit) throws {
+        let ledger=try EntityLedger(basis)
+        let d=try XCTUnwrap(winner.body.changes.first { $0[1]=="posting" }?[0])
+        let plan=try XCTUnwrap(winner.body.changes.first { $0[1]=="budget" }?[0])
+        let c=try XCTUnwrap(ledger.ledger.transactions.first {
+            $0.business_date=="2024-03-02" && $0.entries.last?.amount == -44
+        }?.id)
+        let fields=["food","2024-02","positive","80","181","123"]
+        for bad in [c+","+c,c+",",d+","+financeID()] {
+            XCTAssertThrowsError(try EntityEntry.revisedBudget(basis,journal:seed,fields:fields,cancel:bad))
+        }
+        let joint=try EntityEntry.revisedBudget(basis,journal:seed,fields:fields,cancel:c+","+d)
+        var raw=try previous.history.values.map { try JSONEncoder().encode($0) }
+        raw.append(try JSONEncoder().encode(joint))
+        let view=try EntityStream.replay(Array(raw.reversed())+raw,book:seed.bookID)
+        XCTAssertEqual(view.history.count,190)
+        XCTAssertEqual(view.linked(plan),[plan,c,d])
+        XCTAssertEqual(view.heads[c]?.count,1)
+        XCTAssertThrowsError(try view.combine([plan:winner.op_id,d:winner.op_id],book:seed.bookID))
+        XCTAssertThrowsError(try view.combine([plan:winner.op_id,d:joint.op_id,c:joint.op_id],book:seed.bookID))
+        for version in [joint.op_id,winner.op_id] {
+            let vote=try view.combine([plan:version,d:version,c:joint.op_id],book:seed.bookID)
+            try view.requireReviewedChoice(vote)
+            let end=try EntityStream.replay(raw+[JSONEncoder().encode(vote)],book:seed.bookID)
+            XCTAssertEqual(end.history.count,191)
+            XCTAssertEqual(try EntityLedger(end).totals.knownAssets,228)
+        }
     }
 
     private func checkLateVotes(_ local:FinanceService,access:ImportSendAccess,key:SymmetricKey,

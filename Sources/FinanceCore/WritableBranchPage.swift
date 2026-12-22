@@ -486,7 +486,7 @@ struct BranchEntryPage: View {
                     TextField("阈值百分比", text: $percent)
                     TextField("各月限额（最小单位，英文逗号分隔）", text: $caps)
                     Toggle("仅结转上月正余额", isOn: $carry)
-                    TextField("修订时同时撤销的消费编号（可留空）",text:$voidExpense)
+                    TextField("同时撤销的消费编号（英文逗号分隔，最多 63 笔，可留空）",text:$voidExpense)
                     Button("预览预算修订") {
                         let fields = [budgetScope,month,carry ? "positive" : "none",percent] + caps.components(separatedBy: ",")
                         Task { await run(budget: fields) }

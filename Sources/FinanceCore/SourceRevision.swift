@@ -182,11 +182,11 @@ extension FrozenEntityEvidence.Audit {
                     let transactions=try EntityLedger(result).ledger.transactions
                     let expected:EntityStream.Edit
                     if let plan=edit.body.changes.first(where:{ $0[1]=="budget" }) {
-                        guard edit.body.changes.count==2,
-                              let removal=edit.body.changes.first(where:{ $0[1]=="posting" && $0[3] == #"["void"]"# })
+                        let removals=edit.body.changes.filter { $0[1]=="posting" && $0[3] == #"["void"]"# }
+                        guard removals.count+1==edit.body.changes.count
                         else { throw FinanceError.corrupt }
                         let fields=try JSONDecoder().decode([String].self,from:Data(plan[3].utf8))
-                        expected=try EntityEntry.revisedBudget(prior,journal:journal,fields:fields,cancel:removal[0])
+                        expected=try EntityEntry.revisedBudget(prior,journal:journal,fields:fields,cancel:removals.map { $0[0] }.joined(separator:","))
                     } else {
                     var updates=[EntityEntry]()
                     for id in edit.affected_ids {

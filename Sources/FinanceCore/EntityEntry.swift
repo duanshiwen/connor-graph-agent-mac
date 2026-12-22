@@ -78,16 +78,27 @@ struct EntityEntry: Sendable {
         let plan=try budget(view,book:journal.bookID,fields:fields)
         if cancel.isEmpty { return plan }
         let ledger=try EntityLedger(view)
-        guard let scope=fields.first,let row=plan.body.changes.first,!row[2].isEmpty,
-              view.heads[row[0]]==[row[2]],let tx=ledger.ledger.transactions.first(where:{ $0.id==cancel }),
-              tx.original_tx_id==nil,tx.entries.count>=2,let last=tx.entries.last,last.amount<0,
-              tx.entries.dropLast().allSatisfy({ $0.amount>0 && ledger.ledger.accounts[$0.account] == .expense }),
-              scope=="*" || tx.entries.dropLast().contains(where:{ $0.account==scope }),
-              tx.entries.allSatisfy({ !ledger.archived.contains($0.account) })
-        else { throw FinanceError.invalid }
-        let removal=try EntityEntry(kind:.void,original:cancel).edit(view,journal:journal)
-        let rows=(plan.body.changes+removal.body.changes).sorted { $0[0]<$1[0] }
-        let parents=Set(plan.parents+removal.parents)
+        let ids=cancel.components(separatedBy:",")
+        guard (1...63).contains(ids.count),Set(ids).count==ids.count,
+              ledger.ledger.currency==journal.ledger.currency,
+              let scope=fields.first,let row=plan.body.changes.first,!row[2].isEmpty,
+              view.heads[row[0]]==[row[2]] else { throw FinanceError.invalid }
+        var rows=plan.body.changes
+        var parents=Set(plan.parents)
+        let refunded=Set(ledger.ledger.transactions.compactMap { $0.original_tx_id })
+        for id in ids {
+            guard let tx=ledger.ledger.transactions.first(where:{ $0.id==id }),
+                  let cell=view.values[id],cell.kind=="posting",view.heads[id]==[cell.operation],
+                  !refunded.contains(id),tx.original_tx_id==nil,tx.entries.count>=2,
+                  let last=tx.entries.last,last.amount<0,
+                  tx.entries.dropLast().allSatisfy({ $0.amount>0 && ledger.ledger.accounts[$0.account] == .expense }),
+                  scope=="*" || tx.entries.dropLast().contains(where:{ $0.account==scope }),
+                  tx.entries.allSatisfy({ !ledger.archived.contains($0.account) })
+            else { throw FinanceError.invalid }
+            rows.append([id,"posting",cell.operation,#"["void"]"#])
+            parents.insert(cell.operation)
+        }
+        rows.sort { $0[0]<$1[0] }
         return .init(schema_version:"1",rules_version:"1",book_id:journal.bookID,op_id:financeID(),command_id:financeID(),
                      kind:"entity.write",affected_ids:rows.map { $0[0] },parents:parents.sorted(),
                      dependencies:Set(plan.dependencies).subtracting(parents).sorted(),body:.init(changes:rows))

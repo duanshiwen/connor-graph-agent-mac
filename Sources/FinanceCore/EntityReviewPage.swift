@@ -480,7 +480,7 @@ private struct SharedBudgetEditor: View {
             TextField("阈值百分比（1 至 100）", text: $threshold)
             Toggle("仅结转上月正余额", isOn: $carry)
             TextField("每月限额，用英文逗号分隔", text: $amounts)
-            TextField("修订时同时撤销的消费编号（可留空）",text:$cancel)
+            TextField("同时撤销的消费编号（英文逗号分隔，最多 63 笔，可留空）",text:$cancel)
             Button("预览各期预算") {
                 let fields = [scope,month,carry ? "positive" : "none",threshold]
                 preview(fields + amounts.components(separatedBy: ","),cancel)

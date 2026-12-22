@@ -605,9 +605,10 @@ struct EntityStream: Equatable, Sendable {
                       e.dependencies == (e.kind == "entity.resolve" ? [] : deps.sorted()) else { throw FinanceError.invalid }
             }
             if row[1] == "budget" {
-                let pair=e.body.changes.count==2 && !row[2].isEmpty && e.body.changes.contains {
+                let removals=e.body.changes.filter {
                     $0.count==4 && $0[1]=="posting" && !$0[2].isEmpty && $0[3] == #"["void"]"#
                 }
+                let pair=(1...63).contains(removals.count) && !row[2].isEmpty && removals.count+1==e.body.changes.count
                 let group=e.kind=="entity.resolve" && e.body.changes.allSatisfy {
                     $0.count==4 && ["budget","posting"].contains($0[1]) && !$0[2].isEmpty
                 }
@@ -805,9 +806,8 @@ struct EntityStream: Equatable, Sendable {
                             })
                             else { throw FinanceError.invalid }
                         } else {
-                            if ops[id]!.body.changes.count==2 {
-                                guard let removal=ops[id]!.body.changes.first(where:{ $0[1]=="posting" }),
-                                      let entry=ops[root(removal[2])]?.body.changes.first(where:{ $0[0]==removal[0] }),
+                            for removal in ops[id]!.body.changes where removal[1]=="posting" {
+                                guard let entry=ops[root(removal[2])]?.body.changes.first(where:{ $0[0]==removal[0] }),
                                       let parent=ps.first,let old=ops[parent]?.body.changes.first(where:{ $0[0]==row[0] }),
                                       old[3] != row[3],
                                       let prior=try JSONSerialization.jsonObject(with:Data(entry[3].utf8)) as? [Any],
