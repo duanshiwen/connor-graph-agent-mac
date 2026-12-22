@@ -492,7 +492,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let peer=try EntityEntry.budget(basis,book:seed.bookID,fields:Array(fields.dropLast())+["122"])
         let id=try XCTUnwrap(peer.affected_ids.first)
         let change=try await local.prepareSharedBudget(fields,cancel:tx.id,access:access,displayed:basis)
-        _=try await local.confirmEntity(change.ticket,access:access)
+        let emitted=try await local.confirmEntity(change.ticket,access:access)
         let next=try await local.inspectEntities(access)
         XCTAssertEqual(next.history.count,184)
         XCTAssertEqual(try EntityLedger(next).totals.knownAssets,184)
@@ -516,6 +516,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let records=try settled.history.values.map { try JSONEncoder().encode($0) }
         let replay=try EntityStream.replay(Array(records.reversed())+records,book:seed.bookID)
         XCTAssertEqual(replay.values,settled.values)
+        if let destination=ProcessInfo.processInfo.environment["CONNOR_BUDGET_VOID_OUTPUT"] {
+            try JSONEncoder().encode([emitted]).write(to:URL(fileURLWithPath:destination),options:.withoutOverwriting)
+        }
         print("Mixed budget and void passed")
     }
 
