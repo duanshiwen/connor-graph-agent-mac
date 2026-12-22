@@ -2,10 +2,10 @@ import Foundation
 
 // Restrict known finance containers before ordinary extraction and again on the staged copy.
 enum FinanceAttachmentBoundary {
-    private static let extensions:Set<String> = ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfo","cnfp","cnfr","cnfz"]
+    private static let extensions:Set<String> = ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnfo","cnfp","cnfr","cnfz"]
     static func reservedName(_ url:URL) -> Bool {
         let path=url.pathComponents.map { $0.lowercased() }
-        if path.contains("finance-local-lab") || path.contains("local-books-v1") { return true }
+        if path.contains("connorfinance") || path.contains("finance-local-lab") || path.contains("local-books-v1") { return true }
         var name=url.lastPathComponent.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
         if name.hasSuffix(".partial") { name.removeLast(8) }
         return extensions.contains((name as NSString).pathExtension)
@@ -17,10 +17,17 @@ enum FinanceAttachmentBoundary {
         guard values.isRegularFile==true, values.isSymbolicLink != true else { return false }
         let file=try FileHandle(forReadingFrom:url)
         defer { try? file.close() }
-        let bytes=try file.read(upToCount:8) ?? Data()
-        if bytes.count != 8 { return true }
+        var bytes=try file.read(upToCount:512) ?? Data()
+        if bytes.starts(with:[0xef,0xbb,0xbf]) { bytes.removeFirst(3) }
+        if bytes.count<8 { return true }
+        // The local plaintext manifest is a JSON array, not a binary archive.
+        let first=bytes.drop(while:{ [9,10,13,32].contains($0) })
+        if first.first==91 {
+            let field=first.dropFirst().drop(while:{ [9,10,13,32].contains($0) })
+            if field.starts(with:"\"CNFM0001\"".utf8) { return false }
+        }
         let prefix=String(decoding:bytes.prefix(4),as:UTF8.self).lowercased()
-        return !(extensions.contains(prefix) && bytes.suffix(4).allSatisfy { (48...57).contains($0) })
+        return !(extensions.contains(prefix) && bytes.prefix(8).suffix(4).allSatisfy { (48...57).contains($0) })
     }
 
     static func allows(_ url:URL) -> Bool {
