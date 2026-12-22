@@ -46,7 +46,7 @@ package final class FinanceWorkspaceHost {
 
 #if FINANCE_ISOLATED_TESTS
     private var configureSync:((FinanceService)->FinanceSyncScheduler.Pipeline)?
-    #if canImport(BackgroundTasks) && os(iOS)
+    #if os(iOS) || os(macOS)
     func injectCiphertextWorker(_ worker:FinanceCiphertextWorker?) {
         if worker==nil {FinanceBackgroundRuntime.revoke();return}
         FinanceBackgroundRuntime.install(worker)
