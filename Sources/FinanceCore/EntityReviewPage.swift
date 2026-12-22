@@ -698,7 +698,7 @@ struct EntityReviewPage: View {
             Section("对象 " + id) {
                 ForEach(view.heads[id] ?? [], id: \.self) { op in
                     if let item = view.options[id]?[op] {
-                        Text(item.value)
+                        Text(view.choiceDetail(id,candidate:item))
                         Button((selected[id] == op ? "已选 " : "选择此项 ") + op) {
                             selected[id] = op
                         }.frame(minHeight: 48)

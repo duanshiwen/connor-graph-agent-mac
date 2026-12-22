@@ -466,6 +466,36 @@ struct EntityStream: Equatable, Sendable {
     var originalOffers = [String:FinanceRecord]()
     var verifiedImports: ImportSourceReview?
 
+    var deliveryOrigins = [String:String]()
+
+    func choiceDetail(_ id:String, candidate:Cell, restored:Bool=false) -> String {
+        let old=values[id]
+        let origin=restored ? "备份记录" : deliveryOrigins[candidate.operation] ?? "来源待核对"
+        let detail=origin+" · 原值 "+(old?.value ?? "无共同生效版本")+"\n候选 "+candidate.value
+        guard let old,candidate.kind=="posting" else { return detail }
+        var amounts=[String:Decimal]()
+        var currency:String?
+        func add(_ text:String,_ sign:Decimal) -> Bool {
+            if text == #"["void"]"# { return true }
+            guard let body=(try? JSONSerialization.jsonObject(with:Data(text.utf8))) as? [Any],body.count >= 3,
+                  let unit=body[1] as? String,currency == nil || currency == unit,
+                  let entries=body[2] as? [[String]] else { return false }
+            currency=unit
+            for part in entries {
+                guard part.count==2,let minor=Int64(part[1]) else { return false }
+                amounts[part[0],default:0] += sign * Decimal(minor)
+            }
+            return true
+        }
+        guard add(old.value,-1),add(candidate.value,1) else { return detail+"\n分录无法直接比较" }
+        let lines=amounts.keys.sorted().compactMap { account -> String? in
+            guard let amount=amounts[account],amount != 0 else { return nil }
+            return account+" "+(amount>0 ? "+":"")+NSDecimalNumber(decimal:amount).stringValue
+        }
+        if lines.isEmpty { return detail+"\n各科目分录净额不变" }
+        return detail+"\n分录差额（借正贷负，"+(currency ?? "")+" 最小单位）"+lines.joined(separator:"、")
+    }
+
     private var components = [String:Set<String>]()
     func linked(_ id: String) -> Set<String> { components[id] ?? [] }
 

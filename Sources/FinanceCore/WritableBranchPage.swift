@@ -446,12 +446,12 @@ struct BranchEntryPage: View {
                     Button("预览来源复核，填 来源组=0 撤回") { Task { await run(source:true) } }.frame(minHeight:48)
                     if let available {
                         let graph=available.view
-                        ForEach(graph.conflicts.sorted(),id:\.self) { id in
+                        ForEach(graph.options.keys.sorted(),id:\.self) { id in
                             let group=graph.linked(id)
                             Text("对象 "+id)
                             ForEach(graph.heads[id] ?? [],id:\.self) { op in
                                 if let cell=graph.options[id]?[op] {
-                                    Text(cell.value).textSelection(.enabled)
+                                    Text(graph.choiceDetail(id,candidate:cell,restored:true)).textSelection(.enabled)
                                     Button((selected[id]==op ? "已选择 ":"选择 ")+op) { selected[id]=op }.frame(minHeight:48)
                                 }
                             }

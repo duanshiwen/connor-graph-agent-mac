@@ -380,6 +380,10 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(blocked.history.count,181)
         XCTAssertEqual(blocked.conflicts,[original])
         XCTAssertEqual(blocked.linked(original),Set(ids))
+        let options=try XCTUnwrap(blocked.options[original])
+        let labels=options.values.map { blocked.choiceDetail(original,candidate:$0) }
+        XCTAssertTrue(labels.contains { $0.contains("其他设备") && $0.contains("bank +41") })
+        XCTAssertTrue(labels.contains { $0.contains("本机") && $0.contains("fees +1") && $0.contains("bank -1") })
         var choices=[String:String]()
         for id in ids {
             XCTAssertEqual(blocked.values[id],before.values[id])

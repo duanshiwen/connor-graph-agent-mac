@@ -788,7 +788,10 @@ actor FinanceService {
         var originals=[String:FinanceRecord]()
         var digests=[String:SHA256.Digest]()
         var index=[String:Int]()
-        func append(_ bytes:Data,id:String) throws {
+        var origins=[String:String]()
+        func append(_ bytes:Data,id:String,device:String?) throws {
+            let origin=device==session.scope.device ? "本机" : (device==nil ? "来源待核对":"其他设备")
+            origins[id]=origins[id,default:origin]==origin ? origin:"多处投递"
             if let previous=index[id] {
                 guard raw[previous]==bytes else { throw FinanceError.duplicate }
                 return
@@ -839,7 +842,7 @@ actor FinanceService {
             guard let id=frame["op_id"] as? String, let command=frame["command_id"] as? String else { throw FinanceError.corrupt }
             if let frozenOnly,!frozenOnly.contains(id) { continue }
             try reserve(id,command,"entity")
-            try append(data,id:id)
+            try append(data,id:id,device:item.deviceId)
         }
         _ = try inbox.evidence(book, device: session.scope.device)
         for item in inbox.pendingEntities?[book] ?? [] {
@@ -848,9 +851,12 @@ actor FinanceService {
             let edit=try EntityStream.parse(packet,book:book)
             if let frozenOnly,!frozenOnly.contains(edit.op_id) { continue }
             try reserve(edit.op_id,edit.command_id,"entity")
-            try append(packet,id:edit.op_id)
+            try append(packet,id:edit.op_id,device:session.scope.device)
         }
         var before = try EntityStream.replay(raw, book: book)
+        for choices in before.options.values {
+            for id in choices.keys { before.deliveryOrigins[id]=origins[id] }
+        }
         before.originalOffers=originals
         if !batches.isEmpty {
             let journal = try snapshot()
@@ -904,6 +910,9 @@ actor FinanceService {
         raw.append(body)
         var after = try EntityStream.replay(raw, book: book)
         after.verifiedImports = before.verifiedImports
+        for choices in after.options.values {
+            for id in choices.keys { after.deliveryOrigins[id]=origins[id] }
+        }
         after.originalOffers=originals
         guard edit.affected_ids.allSatisfy({ after.values[$0]?.operation == edit.op_id }) else { throw FinanceError.stale }
         return after
