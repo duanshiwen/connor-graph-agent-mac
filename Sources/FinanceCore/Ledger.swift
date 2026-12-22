@@ -86,6 +86,7 @@ struct Posting: Codable, Equatable, Identifiable, Sendable {
     var privateMerchant: String?
     var initialLabelIDs: [String]?
     var paymentChannel: String?
+    var refundHold: RefundHold?
 
     func validate(_ accounts: [String: AccountKind]) throws {
         guard !id.isEmpty, validDate(business_date), entries.count >= 2,

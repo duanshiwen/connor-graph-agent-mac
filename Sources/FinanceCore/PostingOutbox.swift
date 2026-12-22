@@ -11,7 +11,7 @@ struct PostingOutbox: Codable, Equatable, Sendable {
     // Never serialize a local journal or silently reduce a multi-entity command.
     static func packet(_ command: Mutation, operation: String) throws -> Data {
         guard command.changes.count == 1, let change = command.changes.first, change.parent == nil,
-              let row = change.replacement, row.id == change.txID, row.original_tx_id == nil, row.note == nil,
+              let row = change.replacement, row.id == change.txID, row.original_tx_id == nil, row.note == nil, row.refundHold == nil,
               command == Mutation(requestID: command.requestID, bookID: command.bookID,
                                   currency: command.currency, changes: [change]) else { throw FinanceError.denied }
         var body: [String: Any] = ["currency": command.currency.rawValue, "business_date": row.business_date,

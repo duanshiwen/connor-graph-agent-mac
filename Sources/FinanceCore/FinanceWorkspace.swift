@@ -115,14 +115,16 @@ final class FinanceViewModel {
         } catch { message = "请核对类型与拆分行，使用半角逗号分隔各行。" }
     }
 
-    func prepare(reversing match: PostingSearch.Match? = nil, check: Reconciliation? = nil, adjusting: Bool = false) async {
+    func prepare(reversing match: PostingSearch.Match? = nil, check: Reconciliation? = nil, adjusting: Bool = false, refund:(() throws -> Mutation)? = nil) async {
         guard let journal, !busy, !hidden, !locked else { return }
         busy = true
         defer { busy = false }
         message = ""
         do {
             let command: Mutation
-            if let check, adjusting {
+            if let refund {
+                command=try refund()
+            } else if let check, adjusting {
                 command = try check.adjustment(in: journal)
             } else if let check {
                 command = Mutation(requestID: financeID(), bookID: journal.bookID,
@@ -448,6 +450,58 @@ final class FinanceViewModel {
 }
 
 // Internal candidate only. The app must not link an entry until all release gates pass.
+private struct RefundHoldPanel: View {
+    let journal:Journal
+    let model:FinanceViewModel
+    @State private var day=""
+    @State private var asset=""
+    @State private var liability=""
+    @State private var amount=""
+    @State private var receipt=""
+    @State private var purchase=""
+    @State private var expense=""
+
+    private func accounts(_ kind:AccountKind) -> [String] {
+        journal.ledger.accounts.filter { $0.value==kind && !journal.archived.contains($0.key) }.keys.sorted()
+    }
+
+    var body:some View {
+        DisclosureGroup("未匹配退款 · 待找原单 "+String(journal.unclaimedRefunds.count)) {
+            Text("仅本机。实际到账后增加资金和待认领负债，不记收入。暂记负债首次使用须期初为零且无流水，此后专用于退款。")
+            TextField("到账日期 YYYY-MM-DD",text:$day)
+            TextField("到账金额 · "+journal.ledger.currency.rawValue,text:$amount)
+            Picker("到账资产",selection:$asset) {
+                Text("请选择").tag("")
+                ForEach(accounts(.asset),id:\.self) { Text(journal.accountLabel($0)).tag($0) }
+            }
+            Picker("退款暂记负债",selection:$liability) {
+                Text("请选择").tag("")
+                ForEach(accounts(.liability),id:\.self) { Text(journal.accountLabel($0)).tag($0) }
+            }
+            Button("预览退款到账") {
+                Task { await model.prepare(refund:{ try journal.depositRefund(day,asset:asset,liability:liability,amount:amount) }) }
+            }.frame(minHeight:48)
+            if !journal.unclaimedRefunds.isEmpty {
+                Picker("待认领到账",selection:$receipt) {
+                    Text("请选择").tag("")
+                    ForEach(journal.unclaimedRefunds) { row in
+                        Text(row.business_date+" · "+model.money(row.entries.first?.amount)+" · "+row.id).tag(row.id)
+                    }
+                }
+                TextField("原消费流水编号",text:$purchase)
+                Picker("原费用分类",selection:$expense) {
+                    Text("请选择").tag("")
+                    ForEach(accounts(.expense),id:\.self) { Text(journal.accountLabel($0)).tag($0) }
+                }
+                Text("按到账日整笔冲减原费用，不再增加资金。确认后锁定已关联的版本。")
+                Button("预览认领") {
+                    Task { await model.prepare(refund:{ try journal.matchRefund(receipt,purchase:purchase,expense:expense) }) }
+                }.frame(minHeight:48)
+            }
+        }
+    }
+}
+
 struct FinanceWorkspace: View {
     private enum Page: String, CaseIterable, Identifiable {
         case summary = "总览", transactions = "流水", accounts = "账户", new = "记一笔", wallet = "账单导入", originals = "凭证原件", reports = "月报", backup = "备份与恢复"
@@ -646,6 +700,7 @@ struct FinanceWorkspace: View {
                 Button("放弃更正，新增流水") { model.form = Booking() }.frame(minHeight: 48)
             } else {
                 LocalDraftPanel(model: model)
+                RefundHoldPanel(journal:j,model:model).id(j.history.count)
             }
             if model.draftText == nil || model.form.correction != nil {
                 Picker("类型", selection: Binding(get: { model.form.kind }, set: { kind in
@@ -820,6 +875,17 @@ struct FinanceWorkspace: View {
                         if let t = change.replacement {
                             if change.parent != nil { Text("更正流水 " + change.txID) }
                             Text(t.business_date + " " + (t.note ?? ""))
+                            if let hold=t.refundHold {
+                                if let source=hold.receipt {
+                                    Text("认领到账 "+source+"，冲减原费用，不再增加资金。关联记录将锁定。")
+                                    if let purchase=t.original_tx_id,let original=journal.ledger.transactions.first(where:{ $0.id==purchase }) {
+                                        Text("原消费 "+original.business_date+" · "+original.id)
+                                        ForEach(original.entries.indices,id:\.self) { n in
+                                            Text(original.entries[n].account+" · "+model.money(original.entries[n].amount))
+                                        }
+                                    }
+                                } else { Text("未匹配退款到账，增加资金和暂记负债，不记收入。") }
+                            }
                             if t.initialLabelIDs != nil { LabeledContent("本机标签",value:journal.labelNames(for:t).joined(separator:"、")) }
                             if let channel=t.paymentChannel { LabeledContent("本机支付渠道",value:channel) }
                             if let merchant = t.privateMerchant { LabeledContent("本机商户",value:merchant) }

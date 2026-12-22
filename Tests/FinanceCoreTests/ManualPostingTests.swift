@@ -77,6 +77,40 @@ final class ManualPostingTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try form(.expense, "food", "1").command(in: book))
     }
 
+    func testRefundReceiptIsCountedExactlyOnce() throws {
+        var book=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"pending":.liability,"food":.expense,"other":.expense],liquid:["bank"])
+        let original=try ManualPosting(kind:.expense,funding:"bank",date:"2024-02-10",lines:[.init(account:"food",minor:"10000")]).command(in:book)
+        _=try book.apply(original,sync:false)
+        let id=try XCTUnwrap(original.changes.first?.txID)
+        let deposit=try book.depositRefund("2024-02-11",asset:"bank",liability:"pending",amount:"30")
+        XCTAssertThrowsError(try book.apply(deposit,sync:true))
+        XCTAssertThrowsError(try PostingOutbox.packet(deposit,operation:financeID()))
+        _=try book.apply(deposit,sync:false)
+        let pending=try book.summary()
+        XCTAssertEqual(pending.expense,10000)
+        XCTAssertEqual(pending.income,0)
+        XCTAssertEqual(pending.balances["bank"],-7000)
+        XCTAssertEqual(pending.balances["pending"],-3000)
+        let receipt=try XCTUnwrap(book.unclaimedRefunds.first?.id)
+        let wrong=try book.matchRefund(receipt,purchase:id,expense:"other")
+        XCTAssertThrowsError(try book.apply(wrong,sync:false))
+        let match=try book.matchRefund(receipt,purchase:id,expense:"food")
+        _=try book.apply(match,sync:false)
+        let copy=try JSONDecoder().decode(Journal.self,from:JSONEncoder().encode(book)).verifiedReplay()
+        XCTAssertTrue(copy.unclaimedRefunds.isEmpty)
+        XCTAssertThrowsError(try copy.matchRefund(receipt,purchase:id,expense:"food"))
+        for locked in [id,receipt,match.changes[0].txID] {
+            let void=Mutation(requestID:financeID(),bookID:book.bookID,currency:.CNY,
+                              changes:[Revision(txID:locked,parent:book.heads[locked],replacement:nil)])
+            XCTAssertThrowsError(try book.apply(void,sync:false))
+        }
+        let final=try copy.summary()
+        XCTAssertEqual(final.expense,7000)
+        XCTAssertEqual(final.income,0)
+        XCTAssertEqual(final.balances["bank"],-7000)
+        XCTAssertEqual(final.balances["pending"],0)
+    }
+
     func testSourceBoundCorrectionAndSeparateReversalConfirmation() async throws {
         var (book, rows) = try sample()
         rows[0].strong_key = "synthetic"

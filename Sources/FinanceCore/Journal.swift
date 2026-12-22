@@ -100,6 +100,7 @@ struct Journal: Codable, Sendable {
             return existing.id
         }
 
+        try checkRefundHolds(mutation,sync:sync)
         if mutation.changes.contains(where: { $0.replacement?.initialLabelIDs != nil }) {
             guard mutation.changes.count == 1, let change = mutation.changes.first, change.parent == nil,
                   heads[change.txID] == nil, let ids = change.replacement?.initialLabelIDs,

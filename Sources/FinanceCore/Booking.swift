@@ -1,5 +1,94 @@
 import Foundation
 
+// A receipt is local history. The second confirmation consumes this exact receipt
+// against an existing expense and never touches the receiving asset again.
+final class RefundHold: Codable, Sendable, Equatable {
+    let liability:String
+    let receipt:String?
+    let receiptVersion:String?
+    let purchaseVersion:String?
+
+    init(_ liability:String, receipt:String?=nil, receiptVersion:String?=nil, purchaseVersion:String?=nil) {
+        self.liability=liability
+        self.receipt=receipt
+        self.receiptVersion=receiptVersion
+        self.purchaseVersion=purchaseVersion
+    }
+
+    static func == (lhs:RefundHold,rhs:RefundHold) -> Bool {
+        lhs.liability==rhs.liability && lhs.receipt==rhs.receipt &&
+            lhs.receiptVersion==rhs.receiptVersion && lhs.purchaseVersion==rhs.purchaseVersion
+    }
+}
+
+extension Journal {
+    var unclaimedRefunds:[Posting] {
+        let settled=Set(ledger.transactions.compactMap { $0.refundHold?.receipt })
+        return ledger.transactions.filter { $0.refundHold != nil && $0.refundHold?.receipt == nil && !settled.contains($0.id) }
+    }
+
+    func depositRefund(_ day:String,asset:String,liability:String,amount:String) throws -> Mutation {
+        let value=try ledger.currency.parse(amount)
+        let row=try Posting(id:financeID(),business_date:day,entries:[Entry(asset,value),Entry(liability,-value)],
+                            refundHold:RefundHold(liability))
+        return Mutation(requestID:financeID(),bookID:bookID,currency:ledger.currency,
+                        changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+    }
+
+    func matchRefund(_ receipt:String,purchase:String,expense:String) throws -> Mutation {
+        guard let payment=unclaimedRefunds.first(where:{ $0.id==receipt }),let reserve=payment.refundHold?.liability,
+              let value=payment.entries.first?.amount,value>0,let source=heads[receipt],let original=heads[purchase]
+        else { throw FinanceError.stale }
+        let hold=RefundHold(reserve,receipt:receipt,receiptVersion:source,purchaseVersion:original)
+        let row=try Posting(id:financeID(),business_date:payment.business_date,entries:[Entry(reserve,value),Entry(expense,-value)],
+                            original_tx_id:purchase,refundHold:hold)
+        return Mutation(requestID:financeID(),bookID:bookID,currency:ledger.currency,
+                        changes:[Revision(txID:row.id,parent:nil,replacement:row)])
+    }
+
+    func checkRefundHolds(_ mutation:Mutation,sync:Bool) throws {
+        if let account=mutation.account,account.archived,
+           unclaimedRefunds.contains(where:{ $0.refundHold?.liability==account.profile.id }) { throw FinanceError.denied }
+        guard !mutation.changes.isEmpty else { return }
+        let held=ledger.transactions.filter { $0.refundHold != nil }
+        let reserved=Set(held.compactMap { $0.refundHold?.liability })
+        if !mutation.changes.contains(where:{ $0.replacement?.refundHold != nil }) {
+            guard !held.isEmpty else { return }
+            let locked=Set(held.map(\.id)+held.compactMap(\.original_tx_id))
+            for change in mutation.changes {
+                if locked.contains(change.txID) || change.replacement?.entries.contains(where:{ reserved.contains($0.account) }) == true {
+                    throw FinanceError.denied
+                }
+            }
+            return
+        }
+        guard !sync, mutation.changes.count==1,let change=mutation.changes.first,change.parent==nil,
+              heads[change.txID]==nil,let row=change.replacement,let hold=row.refundHold,
+              row.initialLabelIDs==nil,row.strong_key==nil,row.note==nil,row.privateMerchant==nil,row.paymentChannel==nil,
+              ledger.accounts[hold.liability] == .liability,!unknown.contains(hold.liability),
+              mutation==Mutation(requestID:mutation.requestID,bookID:bookID,currency:ledger.currency,changes:[change]),
+              row.entries.count==2,row.entries[0].amount>0,row.entries[1].amount == -row.entries[0].amount
+        else { throw FinanceError.invalid }
+        if let id=hold.receipt {
+            guard let source=unclaimedRefunds.first(where:{ $0.id==id }),source.refundHold?.liability==hold.liability,
+                  source.business_date==row.business_date,source.entries.first?.amount==row.entries[0].amount,
+                  row.entries[0].account==hold.liability,ledger.accounts[row.entries[1].account] == .expense,
+                  let original=row.original_tx_id,let prior=ledger.transactions.first(where:{ $0.id==original }),
+                  prior.original_tx_id==nil,prior.business_date<=row.business_date,
+                  heads[original] != nil,heads[id] != nil,heads[original]==hold.purchaseVersion,heads[id]==hold.receiptVersion
+            else { throw FinanceError.stale }
+        } else {
+            guard row.original_tx_id==nil,hold.receiptVersion==nil,hold.purchaseVersion==nil,
+                  ledger.accounts[row.entries[0].account] == .asset,row.entries[1].account==hold.liability else { throw FinanceError.invalid }
+            if !reserved.contains(hold.liability) {
+                guard !history.values.contains(where:{ operation in
+                    operation.command.changes.contains { $0.replacement?.entries.contains { $0.account==hold.liability } == true }
+                }) else { throw FinanceError.denied }
+            }
+        }
+    }
+}
+
 struct Booking: Sendable {
     enum Kind: String, CaseIterable, Identifiable, Sendable {
         case expense = "支出", income = "收入", transfer = "转账", refund = "退款", repayment = "还款"
