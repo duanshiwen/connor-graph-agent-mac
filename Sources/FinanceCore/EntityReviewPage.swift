@@ -82,7 +82,7 @@ struct SplitCorrectionRows: View {
         @Binding var item:EntityEntry
 
         var body:some View {
-            Picker("第 "+String(number)+" 笔拆分流水",selection:$item.original) {
+            Picker("第 "+String(number)+" 笔支出",selection:$item.original) {
                 Text("请选择").tag("")
                 ForEach(options) { tx in
                     Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
@@ -105,12 +105,23 @@ struct SplitCorrectionRows: View {
         }
     }
 
+    private func eligibleExpenses()->[Posting] {
+        guard let projection=try? EntityLedger(graph) else { return [] }
+        let all=projection.ledger.transactions
+        let refunded=Set(all.compactMap { $0.original_tx_id })
+        return all.filter { row in
+            row.original_tx_id==nil && !refunded.contains(row.id) && (2...17).contains(row.entries.count) &&
+            (row.entries.last?.amount ?? 0)<0 &&
+            row.entries.allSatisfy { !projection.archived.contains($0.account) } &&
+            row.entries.dropLast().allSatisfy { $0.amount>0 && projection.ledger.accounts[$0.account] == .expense }
+        }
+    }
     var body:some View {
-        let available=(try? EntityLedger(graph).ledger.transactions) ?? []
+        let available=eligibleExpenses()
         Text("共 "+String(rows.count+1)+" 笔，一次确认。任一版本变化须重新预览。")
         ForEach(rows.indices,id:\.self) { index in
             let taken=Set(rows.indices.filter { $0 != index }.map { rows[$0].original })
-            let choices=available.filter { $0.id != primary && !taken.contains($0.id) && $0.original_tx_id == nil && $0.entries.count >= 3 }
+            let choices=available.filter { $0.id != primary && !taken.contains($0.id) }
             Row(graph:graph,options:choices,number:index+2,item:$rows[index])
         }
         Button("再选一笔") { rows.append(EntityEntry(kind:.amend)) }
@@ -910,9 +921,9 @@ struct EntityReviewPage: View {
                                 }
                                 if let item = view.values[input.original] { Text(item.value) }
                                 if input.kind == .amend {
-                                    TextField("拆分支出须填完整新分类，如 food=31,fees=9", text: $input.other)
+                                    TextField("成组或改分类时填完整金额，如 food=40 或 food=31,fees=9", text: $input.other)
                                     TextField("新总额（最小单位）", text: $input.minor)
-                                    Toggle("成组更正拆分支出",isOn:$paired)
+                                    Toggle("成组更正普通或拆分支出",isOn:$paired)
                                     if paired {
                                         SplitCorrectionRows(graph:view,primary:input.original,rows:$partners)
                                     }

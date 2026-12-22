@@ -512,14 +512,14 @@ struct BranchEntryPage: View {
                     if input.kind == .expense { Text("拆分时填 2 至 16 项，如 food=30,fees=8。下方金额填合计 38，均用最小单位。") }
                 }
                 if input.kind == .amend {
-                    TextField("拆分支出须填完整新分类，如 food=31,fees=9", text: $input.other)
+                    TextField("成组或改分类时填完整金额，如 food=40 或 food=31,fees=9", text: $input.other)
                 }
                 if !input.kind.maintenance && input.kind != .void { TextField("金额（最小单位）", text: $input.minor) }
                 if input.kind == .amend || input.kind == .void || input.kind == .refund {
                     TextField("原流水编号", text: $input.original)
                 }
                 if input.kind == .amend {
-                    Toggle("成组更正拆分支出",isOn:$paired)
+                    Toggle("成组更正普通或拆分支出",isOn:$paired)
                     if paired, let available {
                         SplitCorrectionRows(graph:available.view,primary:input.original,rows:$partners)
                         Text("确认只修改当前恢复副本。")

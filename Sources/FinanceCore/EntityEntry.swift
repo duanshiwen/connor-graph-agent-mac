@@ -59,7 +59,10 @@ struct EntityEntry: Sendable {
     }
 
     static func budget(_ view: EntityStream, book: String, fields: [String]) throws -> EntityStream.Edit {
-        let ledger = try EntityLedger(view)
+        try budget(view,book:book,fields:fields,ledger:EntityLedger(view))
+    }
+
+    private static func budget(_ view:EntityStream,book:String,fields:[String],ledger:EntityLedger) throws -> EntityStream.Edit {
         guard let scope = fields.first, !ledger.archived.contains(scope) else { throw FinanceError.invalid }
         let id = try identity(book,"budget",scope)
         let value = try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
@@ -75,9 +78,10 @@ struct EntityEntry: Sendable {
     }
 
     static func revisedBudget(_ view:EntityStream,journal:Journal,fields:[String],cancel:String) throws -> EntityStream.Edit {
-        let plan=try budget(view,book:journal.bookID,fields:fields)
-        if cancel.isEmpty { return plan }
         let ledger=try EntityLedger(view)
+        let plan=try budget(view,book:journal.bookID,fields:fields,ledger:ledger)
+        if cancel.isEmpty { return plan }
+        let postings=Dictionary(uniqueKeysWithValues:ledger.ledger.transactions.map { ($0.id,$0) })
         let ids=cancel.components(separatedBy:",")
         guard (1...63).contains(ids.count),Set(ids).count==ids.count,
               ledger.ledger.currency==journal.ledger.currency,
@@ -87,7 +91,7 @@ struct EntityEntry: Sendable {
         var parents=Set(plan.parents)
         let refunded=Set(ledger.ledger.transactions.compactMap { $0.original_tx_id })
         for id in ids {
-            guard let tx=ledger.ledger.transactions.first(where:{ $0.id==id }),
+            guard let tx=postings[id],
                   let cell=view.values[id],cell.kind=="posting",view.heads[id]==[cell.operation],
                   !refunded.contains(id),tx.original_tx_id==nil,tx.entries.count>=2,
                   let last=tx.entries.last,last.amount<0,
@@ -157,12 +161,12 @@ struct EntityEntry: Sendable {
     static func amendTogether(_ changes:[EntityEntry],in view:EntityStream,journal:Journal) throws -> EntityStream.Edit {
         guard (2...64).contains(changes.count),Set(changes.map { $0.original }).count==changes.count else { throw FinanceError.invalid }
         var rows=[[String]](),parents=Set<String>(),dependencies=Set<String>()
+        let ledger=try EntityLedger(view)
         for part in changes {
             if part.kind == .void {
-                let ledger=try EntityLedger(view)
                 guard part.other.isEmpty,part.minor.isEmpty,
                       let row=ledger.ledger.transactions.first(where:{ $0.id==part.original }),
-                      row.original_tx_id == nil,(3...17).contains(row.entries.count),
+                      row.original_tx_id == nil,(2...17).contains(row.entries.count),
                       let last=row.entries.last,last.amount<0,
                       row.entries.allSatisfy({ !ledger.archived.contains($0.account) }),
                       row.entries.dropLast().allSatisfy({ $0.amount>0 && ledger.ledger.accounts[$0.account] == .expense })
@@ -170,7 +174,7 @@ struct EntityEntry: Sendable {
             } else {
                 guard part.kind == .amend,part.other.contains("=") else { throw FinanceError.invalid }
             }
-            let edit=try part.edit(view,journal:journal)
+            let edit=try part.edit(view,journal:journal,verified:ledger)
             rows.append(edit.body.changes[0])
             parents.formUnion(edit.parents)
             dependencies.formUnion(edit.dependencies)
@@ -181,8 +185,7 @@ struct EntityEntry: Sendable {
                      dependencies:dependencies.subtracting(parents).sorted(),body:.init(changes:rows))
     }
 
-    private func amend(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
-        let ledger = try EntityLedger(view)
+    private func amend(_ view: EntityStream, journal: Journal,ledger:EntityLedger,grouped:Bool) throws -> EntityStream.Edit {
         guard ledger.ledger.currency == journal.ledger.currency, let cell = view.values[original],
               cell.kind == "posting", view.heads[original] == [cell.operation],
               let item = ledger.ledger.transactions.first(where: { $0.id == original }) else { throw FinanceError.stale }
@@ -193,13 +196,19 @@ struct EntityEntry: Sendable {
             else { throw FinanceError.invalid }
         } else if !other.isEmpty {
             let parts = item.entries.dropLast()
-            guard (2...16).contains(parts.count), let funding = item.entries.last, funding.amount < 0,
+            guard (grouped || parts.count>=2),(1...16).contains(parts.count), let funding = item.entries.last, funding.amount < 0,
                   item.original_tx_id == nil, !ledger.ledger.transactions.contains(where: { $0.original_tx_id == original }),
                   Set(parts.map { $0.account }).count == parts.count,
                   parts.allSatisfy({ $0.amount > 0 && ledger.ledger.accounts[$0.account] == .expense && !ledger.archived.contains($0.account) }),
                   other.contains("=") else { throw FinanceError.invalid }
+            var categories=other
+            if grouped && !other.contains(",") {
+                let pair=other.components(separatedBy:"=")
+                guard pair.count==2,!pair[0].isEmpty,pair[1]==minor else { throw FinanceError.invalid }
+                categories=pair[0]
+            }
             let next = try EntityEntry(kind:.expense, date:item.business_date, funding:funding.account,
-                                       other:other, minor:minor).edit(view,journal:journal)
+                                       other:categories, minor:minor).edit(view,journal:journal,verified:ledger)
             value = next.body.changes[0][3]
             guard value != cell.value else { throw FinanceError.duplicate }
             dependencies = next.dependencies.filter { $0 != cell.operation }
@@ -266,9 +275,13 @@ struct EntityEntry: Sendable {
     }
 
     func edit(_ view: EntityStream, journal: Journal) throws -> EntityStream.Edit {
+        try edit(view,journal:journal,verified:nil)
+    }
+
+    private func edit(_ view:EntityStream,journal:Journal,verified:EntityLedger?) throws -> EntityStream.Edit {
         guard view.waiting.isEmpty, view.conflicts.isEmpty, journal.ledger.timezone == "Asia/Shanghai"
         else { throw FinanceError.stale }
-        if kind == .amend || kind == .void { return try amend(view, journal: journal) }
+        if kind == .amend || kind == .void { return try amend(view,journal:journal,ledger:verified ?? EntityLedger(view),grouped:verified != nil) }
         if kind.maintenance { return try change(view, journal: journal) }
         var rows = [[String]](), dependencies = Set<String>()
         func add(_ type: String, _ fields: [Any]) throws {
@@ -286,7 +299,7 @@ struct EntityEntry: Sendable {
             try add("category",["food","expense","餐饮","open"])
             try add("category",["salary","income","工资","open"])
         } else {
-            let current = try EntityLedger(view)
+            let current = try verified ?? EntityLedger(view)
             let chart = current.ledger.accounts
             func money(_ code: String) -> Bool { chart[code] == .asset || chart[code] == .liability }
             guard current.ledger.currency == journal.ledger.currency, validDate(date),

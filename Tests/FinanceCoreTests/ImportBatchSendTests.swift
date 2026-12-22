@@ -1420,6 +1420,33 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try blocked.combine(chosen,book:book))
     }
 
+    func testOrdinaryAndSplitExpensesShareOneCorrection() throws {
+        let book=seed.bookID
+        func encode(_ edit:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(edit) }
+        let setup=try EntityEntry(kind:.setup).edit(EntityStream.replay([],book:book),journal:seed)
+        let start=try EntityStream.replay([encode(setup)],book:book)
+        let fees=try EntityEntry(kind:.expenseClass,funding:"fees",other:"费用").edit(start,journal:seed)
+        let ready=try EntityStream.replay([encode(fees),encode(setup)],book:book)
+        func expense(_ other:String) throws -> EntityStream.Edit {
+            try EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:other,minor:"20").edit(ready,journal:seed)
+        }
+        let a=try expense("food"),b=try expense("fees=10,food=10"),c=try expense("fees")
+        let inputs=try [setup,fees,a,b,c].map(encode)
+        let view=try EntityStream.replay(inputs,book:book)
+        let first=EntityEntry(kind:.amend,other:"fees=11,food=10",minor:"21",original:a.affected_ids[0])
+        var second=EntityEntry(kind:.amend,other:"food=22",minor:"22",original:b.affected_ids[0])
+        let third=EntityEntry(kind:.void,original:c.affected_ids[0])
+        let edit=try EntityEntry.amendTogether([first,second,third],in:view,journal:seed)
+        let result=try EntityStream.replay([encode(edit)]+Array(inputs.reversed())+[encode(edit)],book:book)
+        XCTAssertEqual(try EntityLedger(result).ledger.transactions.count,2)
+        XCTAssertEqual(result.heads[a.affected_ids[0]],[edit.op_id])
+        XCTAssertEqual(result.heads[b.affected_ids[0]],[edit.op_id])
+        second.other="food=21"
+        XCTAssertThrowsError(try EntityEntry.amendTogether([first,second],in:view,journal:seed))
+        second.other="salary=22"
+        XCTAssertThrowsError(try EntityEntry.amendTogether([first,second],in:view,journal:seed))
+    }
+
     func testWideResolutionDoesNotAllowWideWrites() throws {
         let book=seed.bookID
         let empty=try EntityStream.replay([],book:book)
