@@ -159,8 +159,10 @@ enum FinanceBlob {
             var raw=try remote.open(owner:scope.owner,epoch:scope.epoch,key:content)
             defer { raw.resetBytes(in:raw.indices) }
             guard raw.count<=8192,let f=try JSONSerialization.jsonObject(with:raw) as? [Any],f.count==10,
+                  f[0] as? String == "CNFM0001",f[1] as? String == scope.owner,f[2] as? String == scope.epoch,
+                  f[3] as? String == book,f[4] as? String == scope.version,PostingDigests.validID(book),
                   let id=f[5] as? String,id != remote.recordId,let length=f[6] as? String,let hash=f[7] as? String,
-                  let encoded=f[8] as? String,let secret=Data(base64Encoded:encoded),secret.count==32,
+                  let encoded=f[8] as? String,let secret=Data(base64Encoded:encoded),secret.count==32,secret.base64EncodedString()==encoded,
                   let rows=f[9] as? [[String]],(1...64).contains(rows.count),rows.allSatisfy({ $0.count==3 })
             else { throw FinanceError.invalid }
             let meta=Manifest(blobId:id,length:length,sha256:hash,parts:rows.map { .init(index:$0[0],length:$0[1],sha256:$0[2]) })
@@ -169,7 +171,6 @@ enum FinanceBlob {
             self.key=SymmetricKey(data:secret)
             self.scope=scope
             self.downloadOnly=true
-            guard try manifestBytes(book)==raw else { throw FinanceError.corrupt }
         }
 
         func localCopy(_ localKey:SymmetricKey) throws -> Package {

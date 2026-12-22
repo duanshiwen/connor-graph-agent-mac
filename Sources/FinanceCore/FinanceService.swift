@@ -850,6 +850,11 @@ actor FinanceService {
         for item in inbox.items.values {
             var data = try open(item.record)
             defer { data.resetBytes(in: data.indices) }
+            if let row=try? JSONSerialization.jsonObject(with:data) as? [String],row.first=="CNFT0001" {
+                let marker=try OriginalRetirement.decode(data)
+                guard marker.owner==inbox.owner,marker.epoch==inbox.epoch,marker.book==book else {throw FinanceError.denied}
+                continue
+            }
             if data.first==91 {
                 let record=item.record, version=record.envelope.keyVersion
                 guard let key=access.keys[version] else { throw FinanceError.denied }
@@ -862,11 +867,6 @@ actor FinanceService {
                 digests[id]=digest
                 if let old=originals[id],old.recordId<record.recordId { continue }
                 originals[id]=record
-                continue
-            }
-            if let row=try? JSONSerialization.jsonObject(with:data) as? [String],row.first=="CNFT0001" {
-                let marker=try OriginalRetirement.decode(data)
-                guard marker.owner==inbox.owner,marker.epoch==inbox.epoch else {throw FinanceError.denied}
                 continue
             }
             _ = try PostingDigests.entityCanonical(data)
