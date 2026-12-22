@@ -4592,8 +4592,8 @@ extension FinanceService {
         return row.business_date+" · "+row.entries.map{$0.account+" "+String($0.amount)}.joined(separator:" / ")+"（最小单位）"
     }
     func previewPeriodCSV(_ ticket:PeriodTicket,columns:Set<PeriodReport.Column>,maskDates:Bool,maskAmounts:Bool)throws->PeriodCSV {
-        periodCSV=nil
         guard periodCurrent(ticket),session.csvExportEnabled else {throw FinanceError.denied}
+        periodCSV=nil
         _ = try PeriodReport.csv(ticket.report,columns:columns,maskDates:maskDates,maskAmounts:maskAmounts)
         let csv=PeriodCSV(ticket,columns:columns,maskDates:maskDates,maskAmounts:maskAmounts);periodCSV=csv;return csv
     }

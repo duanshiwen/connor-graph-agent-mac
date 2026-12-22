@@ -73,8 +73,12 @@ final class PeriodReportTests:XCTestCase,@unchecked Sendable {
         do{try await service.confirmPeriodCSV(stale,target:.memory{_ in XCTFail("stale write")});XCTFail()}catch{}
         let current=try await service.preparePeriodReport(kind:.week,anchor:"2025-01-01")
         let pending=try await service.previewPeriodCSV(current,columns:[.metric,.current],maskDates:false,maskAmounts:false)
+        do {_ = try await service.previewPeriodCSV(ticket,columns:[.metric],maskDates:false,maskAmounts:false);XCTFail("old snapshot revived")}catch{}
+        let freshSink=Sink();try await service.confirmPeriodCSV(pending,target:.memory{freshSink.write($0)})
+        XCTAssertFalse(freshSink.get().isEmpty,"late old preview must not cancel the new export")
+        let revokedExport=try await service.previewPeriodCSV(current,columns:[.metric,.current],maskDates:false,maskAmounts:false)
         session.revoke()
-        do{try await service.confirmPeriodCSV(pending,target:.memory{_ in XCTFail("revoked write")});XCTFail()}catch{}
+        do{try await service.confirmPeriodCSV(revokedExport,target:.memory{_ in XCTFail("revoked write")});XCTFail()}catch{}
         let disabled=try FinanceSession(scope:.init(owner:"42",device:financeID(),session:"readonly",epoch:"1",generation:1),foreground:true,unlocked:true,writable:false)
         let reader=FinanceService(isolated:journal,file:FileManager.default.temporaryDirectory.appendingPathComponent(financeID()),session:disabled)
         let report=try await reader.preparePeriodReport(kind:.month,anchor:"2024-02-29")

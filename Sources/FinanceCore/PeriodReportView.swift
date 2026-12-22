@@ -44,8 +44,13 @@ struct PeriodReportView:View {
                 DisclosureGroup("本期贡献流水") {
                     ForEach(Array(ticket.report.rows.indices.dropFirst(offset).prefix(50)),id:\.self){index in
                         Button(ticket.report.rows[index].business_date+" · 查看第"+String(index+1)+"笔贡献") {
+                            let token=generation;work?.cancel();busy=true
                             work=Task { @MainActor in
-                                do {contribution=try await service.periodContribution(ticket,index:index)} catch {clear();message="资料源已变，请重新读取。"}
+                                do {
+                                    let detail=try await service.periodContribution(ticket,index:index)
+                                    guard !Task.isCancelled,generation==token,self.ticket === ticket else{return};contribution=detail
+                                } catch {if !Task.isCancelled,generation==token,self.ticket === ticket {clear();message="资料源已变，请重新读取。"}}
+                                if generation==token {busy=false}
                             }
                         }.frame(minHeight:48)
                     }
@@ -56,14 +61,14 @@ struct PeriodReportView:View {
                     if !contribution.isEmpty {Text(contribution).textSelection(.disabled)}
                 }
                 DisclosureGroup("导出此snapshot汇总 CSV") {
-                    Text("范围固定为上方本期/前期，不能另改日期。CSV未加密，其他有文件权限的应用可能读取。")
+                    Text("范围固定为上方本期/前期，不能另改日期。CSV未加密，其他有文件权限的应用可能读取。金额为最小货币单位（CNY等为分、JPY为元）。")
                     ForEach(PeriodReport.Column.allCases,id:\.self){column in
                         Toggle(column.rawValue,isOn:Binding(get:{columns.contains(column)},set:{on in csv=nil;if on {columns.insert(column)} else {columns.remove(column)}})).frame(minHeight:48).disabled(busy || csv != nil)
                     }
                     Toggle("遮盖范围日期",isOn:$maskDates).frame(minHeight:48).disabled(busy || csv != nil)
                     Toggle("遮盖金额",isOn:$maskAmounts).frame(minHeight:48).disabled(busy || csv != nil)
                     if let csv {
-                        Text("仅导出 "+csv.columns.map(\.rawValue).sorted().joined(separator:"、")+"；日期 "+(csv.maskDates ? "***":"明文")+"，金额 "+(csv.maskAmounts ? "***":"明文")+"。")
+                        Text("金额为最小货币单位（CNY等为分、JPY为元）。仅导出 "+csv.columns.map(\.rawValue).sorted().joined(separator:"、")+"；日期 "+(csv.maskDates ? "***":"明文")+"，金额 "+(csv.maskAmounts ? "***":"明文")+"。")
                         #if os(macOS)
                         Button("确认CSV未加密并选择保存位置") {
                             work=Task { @MainActor in if let target=await CSVSaveTarget.choose(){await save(csv,target:target)} }
@@ -72,9 +77,16 @@ struct PeriodReportView:View {
                         Button("确认CSV未加密并选择保存文件夹"){picking=true}.frame(minHeight:48).disabled(busy)
                         #endif
                     } else {
-                        Button("预览所选列与脱敏方式") {work=Task { @MainActor in
-                            do {csv=try await service.previewPeriodCSV(ticket,columns:columns,maskDates:maskDates,maskAmounts:maskAmounts)} catch {message="导出未获许可或资料源已变。"}
-                        }}.frame(minHeight:48).disabled(busy || columns.isEmpty)
+                        Button("预览所选列与脱敏方式") {
+                            let token=generation;let selected=columns;let dates=maskDates;let amounts=maskAmounts;work?.cancel();busy=true
+                            work=Task { @MainActor in
+                                do {
+                                    let result=try await service.previewPeriodCSV(ticket,columns:selected,maskDates:dates,maskAmounts:amounts)
+                                    guard !Task.isCancelled,generation==token,self.ticket === ticket else{return};csv=result
+                                } catch {if !Task.isCancelled,generation==token,self.ticket === ticket {message="导出未获许可或资料源已变。"}}
+                                if generation==token {busy=false}
+                            }
+                        }.frame(minHeight:48).disabled(busy || columns.isEmpty)
                     }
                 }
             }
