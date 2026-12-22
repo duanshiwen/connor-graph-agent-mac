@@ -179,6 +179,7 @@ struct WalletImportView: View {
 struct WalletReviewView: View {
     @Bindable var model: FinanceViewModel
     let review: WalletReview
+    @State private var rechecked=false
     @State private var receiving=""
     @State private var liability=""
 
@@ -198,6 +199,15 @@ struct WalletReviewView: View {
                 if !rows.statusReview.isEmpty { count("状态变化，保留原账待复核",rows.statusReview) }
                 count("跳过", rows.excluded)
                 if let prior = review.previous { Text("此前导入回执 " + prior) }
+            }
+            if !rows.incomplete.isEmpty {
+                Section("仅保存状态供下次复核，放弃当前批量预览") {
+                    ForEach(rows.incomplete,id:\.line) { item in
+                        Button("核对第 \(item.line) 行 · \(item.state) · "+model.money(item.amount)) {
+                            Task { await model.reviewStatus(item) }
+                        }.frame(minHeight:48)
+                    }
+                }
             }
             if !rows.refunds.isEmpty {
                 Section("待找原单 · 请核实到账后单独确认，本次不入账") {
@@ -236,7 +246,14 @@ struct WalletReviewView: View {
                         }
                     }
                 }
-                Button("确认导入") { Task { await model.confirm() } }.frame(minHeight: 48)
+                if !rows.recovered.isEmpty {
+                    ForEach(rows.recovered.keys.sorted(),id:\.self) { line in
+                        Text("第 \(line) 行 · 上次记录为"+(rows.recovered[line] ?? "")+"，本次成功")
+                    }
+                    Toggle("已逐笔重新核对付款凭据",isOn:$rechecked).frame(minHeight:48)
+                }
+                Button("确认导入") { Task { await model.confirm(rechecked:rechecked) } }
+                    .disabled(!rows.recovered.isEmpty && !rechecked).frame(minHeight:48)
             } else {
                 Text("没有新增流水，账本未修改。")
             }

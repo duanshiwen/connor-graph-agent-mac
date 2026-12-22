@@ -220,6 +220,40 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.close()
     }
 
+    func testUnbookedPaymentNeedsExplicitRecheckOnSuccess() async throws {
+        let local=try service()
+        func inspect(_ status:String) async throws -> WalletReview {
+            let csv="交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n" +
+                "2026-01-03 12:00:00,购买,a,b,支出,30,绑定卡,\(status),x,m,z\n"
+            let picked=try await local.syntheticWallet(Data(csv.utf8))
+            return try await local.reviewWallet(id:picked.id,mapping:mapping)
+        }
+        let failed=try await inspect("支付失败")
+        XCTAssertNil(failed.approval)
+        let state=try XCTUnwrap(failed.rows.incomplete.first)
+        await local.cancel()
+        do { _=try await local.reviewPaymentStatus(state); XCTFail() } catch {}
+        let another=try await inspect("支付失败")
+        let review=try await local.reviewPaymentStatus(XCTUnwrap(another.rows.incomplete.first))
+        _=try await local.confirmFromNativeView(review)
+        let observed=try await local.snapshot()
+        XCTAssertTrue(observed.ledger.transactions.isEmpty)
+        XCTAssertEqual(try observed.verifiedReplay().recordedPayments[state.key],state)
+        let backup=try await local.beginLocalBackup(includingOriginals:true)
+        let package=try await local.confirmLocalBackup(id:backup.id,reentered:backup.material)
+        _=try await local.previewLocalBackup(package,material:backup.material)
+        await local.cancel()
+        let paid=try await inspect("支付成功")
+        XCTAssertEqual(paid.rows.recovered[2],"支付失败")
+        let ticket=try XCTUnwrap(paid.approval)
+        do { _=try await local.confirmFromNativeView(ticket); XCTFail() } catch FinanceError.denied {}
+        _=try await local.confirmFromNativeView(ticket,rechecked:true)
+        let again=try await inspect("支付成功")
+        XCTAssertNil(again.approval)
+        let journal=try await local.snapshot()
+        XCTAssertEqual(try journal.summary().expense,3000)
+    }
+
     func testRefundBeforePaymentOnWritableBranch() async throws {
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
         let scope=FinanceSession.Scope(owner:"42",device:device,session:financeID(),epoch:"1",generation:1)

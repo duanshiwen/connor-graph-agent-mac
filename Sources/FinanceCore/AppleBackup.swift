@@ -230,6 +230,12 @@ struct AppleBackup: Codable {
               sourceKey == nil || sourceKey?.count == 32 else { throw FinanceError.denied }
         try frozen?.verify(journal.bookID, owner: user, epoch: epoch)
         let rebuilt = try journal.verifiedReplay()
+        for op in rebuilt.history.values {
+            if let item=op.command.paymentStatus {
+                guard let sourceKey,item.proof==PaymentStatus.proof(item.key,source:SymmetricKey(data:sourceKey))
+                else { throw FinanceError.corrupt }
+            }
+        }
         for row in rebuilt.ledger.transactions {
             if let proof=row.refundHold?.sourceProof {
                 guard let sourceKey,let key=row.strong_key,

@@ -33,6 +33,8 @@ extension StatementCSV {
     }
 
     struct WalletPreview: Sendable {
+        let incomplete:[PaymentStatus]
+        let recovered:[Int:String]
         let statusReview:[Int]
         let firstDay, lastDay: String?
         let refunds: [RefundCandidate]
@@ -93,6 +95,7 @@ extension StatementCSV {
         var evidence = [BankEvidence]()
         let saved = journal.bankRecords
         var claimed = Set(saved.values.compactMap { $0.target == nil ? nil : $0.wallet })
+        var incomplete=[PaymentStatus]()
         var statuses=[String:String]()
         var observed=[String:[Int]]()
         var held=Set<Int>()
@@ -178,6 +181,10 @@ extension StatementCSV {
                         let digest=HMAC<SHA256>.authenticationCode(for:identity,using:sourceKey)
                             .map { String(format:"%02x",$0) }.joined()
                         if known[digest] != nil { held.insert(line) }
+                        else if PaymentStatus.allowed.contains(status) {
+                            incomplete.append(PaymentStatus(key:digest,state:status,day:day,amount:amount,
+                                line:line,revision:journal.history.count,proof:PaymentStatus.proof(digest,source:sourceKey)))
+                        }
                     }
                 }
                 if ["支付失败", "交易失败", "交易关闭", "已关闭"].contains(status) {
@@ -247,7 +254,15 @@ extension StatementCSV {
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let command = Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY, changes: changes)
         let preview = Preview(fileHash: hash, command: command, duplicates: duplicates, invalid: invalid, review: review)
-        return WalletPreview(statusReview:held.sorted(),firstDay: firstDay, lastDay: lastDay, refunds: refunds.values.sorted { $0.line < $1.line },
+        let prior=journal.recordedPayments
+        var recovered=[Int:String]()
+        for i in changes.indices {
+            if let key=changes[i].replacement?.strong_key,let previous=prior[key] {
+                recovered[added[i]]=previous.state
+            }
+        }
+        incomplete.removeAll { held.contains($0.line) || prior[$0.key]?.state==$0.state }
+        return WalletPreview(incomplete:incomplete,recovered:recovered,statusReview:held.sorted(),firstDay: firstDay, lastDay: lastDay, refunds: refunds.values.sorted { $0.line < $1.line },
                              wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview, evidence: evidence)
     }
 }
@@ -326,6 +341,45 @@ extension Journal {
             else { return false }
             return seen.insert(item.digest).inserted
         }
+    }
+}
+
+final class PaymentStatus: Codable,Sendable,Equatable {
+    static let allowed:Set<String> = ["处理中","待入账","交易失败","支付失败","交易关闭","已关闭"]
+    let key,state,day:String
+    let amount:Int64
+    let line,revision:Int
+    let proof:Data
+    init(key:String,state:String,day:String,amount:Int64,line:Int,revision:Int,proof:Data) {
+        self.key=key
+        self.state=state
+        self.day=day
+        self.amount=amount
+        self.line=line
+        self.revision=revision
+        self.proof=proof
+    }
+    static func proof(_ key:String,source:SymmetricKey)->Data {
+        Data(HMAC<SHA256>.authenticationCode(for:Data(("payment-state-v1:"+key).utf8),using:source))
+    }
+    var valid:Bool {
+        Self.allowed.contains(state) && key.utf8.count==64 && key.allSatisfy { $0.isHexDigit } &&
+            validDate(day) && amount>0 && line>=2 && proof.count==32
+    }
+    static func ==(lhs:PaymentStatus,rhs:PaymentStatus)->Bool {
+        lhs.key==rhs.key && lhs.state==rhs.state && lhs.day==rhs.day && lhs.amount==rhs.amount &&
+            lhs.line==rhs.line && lhs.revision==rhs.revision && lhs.proof==rhs.proof
+    }
+}
+
+extension Journal {
+    var recordedPayments:[String:PaymentStatus] {
+        var result=[String:PaymentStatus]()
+        for op in history.values {
+            guard let state=op.command.paymentStatus else { continue }
+            if (result[state.key]?.revision ?? -1)<state.revision { result[state.key]=state }
+        }
+        return result
     }
 }
 

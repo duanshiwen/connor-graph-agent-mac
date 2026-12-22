@@ -397,6 +397,22 @@ final class FinanceViewModel {
         }
     }
 
+    func reviewStatus(_ item:PaymentStatus) async {
+        guard !busy,!locked,!hidden,walletReview?.rows.incomplete.contains(item)==true else { return }
+        busy=true
+        defer { busy=false }
+        walletReview=nil
+        preview=nil
+        do {
+            let next=try await service.reviewPaymentStatus(item)
+            guard !locked,!hidden else { await service.cancel();return }
+            message=""
+            preview=next
+        } catch {
+            if !locked { message="状态已变化，请重新预览文件。" }
+        }
+    }
+
     func reviewDeposit(_ item:StatementCSV.RefundCandidate,asset:String,liability:String) async {
         guard !busy,!hidden,!locked,walletReview?.rows.refunds.contains(where:{ $0.key==item.key })==true else { return }
         busy=true
@@ -437,12 +453,12 @@ final class FinanceViewModel {
         await service.cancel()
     }
 
-    func confirm() async {
+    func confirm(rechecked:Bool=false) async {
         guard !busy, !locked, !hidden, let preview else { return }
         busy = true
         defer { busy = false }
         do {
-            let receipt = try await service.confirmFromNativeView(preview)
+            let receipt = try await service.confirmFromNativeView(preview,rechecked:rechecked)
             await refresh()
             if !locked {
                 form = Booking()
@@ -789,7 +805,13 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
-            if let account = p.command.account {
+            if let state=p.command.paymentStatus {
+                Section("仅保存付款状态，不入账") {
+                    Text("第 \(state.line) 行 · \(state.state) · \(state.day) · "+model.money(state.amount))
+                    Text("保存在本机加密账本和备份。其他明细请重新预览。")
+                    Button("确认保存状态") { Task { await model.confirm() } }.frame(minHeight:48)
+                }
+            } else if let account = p.command.account {
                 let profile = account.profile
                 Section(account.parent == nil ? "确认新建账户" : "确认修改账户") {
                     Text(profile.label)

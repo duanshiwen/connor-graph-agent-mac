@@ -38,6 +38,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var account: AccountRevision? = nil
     var savings: SavingsRevision? = nil
     var investment: Investment? = nil
+    var paymentStatus: PaymentStatus? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -91,7 +92,7 @@ struct Journal: Codable, Sendable {
                                          validatedStatement: (Statement) -> Void = { _ in }) throws -> String {
         guard schemaVersion == "1" else { throw FinanceError.unsupported }
         guard mutation.bookID == bookID, mutation.currency == ledger.currency,
-              !mutation.requestID.isEmpty, (mutation.investment != nil || mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
+              !mutation.requestID.isEmpty, (mutation.paymentStatus != nil || mutation.investment != nil || mutation.originalLink != nil || mutation.bankEvidence != nil || !mutation.changes.isEmpty || mutation.reconciliation != nil || mutation.claims != nil ||
                  mutation.schedule != nil || mutation.budget != nil || mutation.report != nil || mutation.scenario != nil ||
                  mutation.observation != nil || mutation.preferences != nil || mutation.account != nil || mutation.savings != nil)
         else { throw FinanceError.denied }
@@ -100,6 +101,12 @@ struct Journal: Codable, Sendable {
             return existing.id
         }
 
+        if let item=mutation.paymentStatus {
+            guard !sync,ledger.currency == .CNY, item.valid,item.revision==history.count,
+                  mutation==Mutation(requestID:mutation.requestID,bookID:bookID,currency:.CNY,changes:[],paymentStatus:item),
+                  !ledger.transactions.contains(where:{ $0.strong_key==item.key }),
+                  recordedPayments[item.key]?.state != item.state else { throw FinanceError.stale }
+        }
         try checkRefundHolds(mutation,sync:sync)
         if mutation.changes.contains(where: { $0.replacement?.initialLabelIDs != nil }) {
             guard mutation.changes.count == 1, let change = mutation.changes.first, change.parent == nil,

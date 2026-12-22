@@ -253,6 +253,7 @@ actor FinanceService {
     private var confirmedStatement: (revision: Int, value: Statement)?
     private var sourceKey: SymmetricKey?
     private var walletFile: (WalletSelection, Data)?
+    private var incompletePayments:(items:[PaymentStatus],expires:ContinuousClock.Instant)?
     private var walletRefunds:(items:[StatementCSV.RefundCandidate],revision:Int,expires:ContinuousClock.Instant)?
     private var preflight: WalletPreflight?
     private var summaryGrant: SummaryGrant?
@@ -577,6 +578,7 @@ actor FinanceService {
         revokeSummaryAccess()
         sourceKey = nil
         walletRefunds=nil
+        incompletePayments=nil
         walletFile = nil
         preflight = nil
         key = nil
@@ -2402,6 +2404,7 @@ actor FinanceService {
 
     func cancel() {
         walletRefunds=nil
+        incompletePayments=nil
         nativeRead=nil
         selectedReference=nil
         selectedGrant=nil
@@ -3103,6 +3106,15 @@ actor FinanceService {
         } catch { cancel(); throw error }
     }
 
+    func reviewPaymentStatus(_ item:PaymentStatus) throws -> Preview {
+        let list=incompletePayments
+        cancel()
+        guard canImportWallet(),let list,ContinuousClock.now<list.expires,list.items.contains(item),
+              let sourceKey,item.proof==PaymentStatus.proof(item.key,source:sourceKey)
+        else { throw FinanceError.stale }
+        return try prepare(Mutation(requestID:financeID(),bookID:snapshot().bookID,currency:.CNY,changes:[],paymentStatus:item))
+    }
+
     func reviewWalletRefund(_ key:String,asset:String,liability:String) throws -> Preview {
         let list=walletRefunds
         cancel()
@@ -3138,6 +3150,7 @@ actor FinanceService {
         let approval = try rows.added.isEmpty && command.bankEvidence == nil ? nil : prepare(command)
         try session.authorized(writing: true) {}
         walletFile = nil
+        incompletePayments=rows.incomplete.isEmpty ? nil : (rows.incomplete,ContinuousClock.now.advanced(by:.seconds(300)))
         walletRefunds=rows.refunds.isEmpty ? nil : (rows.refunds,journal.history.count,ContinuousClock.now.advanced(by:.seconds(300)))
         return WalletReview(rows: rows, approval: approval, previous: previous)
     }
@@ -3517,6 +3530,7 @@ actor FinanceService {
 
     func prepare(_ mutation: Mutation) throws -> Preview {
         walletRefunds=nil
+        incompletePayments=nil
         bookingCard = nil
         statementCard = nil
         planCard = nil
@@ -3615,7 +3629,7 @@ actor FinanceService {
         }
     }
 
-    func confirmFromNativeView(_ preview: Preview) throws -> String {
+    func confirmFromNativeView(_ preview: Preview,rechecked:Bool=false) throws -> String {
         #if FINANCE_ISOLATED_TESTS
         guard !sendingImport else { throw FinanceError.stale }
         #endif
@@ -3631,7 +3645,17 @@ actor FinanceService {
         if let withdrawal = draft.command.withdrawal {
             guard canImportWallet(), withdrawal.revision == current.history.count else { throw FinanceError.stale }
         }
+        if let observation=draft.command.paymentStatus {
+            guard canImportWallet(),let sourceKey,observation.proof==PaymentStatus.proof(observation.key,source:sourceKey)
+            else { throw FinanceError.stale }
+        }
         if let receipt = draft.command.walletImport {
+            if !rechecked {
+                let prior=current.recordedPayments
+                for revision in draft.command.changes {
+                    if let key=revision.replacement?.strong_key,prior[key] != nil { throw FinanceError.denied }
+                }
+            }
             guard canImportWallet(), receipt.revision == current.history.count else { throw FinanceError.stale }
             if let mapped = receipt.savedMapping {
                 guard let sourceKey, mapped.valid(in: current), try mapped.digest(using: sourceKey) == receipt.mapping
