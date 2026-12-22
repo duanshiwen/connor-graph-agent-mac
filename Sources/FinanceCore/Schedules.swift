@@ -1,5 +1,37 @@
 import Foundation
 
+#if FINANCE_ISOLATED_TESTS
+import CryptoKit
+
+struct LocalReminderDates:Sendable,Equatable {
+    let prefix:String
+    let requests:[String:Date]
+    init(journal:Journal,device:String,key:SymmetricKey,now:Date) throws {
+        guard let zone=TimeZone(identifier:journal.ledger.timezone) else { throw FinanceError.invalid }
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=zone
+        func opaque(_ fields:[String]) throws -> String {
+            let bytes=try JSONEncoder().encode(fields)
+            return HMAC<SHA256>.authenticationCode(for:bytes,using:key).prefix(16).map { String(format:"%02x",$0) }.joined()
+        }
+        let group=try opaque(["reminder-v1",device,journal.bookID])+"."
+        var output=[String:Date]()
+        for id in (journal.scheduleRequests ?? [:]).keys {
+            guard let review=try journal.scheduleReview(id),review.schedule.plan.reminderDevice==device else { continue }
+            let plan=review.schedule.plan
+            for due in review.schedule.occurrences where due.unpaid && !due.notified {
+                let parts=due.due.split(separator:"-").compactMap { Int($0) }
+                guard parts.count==3,let day=calendar.date(from:DateComponents(year:parts[0],month:parts[1],day:parts[2],hour:9)),
+                      let at=calendar.date(byAdding:.day,value:-plan.leadDays,to:day) else { throw FinanceError.invalid }
+                if at>now { output[group+(try opaque([plan.id,due.due,String(plan.leadDays)]))]=at }
+            }
+        }
+        prefix=group
+        requests=output
+    }
+}
+#endif
+
 struct MonthlyPlan: Codable, Sendable, Equatable {
     let id, version, anchor, through: String
     let currency: Currency

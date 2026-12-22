@@ -1,4 +1,7 @@
 import SwiftUI
+#if FINANCE_ISOLATED_TESTS && canImport(UserNotifications)
+@preconcurrency import UserNotifications
+#endif
 
 struct PaymentPlanConfirmation: View {
     let model: FinanceViewModel
@@ -58,6 +61,53 @@ struct PaymentPlanWorkspace: View {
     @State private var through = ""
     @State private var amount = ""
 
+    #if FINANCE_ISOLATED_TESTS && canImport(UserNotifications)
+    @State private var alertMessage=""
+    @State private var scheduling=false
+
+    @MainActor private func updateAlerts(enabled:Bool,pruneOnly:Bool=false) async {
+        guard !scheduling,!model.hidden,!model.locked else { return }
+        scheduling=true
+        defer { scheduling=false }
+        let revision=journal.history.count
+        do {
+            let batch=try await model.localReminderDates(revision:revision)
+            let center=UNUserNotificationCenter.current()
+            let existing=await center.pendingNotificationRequests()
+            let owned=existing.map(\.identifier).filter { $0.hasPrefix(batch.prefix) }
+            try Task.checkCancellation()
+            guard try await model.localReminderDates(revision:revision)==batch else { throw FinanceError.stale }
+            center.removePendingNotificationRequests(withIdentifiers:owned.filter { !enabled || batch.requests[$0]==nil })
+            if pruneOnly { return }
+            if !enabled { alertMessage="已撤销本账本待发提醒。";return }
+            guard try await center.requestAuthorization(options:[.alert]) else {
+                alertMessage="通知权限未开启，待付计划仍可在此查看。"
+                return
+            }
+            var utc=Calendar(identifier:.gregorian)
+            utc.timeZone=TimeZone(secondsFromGMT:0)!
+            for (id,time) in batch.requests.sorted(by:{ $0.value == $1.value ? $0.key<$1.key:$0.value<$1.value }).prefix(64) {
+                try Task.checkCancellation()
+                guard try await model.localReminderDates(revision:revision)==batch else { throw FinanceError.stale }
+                let body=UNMutableNotificationContent()
+                body.title="康纳同学"
+                body.body="有待查看的事项，请解锁后查看。"
+                let parts=utc.dateComponents([.year,.month,.day,.hour,.minute,.timeZone],from:time)
+                let trigger=UNCalendarNotificationTrigger(dateMatching:parts,repeats:false)
+                try await center.add(UNNotificationRequest(identifier:id,content:body,trigger:trigger))
+                do {
+                    try Task.checkCancellation()
+                    guard try await model.localReminderDates(revision:revision)==batch else { throw FinanceError.stale }
+                } catch { center.removePendingNotificationRequests(withIdentifiers:[id]);throw error }
+            }
+            let pending=await center.pendingNotificationRequests()
+            let ids=Set(pending.map(\.identifier))
+            guard !model.hidden,!model.locked else { return }
+            alertMessage="系统待发 \(batch.requests.keys.filter { ids.contains($0) }.count) / \(batch.requests.count) 项。未安排的事项请在此查看。"
+        } catch { if !model.hidden && !model.locked { alertMessage="未能核实提醒状态，请在此查看到期事项。" } }
+    }
+    #endif
+
     private func accounts(_ kinds: [AccountKind]) -> [String] {
         journal.ledger.accounts.compactMap { id, kind in
             kinds.contains(kind) && !journal.archived.contains(id) ? id : nil
@@ -96,6 +146,14 @@ struct PaymentPlanWorkspace: View {
                     }
                 }
             }
+            #if FINANCE_ISOLATED_TESTS && canImport(UserNotifications)
+            Section("本机提醒") {
+                Text("仅安排未来的提醒，按账本时区上午 9 点发送通用提示，不显示财务明细。")
+                Button("确认更新本机提醒") { Task { await updateAlerts(enabled:true) } }.frame(minHeight:48)
+                Button("撤销本账本待发提醒") { Task { await updateAlerts(enabled:false) } }.frame(minHeight:48)
+                if !alertMessage.isEmpty { Text(alertMessage) }
+            }.disabled(scheduling).task(id:journal.history.count) { await updateAlerts(enabled:true,pruneOnly:true) }
+            #endif
             Section("每月订阅或还款") {
                 Picker("付款账户", selection: $funding) {
                     Text("请选择").tag("")

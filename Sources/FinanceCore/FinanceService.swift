@@ -400,6 +400,14 @@ actor FinanceService {
     private var inferenceGrant: InferenceGrant?
     private var explanationDraft: ExplanationPreview?
     private var explanationFlight: ExplanationPreview?
+    func localReminderDates(revision:Int) throws -> LocalReminderDates {
+        let journal=try snapshot()
+        guard !recoveredLocalOnly,journal.history.count==revision,let key else { throw FinanceError.denied }
+        let result=try LocalReminderDates(journal:journal,device:session.scope.device,key:key,now:Date())
+        try session.authorized {}
+        return result
+    }
+
     private var recoveredLocalOnly = false
     private var frozenEvidence: FrozenEntityEvidence?
     init(isolated: Journal, file: URL, session: FinanceSession, sourceKey: SymmetricKey? = nil, testKey: SymmetricKey = SymmetricKey(size: .bits256),

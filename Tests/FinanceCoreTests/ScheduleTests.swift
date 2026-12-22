@@ -1,4 +1,7 @@
 import XCTest
+#if FINANCE_ISOLATED_TESTS
+import CryptoKit
+#endif
 @testable import FinanceCore
 
 struct ScheduleSample: Decodable {
@@ -42,6 +45,31 @@ struct ScheduleSample: Decodable {
 }
 
 final class ScheduleTests: XCTestCase {
+    #if FINANCE_ISOLATED_TESTS
+    func testPrivateReminderDatesOnlyIncludeUnpaidDeviceOccurrences() throws {
+        let sample=try ScheduleSample.load()
+        var journal=Journal(currency:sample.currency,timezone:"Asia/Shanghai",
+                            accounts:[sample.funding:.asset,sample.expense:.expense],liquid:[sample.funding])
+        var plan=try sample.schedule()
+        let key=SymmetricKey(size:.bits256)
+        func save(_ value:PaymentSchedule) throws {
+            let revision=try journal.scheduleRevision(value)
+            _=try journal.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:sample.currency,
+                                           changes:[],schedule:revision),sync:false)
+        }
+        try save(plan)
+        let device=plan.plan.reminderDevice
+        let first=try LocalReminderDates(journal:journal,device:device,key:key,now:.distantPast)
+        XCTAssertEqual(first.requests.count,sample.dates.count)
+        XCTAssertTrue(try LocalReminderDates(journal:journal,device:"other",key:key,now:.distantPast).requests.isEmpty)
+        try plan.apply(.skip,original:sample.dates[0],in:journal)
+        try save(plan)
+        let next=try LocalReminderDates(journal:journal,device:device,key:key,now:.distantPast)
+        XCTAssertEqual(first.requests.count-next.requests.count,1)
+        XCTAssertTrue(Set(next.requests.keys).isSubset(of:Set(first.requests.keys)))
+    }
+    #endif
+
     func testSeparateMerchantsMatchOnlyConfirmedScheduleVersions() throws {
         var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
         for merchant in ["甲","乙"] {

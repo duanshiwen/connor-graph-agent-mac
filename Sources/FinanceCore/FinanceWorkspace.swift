@@ -347,6 +347,12 @@ final class FinanceViewModel {
     }
 
     #if FINANCE_ISOLATED_TESTS
+    func localReminderDates(revision:Int) async throws -> LocalReminderDates {
+        guard !hidden,!locked else { throw FinanceError.locked }
+        let dates=try await service.localReminderDates(revision:revision)
+        guard !hidden,!locked,journal?.history.count==revision else { throw FinanceError.stale }
+        return dates
+    }
     var recoveryBranches: WritableBranches?
     var entityAccess: ImportSendAccess?
     var inboxAccess:SyntheticInboxAccess?
