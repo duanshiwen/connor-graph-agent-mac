@@ -46,6 +46,12 @@ package final class FinanceWorkspaceHost {
 
 #if FINANCE_ISOLATED_TESTS
     private var configureSync:((FinanceService)->FinanceSyncScheduler.Pipeline)?
+    #if canImport(BackgroundTasks) && os(iOS)
+    func injectCiphertextWorker(_ worker:FinanceCiphertextWorker?) {
+        FinanceBackgroundRuntime.install(worker)
+        if worker != nil {try? FinanceBackgroundRuntime.request()}
+    }
+    #endif
     func injectSync(_ factory:@escaping (FinanceService)->FinanceSyncScheduler.Pipeline) {
         configureSync=factory
         if let model {model.syncPipeline=factory(model.serviceForIsolatedHost)}
