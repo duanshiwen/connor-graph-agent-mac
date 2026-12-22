@@ -1420,6 +1420,42 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try blocked.combine(chosen,book:book))
     }
 
+    func testBudgetGroupFreezesBothPlansAndRequiresCompleteChoice() throws {
+        let book=seed.bookID
+        func encode(_ edit:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(edit) }
+        let setup=try EntityEntry(kind:.setup).edit(EntityStream.replay([],book:book),journal:seed)
+        let start=try EntityStream.replay([encode(setup)],book:book)
+        let renamed=try EntityEntry(kind:.expenseClass,funding:"food",other:"餐费").edit(start,journal:seed)
+        let ready=try EntityStream.replay([encode(renamed),encode(setup)],book:book)
+        let total=try EntityEntry.budget(ready,book:book,fields:["*","2024-02","none","80","200"])
+        let food=try EntityEntry.budget(ready,book:book,fields:["food","2024-02","none","80","100"])
+        let inputs=try [setup,renamed,total,food].map(encode)
+        let view=try EntityStream.replay(inputs,book:book)
+        let plans=try EntityEntry.plans("*,2024-02,positive,80,210,200\nfood,2024-02,none,75,110")
+        let edit=try EntityEntry.reviseBudgets(view,book:book,plans:plans)
+        XCTAssertEqual(edit.dependencies.count,2)
+        var packet=try XCTUnwrap(JSONSerialization.jsonObject(with:encode(edit)) as? [String:Any])
+        packet["dependencies"]=[setup.op_id]
+        let stale=try JSONSerialization.data(withJSONObject:packet)
+        XCTAssertThrowsError(try EntityStream.replay(inputs+[stale],book:book))
+        let later=try EntityEntry(kind:.expenseClass,funding:"food",other:"新餐费").edit(view,journal:seed)
+        XCTAssertTrue(try EntityStream.replay(inputs+[encode(later),encode(edit)],book:book).conflicts.isEmpty)
+        XCTAssertThrowsError(try EntityEntry.reviseBudgets(view,book:book,plans:[plans[0],plans[0]]))
+        let next=try EntityStream.replay([encode(edit)]+inputs,book:book)
+        XCTAssertThrowsError(try EntityEntry.reviseBudgets(next,book:book,plans:plans))
+        let other=try EntityEntry.budget(view,book:book,fields:["food","2024-02","none","80","120"])
+        let both=try inputs+[encode(edit),encode(other)]
+        let conflict=try EntityStream.replay(both,book:book)
+        let first=total.affected_ids[0],second=food.affected_ids[0]
+        XCTAssertEqual(conflict.linked(second),[first,second])
+        XCTAssertEqual(conflict.values[first]?.operation,total.op_id)
+        XCTAssertThrowsError(try conflict.combine([second:other.op_id],book:book))
+        let pick=try conflict.combine([first:edit.op_id,second:other.op_id],book:book)
+        let done=try EntityStream.replay([encode(pick)]+Array(both.reversed()),book:book)
+        XCTAssertTrue(done.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(done).budgets.count,2)
+    }
+
     func testOrdinaryAndSplitExpensesShareOneCorrection() throws {
         let book=seed.bookID
         func encode(_ edit:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(edit) }

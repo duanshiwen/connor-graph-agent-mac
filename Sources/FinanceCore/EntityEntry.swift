@@ -77,6 +77,31 @@ struct EntityEntry: Sendable {
                      body: .init(changes: [[id,"budget",old?.operation ?? "",value]]))
     }
 
+    static func plans(_ text:String) throws -> [[String]] {
+        guard text.utf8.count<=180000 else { throw FinanceError.invalid }
+        let rows=text.replacingOccurrences(of:"\r\n",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:"\n")
+        guard (2...64).contains(rows.count) else { throw FinanceError.invalid }
+        return rows.map { $0.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) } }
+    }
+
+    static func reviseBudgets(_ view:EntityStream,book:String,plans:[[String]]) throws -> EntityStream.Edit {
+        guard (2...64).contains(plans.count) else { throw FinanceError.invalid }
+        let ledger=try EntityLedger(view)
+        var rows=[[String]](),ids=Set<String>(),parents=Set<String>(),refs=Set<String>()
+        for fields in plans {
+            let plan=try budget(view,book:book,fields:fields,ledger:ledger)
+            let row=plan.body.changes[0]
+            guard ids.insert(row[0]).inserted,!row[2].isEmpty,view.heads[row[0]]==[row[2]] else { throw FinanceError.stale }
+            rows.append(row)
+            parents.insert(row[2])
+            refs.formUnion(plan.dependencies)
+        }
+        rows.sort { $0[0]<$1[0] }
+        return .init(schema_version:"1",rules_version:"1",book_id:book,op_id:financeID(),command_id:financeID(),
+                     kind:"entity.write",affected_ids:ids.sorted(),parents:parents.sorted(),
+                     dependencies:refs.subtracting(parents).sorted(),body:.init(changes:rows))
+    }
+
     static func revisedBudget(_ view:EntityStream,journal:Journal,fields:[String],cancel:String) throws -> EntityStream.Edit {
         let ledger=try EntityLedger(view)
         let plan=try budget(view,book:journal.bookID,fields:fields,ledger:ledger)

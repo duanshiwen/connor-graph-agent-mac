@@ -616,8 +616,12 @@ struct EntityStream: Equatable, Sendable {
                 let group=e.kind=="entity.resolve" && e.body.changes.allSatisfy {
                     $0.count==4 && ["budget","posting"].contains($0[1]) && !$0[2].isEmpty
                 }
-                guard e.affected_ids.count == 1 || pair || group,
-                      e.kind == "entity.resolve" ? e.dependencies.isEmpty : (1...2).contains(e.dependencies.count)
+                let plans=e.kind=="entity.write" && e.affected_ids.count>1 && e.body.changes.allSatisfy {
+                    $0.count==4 && $0[1]=="budget" && !$0[2].isEmpty
+                }
+                let maximum=plans ? e.affected_ids.count+1 : 2
+                guard e.affected_ids.count == 1 || pair || group || plans,
+                      e.kind == "entity.resolve" ? e.dependencies.isEmpty : (1...maximum).contains(e.dependencies.count)
                 else { throw FinanceError.invalid }
                 _ = try EntityEntry.readBudget(row[3], id: row[0], book: book)
             }
@@ -827,6 +831,39 @@ struct EntityStream: Equatable, Sendable {
                                 lookup(parent,row[0])?[3]==row[3]
                             })
                             else { throw FinanceError.invalid }
+                        } else if let edit=ops[id],edit.affected_ids.count>1,edit.body.changes.allSatisfy({ $0[1]=="budget" }) {
+                            guard ps.count==1,lookup(ps[0],row[0])?[3] != row[3] else { throw FinanceError.invalid }
+                            if row[0]==edit.affected_ids[0] {
+                                var required=Set<String>(["*"])
+                                for line in edit.body.changes {
+                                    required.insert(try EntityEntry.readBudget(line[3],id:line[0],book:book).category)
+                                }
+                                let refs=edit.dependencies.map(root)
+                                guard Set(refs).count==refs.count else { throw FinanceError.invalid }
+                                var past=Set<String>(), todo=Array(edges[id] ?? [])
+                                var spent=[String:Set<String>]()
+                                while let next=todo.popLast() {
+                                    guard past.insert(next).inserted else { continue }
+                                    todo.append(contentsOf:edges[next] ?? [])
+                                    for field in ops[next]!.body.changes where field[1]=="category" || field[1]=="preference" {
+                                        spent[field[0],default:[]].formUnion(parents(field).map(root))
+                                    }
+                                }
+                                var tips=[String:String]()
+                                for op in past {
+                                    for entry in ops[op]!.body.changes where spent[entry[0]]?.contains(op) != true {
+                                        if entry[1]=="preference" {
+                                            guard tips.updateValue(op,forKey:"*")==nil else { throw FinanceError.invalid }
+                                        }
+                                        if entry[1]=="category",let fields=try? JSONDecoder().decode([String].self,from:Data(entry[3].utf8)),
+                                           fields.count==4,fields[1]=="expense",required.contains(fields[0]) {
+                                            guard fields[3]=="open",tips.updateValue(op,forKey:fields[0])==nil else { throw FinanceError.invalid }
+                                        }
+                                    }
+                                }
+                                guard Set(tips.keys)==required,Set(tips.values).subtracting(edit.parents.map(root))==Set(refs)
+                                else { throw FinanceError.invalid }
+                            }
                         } else {
                             for removal in ops[id]!.body.changes where removal[1]=="posting" {
                                 guard let entry=ops[root(removal[2])]?.body.changes.first(where:{ $0[0]==removal[0] }),
