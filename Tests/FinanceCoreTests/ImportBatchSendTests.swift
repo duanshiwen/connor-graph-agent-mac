@@ -1561,6 +1561,11 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try EntityEntry.rename(chart,book:book,text:"bank,主卡\nbank,生活卡"))
         let again=try EntityEntry.rename(changed,book:book,text:"bank,主卡\nfood,聚餐")
         XCTAssertEqual(again.dependencies,[setup.op_id])
+        var crossed=again.body.changes
+        crossed[0][2]=setup.op_id
+        let stale=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:financeID(),command_id:financeID(),
+            kind:"entity.write",affected_ids:again.affected_ids,parents:[setup.op_id,edit.op_id].sorted(),dependencies:[],body:.init(changes:crossed))
+        XCTAssertThrowsError(try EntityStream.replay([first,encode(edit),encode(stale)],book:book))
         let next=try EntityStream.replay([encode(again),first,encode(edit)],book:book)
         XCTAssertEqual(try EntityLedger(next).names["food"],"聚餐")
         let rival=try EntityEntry(kind:.expenseClass,funding:"food",other:"伙食").edit(chart,journal:seed)
@@ -1602,6 +1607,13 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try EntityEntry.reviseBudgets(view,book:book,plans:[plans[0],plans[0]]))
         let next=try EntityStream.replay([encode(edit)]+inputs,book:book)
         XCTAssertThrowsError(try EntityEntry.reviseBudgets(next,book:book,plans:plans))
+        let laterPlans=try EntityEntry.plans("*,2024-02,none,80,240\nfood,2024-02,none,75,130")
+        let update=try EntityEntry.reviseBudgets(next,book:book,plans:laterPlans)
+        var crossed=update.body.changes
+        crossed[0][2]=edit.body.changes[0][2]
+        let bad=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:financeID(),command_id:financeID(),
+            kind:"entity.write",affected_ids:update.affected_ids,parents:crossed.map { $0[2] }.sorted(),dependencies:update.dependencies,body:.init(changes:crossed))
+        XCTAssertThrowsError(try EntityStream.replay(inputs+[encode(edit),encode(bad)],book:book))
         let other=try EntityEntry.budget(view,book:book,fields:["food","2024-02","none","80","120"])
         let both=try inputs+[encode(edit),encode(other)]
         let conflict=try EntityStream.replay(both,book:book)

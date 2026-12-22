@@ -713,6 +713,21 @@ struct EntityStream: Equatable, Sendable {
             for ref in refs { children[ref, default: []].append(id) }
         }
         var queue = degrees.filter { $0.value == 0 }.map(\.key), ordered = [String]()
+        func verifyHeads(_ edit:Edit,_ past:Set<String>) throws {
+            let ids=Set(edit.affected_ids)
+            var versions=[String:Set<String>](),consumed=[String:Set<String>]()
+            for op in past {
+                guard let source=ops[op] else { throw FinanceError.invalid }
+                for field in source.body.changes where ids.contains(field[0]) {
+                    versions[field[0],default:[]].insert(op)
+                    consumed[field[0],default:[]].formUnion(parents(field).map(root))
+                }
+            }
+            for row in edit.body.changes {
+                guard let seen=versions[row[0]],seen.subtracting(consumed[row[0]] ?? [])==[root(row[2])]
+                else { throw FinanceError.invalid }
+            }
+        }
         var linkedHistory=Set<String>()
         while let id = queue.popLast() {
             try Task.checkCancellation()
@@ -732,6 +747,7 @@ struct EntityStream: Equatable, Sendable {
                         todo.append(contentsOf:edges[next] ?? [])
                         if ops[next]!.body.changes.contains(where:{ $0[1]=="preference" }) { pref.insert(next) }
                     }
+                    try verifyHeads(operation,past)
                     guard pref.count==1,operation.dependencies.map(root)==pref.subtracting(operation.parents.map(root)).sorted()
                     else { throw FinanceError.invalid }
                 }
@@ -874,6 +890,7 @@ struct EntityStream: Equatable, Sendable {
                                         spent[field[0],default:[]].formUnion(parents(field).map(root))
                                     }
                                 }
+                                try verifyHeads(edit,past)
                                 var tips=[String:String]()
                                 for op in past {
                                     for entry in ops[op]!.body.changes where spent[entry[0]]?.contains(op) != true {
