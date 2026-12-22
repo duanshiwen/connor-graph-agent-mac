@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
+import Network
 
 /// Scheduling carries no plaintext and owns no device key. The isolated host
 /// must validate epoch and device membership on every pass, before any merge.
@@ -14,13 +15,25 @@ import Foundation
         let transient: @Sendable (any Error) -> Bool
     }
     private var task: Task<Void,Never>?
+    private var monitor:NWPathMonitor?
     private var generation=UUID()
     private(set) var paused=false
     private(set) var running=false
     private var pending=false
     private let pipeline:Pipeline
     init(_ pipeline:Pipeline) { self.pipeline=pipeline }
+    func observeNetwork() {
+        guard monitor==nil else{return}
+        let network=NWPathMonitor()
+        network.pathUpdateHandler={ [weak self] path in
+            guard path.status == .satisfied else{return}
+            Task { @MainActor in self?.signal(.networkRestored) }
+        }
+        monitor=network
+        network.start(queue:DispatchQueue(label:"connor.finance.isolated-network"))
+    }
     func stop() {
+        monitor?.cancel();monitor=nil
         generation=UUID();pending=false;task?.cancel();task=nil;running=false
     }
     /// A new grant creates a new scheduler. An authentication failure cannot

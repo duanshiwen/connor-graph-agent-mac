@@ -43,6 +43,7 @@ final class FinanceViewModel {
         #if FINANCE_ISOLATED_TESTS
         syncScheduler?.stop()
         syncScheduler = nil
+        syncPipeline = nil
         sourceInputs = nil
         entityAccess = nil
         inboxAccess?.revoke()
@@ -357,7 +358,16 @@ final class FinanceViewModel {
     }
     var recoveryBranches: WritableBranches?
     var entityAccess: ImportSendAccess?
+    var syncPipeline:FinanceSyncScheduler.Pipeline?
     var syncScheduler:FinanceSyncScheduler?
+    func enableScheduledSync(_ enabled:Bool) {
+        syncScheduler?.stop();syncScheduler=nil
+        guard enabled,!locked,!hidden,let pipeline=syncPipeline,pipeline.authorized() else{return}
+        let scheduler=FinanceSyncScheduler(pipeline)
+        syncScheduler=scheduler
+        scheduler.observeNetwork()
+        scheduler.signal(.foreground)
+    }
     var inboxAccess:SyntheticInboxAccess?
     var noticeTransport: SyntheticFinancePull?
     var deliveryTransport: SyntheticFinancePull?
@@ -694,7 +704,7 @@ struct FinanceWorkspace: View {
                             #endif
                             case .sync:
                                 if model.hidden { Text("显示金额后可查看同步进度。") }
-                                else { SyncCenter(service: model.service, book: j.bookID) }
+                                else { SyncCenter(service: model.service, book: j.bookID, model:model) }
                             case .backup:
                                 #if FINANCE_ISOLATED_TESTS
                                 BackupView(service: model.service, hidden: model.hidden, entityAccess: model.entityAccess)

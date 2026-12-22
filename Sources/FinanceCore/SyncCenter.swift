@@ -3,12 +3,22 @@ import SwiftUI
 struct SyncCenter: View {
     let service: FinanceService
     let book: String
+    var model:FinanceViewModel? = nil
     @State private var report: FinanceService.SyncProgress?
     @State private var failed = false
     @State private var refresh = 0
 
     var body: some View {
         List {
+            #if FINANCE_ISOLATED_TESTS
+            if let model,model.syncPipeline != nil {
+                Section("隔离同步授权") {
+                    Toggle("允许本次解锁期间自动同步",isOn:Binding(get:{model.syncScheduler != nil},set:{model.enableScheduledSync($0)}))
+                    Text("前台与网络恢复时检查设备资格，再拉取、合并和上传。锁定或退出后需要重新授权。")
+                    Button("立即同步") {model.syncScheduler?.signal(.refresh)}.frame(minHeight:48)
+                }
+            }
+            #endif
             Section("本机只读快照") {
                 Text("真实同步已关闭。仅查看进度，不发送、重试或清除。")
                 Button("重新读取本机状态") { refresh += 1 }.frame(minHeight: 48)
