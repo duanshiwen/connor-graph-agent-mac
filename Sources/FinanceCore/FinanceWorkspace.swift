@@ -159,13 +159,13 @@ final class FinanceViewModel {
         }
     }
 
-    func reviewOriginal(_ id: String, transaction: String, attaching: Bool, expected: String? = nil) async {
+    func reviewOriginal(_ id: String, transaction: String, attaching: Bool, expected: String? = nil,revision:Int?=nil) async {
         guard !busy, !locked, !hidden else { return }
         busy = true
         defer { busy = false }
         message = ""
         do {
-            let draft = try await service.prepareOriginalLink(id, transaction: transaction, attaching: attaching, expected: expected)
+            let draft = try await service.prepareOriginalLink(id, transaction: transaction, attaching: attaching, expected: expected,revision:revision)
             guard !hidden, !locked else { await service.cancel(); return }
             preview = draft
         } catch {

@@ -15,6 +15,30 @@ final class ReceiptPairTests: XCTestCase {
         XCTAssertThrowsError(try ReceiptPair.table(csv+csv))
     }
 
+    func testStrongReceiptPairReusesOneExistingLinkWithoutMergingEqualPayments() throws {
+        var j=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let a=financeID(),b=financeID(),id=financeID()
+        for key in [id,financeID()] {
+            let row=try Posting(id:key,business_date:"2024-02-29",entries:[Entry("food",3800),Entry("bank",-3800)])
+            _=try j.apply(Mutation(requestID:financeID(),bookID:j.bookID,currency:.CNY,
+                                    changes:[Revision(txID:key,parent:nil,replacement:row)]),sync:false)
+        }
+        let text="日期：2024-02-29\n金额：38.00\n方向：支出\n开票方编号：A-1\n凭证编号：XYZ"
+        let csv=try ReceiptPair.table(Data("日期,金额,方向,开票方编号,凭证编号\r\n2024-02-29,38.00,支出,A-1,XYZ\r\n".utf8))
+        func link(_ document:String) throws {
+            let value=try j.originalChange(document,transaction:id,attaching:true)
+            _=try j.apply(Mutation(requestID:financeID(),bookID:j.bookID,currency:.CNY,changes:[],originalLink:value),sync:false)
+        }
+        XCTAssertNil(ReceiptPair.reuse(a,text,b,csv,in:j))
+        try link(a)
+        XCTAssertEqual(ReceiptPair.reuse(a,text,b,csv,in:j)?.transaction,id)
+        XCTAssertNil(ReceiptPair.reuse(a,text,b,csv+"2",in:j))
+        try link(b)
+        XCTAssertNil(ReceiptPair.reuse(a,text,b,csv,in:j))
+        XCTAssertEqual(try j.summary().expense,7600)
+        XCTAssertEqual(j.originalLinks.count,2)
+    }
+
     func testDistinctEvidenceAndAmbiguity() {
         let body = "日期：2024-02-29\n金额：38.00\n方向：支出"
         let keys = "\n开票方编号: A-1\n凭证编号: "

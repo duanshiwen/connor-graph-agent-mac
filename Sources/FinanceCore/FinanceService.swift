@@ -3687,8 +3687,9 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], claims: revision))
     }
 
-    func prepareOriginalLink(_ document: String, transaction: String, attaching: Bool, expected: String? = nil) throws -> Preview {
+    func prepareOriginalLink(_ document: String, transaction: String, attaching: Bool, expected: String? = nil,revision:Int?=nil) throws -> Preview {
         let journal = try snapshot()
+        if let revision,journal.history.count != revision { throw FinanceError.stale }
         if let expected, journal.heads[transaction] != expected { throw FinanceError.stale }
         let link = try journal.originalChange(document, transaction: transaction, attaching: attaching)
         return try prepare(Mutation(requestID: financeID(), bookID: journal.bookID,

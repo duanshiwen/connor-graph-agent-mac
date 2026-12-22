@@ -47,6 +47,23 @@ enum ReceiptPair {
         return values
     }
 
+    struct Match:Sendable,Equatable {
+        let document,transaction,head:String
+        let revision:Int
+    }
+
+    static func reuse(_ first:String,_ a:String,_ second:String,_ b:String,in journal:Journal) -> Match? {
+        guard first != second,let left=read(a),let right=read(b),
+              (base+ids).allSatisfy({ left[$0] != nil && left[$0]==right[$0] }) else { return nil }
+        let links=journal.originalLinks
+        let linked=links[first] ?? [:],other=links[second] ?? [:]
+        guard linked.count+other.count==1,let anchor=linked.values.first ?? other.values.first,
+              journal.heads[anchor.transaction]==anchor.head,
+              ReceiptFields.matching(a,in:journal).contains(where:{ $0.id==anchor.transaction }),
+              ReceiptFields.matching(b,in:journal).contains(where:{ $0.id==anchor.transaction }) else { return nil }
+        return Match(document:linked.isEmpty ? first:second,transaction:anchor.transaction,head:anchor.head,revision:journal.history.count)
+    }
+
     static func compare(_ first: String, _ second: String) -> String {
         guard let a = read(first), let b = read(second) else { return "字段缺失、有歧义或跨页，请逐件核对。" }
         let different = (base + ids).filter { a[$0] != nil && b[$0] != nil && a[$0] != b[$0] }
@@ -60,6 +77,16 @@ enum ReceiptPair {
 
 #if canImport(PDFKit) && canImport(Vision)
 extension FinanceService {
+    func compareForReuse(_ first:String,_ second:String) throws -> (String,ReceiptPair.Match?) {
+        guard first != second else { throw FinanceError.invalid }
+        let a=try previewOriginalText(first)
+        let b=try previewOriginalText(second)
+        let result=ReceiptPair.reuse(first,a,second,b,in:try snapshot())
+        try Task.checkCancellation()
+        try session.authorized {}
+        return (ReceiptPair.compare(a,b),result)
+    }
+
     func compareOriginals(_ first: String, _ second: String) throws -> String {
         guard first != second else { throw FinanceError.invalid }
         let a = try previewOriginalText(first)

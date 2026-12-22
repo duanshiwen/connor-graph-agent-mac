@@ -332,6 +332,7 @@ struct OriginalLibrary: View {
     @State private var mailAvailable = false
     @State private var selected = ""
     @State private var recognized = ""
+    @State private var reuse:ReceiptPair.Match?
     @State private var recognizedDocument = ""
     @State private var previewID = ""
     @State private var draft: FinanceService.OriginalPreview?
@@ -451,6 +452,15 @@ struct OriginalLibrary: View {
                             Button("关闭预览") { recognized = "" }.frame(minHeight: 48)
                         }
                     }
+                    if let reuse,reuse.revision==journal.history.count,journal.heads[reuse.transaction]==reuse.head {
+                        Section("两项编号一致，已有一件关联当前版本") {
+                            Text("流水 "+reuse.transaction+" · 原件 "+reuse.document)
+                            Button("预览关联至同一流水，保留两件原件且不新增收支") {
+                                Task { await model.reviewOriginal(reuse.document,transaction:reuse.transaction,attaching:true,
+                                                               expected:reuse.head,revision:reuse.revision) }
+                            }.frame(minHeight:48)
+                        }
+                    }
                     Section("原件完整性") {
                         ForEach(ids, id: \.self) { id in
                             Button("本机识别文字 · " + String(id.prefix(12))) {
@@ -468,8 +478,9 @@ struct OriginalLibrary: View {
                                     let first = recognizedDocument
                                     let generation = token
                                     run {
-                                        let value = try await service.compareOriginals(first, id)
+                                        let (value,match)=try await service.compareForReuse(first,id)
                                         guard generation == token, !model.locked, !model.hidden else { return }
+                                        reuse=match
                                         status = String(first.prefix(12)) + " 与 " + String(id.prefix(12))
                                             + " · " + value + " 两件原件均保留，关联流水需另行确认。"
                                     }
@@ -586,6 +597,7 @@ struct OriginalLibrary: View {
         busy = true
         status = ""
         recognized = ""
+        reuse=nil
         let current = token
         Task { @MainActor in
             defer { busy = false }
@@ -603,6 +615,7 @@ struct OriginalLibrary: View {
         }
         mailDraft = nil
         mailAvailable = false
+        reuse=nil
         recognized = ""
         if let draft { Task { await service.cancelOriginal(draft.id) } }
         if export != nil { Task { await service.cancel() } }
