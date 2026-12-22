@@ -17,7 +17,7 @@ struct SavingsRevision: Codable, Equatable, Sendable {
 struct VerifiedMonth: Sendable {
     struct Contribution: Sendable {
         let occurrence: PaymentSchedule.Due
-        let target: String
+        let target,funding: String
         let minor: Int64
     }
     let through: String
@@ -64,18 +64,31 @@ extension Journal {
     }
 
     func verifiedForecast(statement: String, through: String, income: Int64, extra: Int64) throws -> [VerifiedMonth] {
-        let (check, balance) = try verifiedCash(statement)
+        try verifiedForecast(statements:[statement],through:through,income:income,extra:extra)
+    }
+
+    func verifiedForecast(statements:[String],through:String,income:Int64,extra:Int64) throws -> [VerifiedMonth] {
+        guard let first=statements.first else { throw FinanceError.invalid }
+        let (check,initial)=try verifiedCash(first)
+        var funding:Set<String>=[check.account]
+        var total=Decimal(initial)
+        for id in statements.dropFirst() {
+            let (other,value)=try verifiedCash(id)
+            guard other.through==check.through,funding.insert(other.account).inserted else { throw FinanceError.invalid }
+            total+=Decimal(value)
+        }
+        let balance=try checked(total)
         guard validDate(through), through > check.through, income >= 0, extra >= 0,
               let year = Int(check.through.prefix(4)), let month = Int(check.through.dropFirst(5).prefix(2))
         else { throw FinanceError.invalid }
         var items: [String: [VerifiedMonth.Contribution]] = [:]
         for id in (scheduleRequests ?? [:]).keys.sorted() {
-            guard let review = try scheduleReview(id), review.schedule.plan.funding == check.account else { continue }
+            guard let review = try scheduleReview(id), funding.contains(review.schedule.plan.funding) else { continue }
             let plan = review.schedule.plan
             for due in review.schedule.occurrences where due.due > check.through && due.due <= through {
                 guard !review.stale.contains(due.id) else { throw FinanceError.stale }
                 items[String(due.due.prefix(7)), default: []].append(
-                    .init(occurrence: due, target: plan.target, minor: plan.minor))
+                    .init(occurrence: due, target: plan.target,funding:plan.funding, minor: plan.minor))
             }
         }
         var result = [VerifiedMonth]()
@@ -109,7 +122,11 @@ extension FinanceService {
     }
 
     func verifiedForecast(statement: String, through: String, income: Int64, extra: Int64) throws -> [VerifiedMonth] {
-        let result = try snapshot().verifiedForecast(statement: statement, through: through, income: income, extra: extra)
+        try verifiedForecast(statements:[statement],through:through,income:income,extra:extra)
+    }
+
+    func verifiedForecast(statements:[String],through:String,income:Int64,extra:Int64) throws -> [VerifiedMonth] {
+        let result = try snapshot().verifiedForecast(statements:statements,through:through,income:income,extra:extra)
         _ = try snapshot()
         return result
     }

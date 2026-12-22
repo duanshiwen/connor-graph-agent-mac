@@ -105,6 +105,7 @@ private struct PlanningEditor: View {
     let service: FinanceService
     let statement: String
     let check: Reconciliation
+    @State private var additional=Set<String>()
     @State private var goals = [GoalInput]()
     @State private var through = ""
     @State private var income = "0"
@@ -132,7 +133,7 @@ private struct PlanningEditor: View {
         projection = []
         failure = ""
         do {
-            let result = try await service.verifiedForecast(statement: statement, through: through,
+            let result = try await service.verifiedForecast(statements:[statement]+additional.sorted(), through: through,
                                                             income: planningAmount(income, currency),
                                                             extra: planningAmount(extra, currency))
             guard !model.hidden, !model.locked else { return }
@@ -164,13 +165,27 @@ private struct PlanningEditor: View {
             loaded = true
         }
         Section("从 " + check.through + " 次日起预测") {
-            Text("每月计入假设收支和当月到期的未付计划，已付和跳过的项目不再扣除。")
+            Text("可合并同日已核对账户。假设收支每月合计只算一次，已付和跳过的计划不再扣除。储蓄仍只针对主账户。")
+            ForEach(journal.liquid.sorted(),id:\.self) { code in
+                if code != check.account,!journal.archived.contains(code),
+                   let receipt=journal.history.values.filter({ op in
+                       guard let r=op.command.reconciliation else { return false }
+                       return r.account==code && r.through==check.through && r.matches(journal)
+                   }).max(by:{ ($0.sequence ?? 0)<($1.sequence ?? 0) }) {
+                    let id=receipt.command.requestID
+                    Toggle("合并 "+journal.accountLabel(code),isOn:Binding(get:{ additional.contains(id) },set:{ enabled in
+                        if enabled { additional.insert(id) } else { additional.remove(id) }
+                    })).frame(minHeight:48)
+                }
+            }
             TextField("预测至月末 YYYY-MM-DD", text: $through)
             TextField("每月假设收入", text: $income)
             TextField("每月计划外支出", text: $extra)
             Button("计算月末余额") { Task { await calculate() } }.frame(minHeight: 48)
         }
         .disabled(running)
+        .onChange(of:additional) { _,_ in projection=[] }
+        .onChange(of:journal.history.count) { _,_ in additional=[];projection=[] }
         .onChange(of: [through,income,extra]) { _, _ in projection = [] }
         if !failure.isEmpty { Text(failure).foregroundStyle(.secondary) }
         if !projection.isEmpty {
@@ -187,7 +202,7 @@ private struct PlanningEditor: View {
                             let item = month.contributions[i]
                             let due = item.occurrence
                             let state = due.skipped ? "已跳过" : due.unpaid ? "未付" : "已付"
-                            LabeledContent(journal.accountLabel(item.target) + " · " + state, value: model.money(item.minor))
+                            LabeledContent(journal.accountLabel(item.funding)+" · "+journal.accountLabel(item.target) + " · " + state, value: model.money(item.minor))
                             Text("原定 " + due.id.original + " · 到期 " + due.due)
                         }
                     }

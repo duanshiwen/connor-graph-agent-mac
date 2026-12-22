@@ -17,6 +17,22 @@ final class VerifiedPlanningTests: XCTestCase, @unchecked Sendable {
         return j
     }
 
+    func testCombinedCashChecksCountMonthlyAssumptionsOnce() throws {
+        var j=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"wallet":.asset,"opening":.equity],liquid:["bank","wallet"])
+        for code in ["bank","wallet"] {
+            let row=try Posting(id:financeID(),business_date:"2026-01-01",entries:[Entry(code,500000),Entry("opening",-500000)])
+            _=try j.apply(Mutation(requestID:financeID(),bookID:j.bookID,currency:.CNY,
+                                    changes:[Revision(txID:row.id,parent:nil,replacement:row)]),sync:false)
+        }
+        for code in ["bank","wallet"] {
+            let check=try Reconciliation(j,account:code,through:"2026-12-31",balance:"5000")
+            _=try j.apply(Mutation(requestID:code,bookID:j.bookID,currency:.CNY,changes:[],reconciliation:check),sync:false)
+        }
+        let result=try j.verifiedForecast(statements:["bank","wallet"],through:"2027-06-30",income:300000,extra:500000)
+        XCTAssertEqual(result.map(\.closing),[800000,600000,400000,200000,0,-200000])
+        XCTAssertThrowsError(try j.verifiedForecast(statements:["bank","bank"],through:"2027-06-30",income:0,extra:0))
+    }
+
     private func goals(_ reserve: Int64) -> [SavingsGoal] {
         [SavingsGoal(id: "10000000-0000-4000-8000-000000000001", name: "旅行",
                      target: 80000, allocated: 60000, due: "2027-03-31"),
