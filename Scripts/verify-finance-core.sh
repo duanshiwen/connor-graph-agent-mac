@@ -71,6 +71,11 @@ fi
 if [[ -n "${CONNOR_FINANCE_TEST_FILTER:-}" ]]; then
     test_args+=(--filter "$CONNOR_FINANCE_TEST_FILTER")
 fi
+# Xcode SwiftPM may retain an old embedded resource bundle in its test wrapper.
+# Prefer this task's freshly built bundle; other SwiftPM layouts fall back normally.
+resource_config=Debug
+if [[ "$variant" != debug ]]; then resource_config=Release; fi
+export PACKAGE_RESOURCE_BUNDLE_PATH="$workspace/.build/out/Products/$resource_config"
 if [[ "${CONNOR_FINANCE_SKIP_TESTS:-0}" != 1 ]]; then swift test "${test_args[@]}"; fi
 if [[ "${CONNOR_FINANCE_CORE_ONLY:-0}" = 1 ]]; then exit 0; fi
 for sdk in iphoneos iphonesimulator; do
