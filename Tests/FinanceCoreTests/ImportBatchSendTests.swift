@@ -571,6 +571,10 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         for id in winner.affected_ids { XCTAssertEqual(disputed.heads[id]?.count,6) }
         let ids=winner.affected_ids
         XCTAssertThrowsError(try disputed.combine([ids[0]:edits[0].op_id,ids[1]:edits[1].op_id],book:seed.bookID))
+        if let dir=ProcessInfo.processInfo.environment["CONNOR_MANY_READ"] {
+            try await checkManyPackets(local,access:access,rotated:rotated,names:names,input:input,dir:dir,old:winner)
+            return
+        }
         let choice=Dictionary(uniqueKeysWithValues:winner.affected_ids.map { ($0,winner.op_id) })
         let decision=try await local.prepareCombined(choice,displayed:disputed,access:access)
         _=try await local.confirmEntity(decision.ticket,access:access)
@@ -584,6 +588,66 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try checkMultiRemoval(previous:disputed,basis:basis,winner:winner)
         try await checkLateVotes(local,access:access,key:rotated,basis:basis,done:done,ids:ids)
         print("Budget peers six-way passed")
+    }
+
+    private func checkManyPackets(_ original:FinanceService,access:ImportSendAccess,rotated:SymmetricKey,names:[String],
+                                  input:[FinanceInbox.Delivery],dir:String,old:EntityStream.Edit) async throws {
+        var batch=[FinanceInbox.Delivery]()
+        var edits=[EntityStream.Edit]()
+        for name in ["windows","android","linux","harmony","mac","ios"] {
+            let url=URL(fileURLWithPath:dir).appendingPathComponent(name+".json")
+            let items=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:url))
+            XCTAssertEqual(items.count,1)
+            let packet=try XCTUnwrap(items.first)
+            let index=try XCTUnwrap(names.firstIndex(of:name))
+            batch.append(.init(cursor:String(194+batch.count),deviceId:input[index*26].deviceId,
+                               recordId:packet.recordId,envelope:packet.envelope))
+            let raw=try packet.open(owner:"42",epoch:"1",key:rotated)
+            edits.append(try EntityStream.parse(raw,book:seed.bookID))
+        }
+        let winner=try XCTUnwrap(edits.first)
+        XCTAssertEqual(Set(edits.map { $0.op_id }).count,6)
+        let ids=winner.affected_ids
+        XCTAssertEqual(ids.count,3)
+        for vote in edits {
+            XCTAssertEqual(vote.body.changes,winner.body.changes)
+            XCTAssertEqual(vote.parents,winner.parents)
+        }
+        let take=Dictionary(uniqueKeysWithValues:ids.map { ($0,winner.op_id) })
+        let page=FinanceInbox.Page(records:Array(batch.prefix(5)),nextCursor:"198",highWater:"198",hasMore:false)
+        try await original.receivePage(scope:original.session.scope,after:"193",data:JSONEncoder().encode(page))
+        let before=try await original.inspectEntities(access)
+        let expired=try await original.prepareCombined(take,displayed:before,access:access)
+        let last=FinanceInbox.Page(records:Array(batch.suffix(1)),nextCursor:"199",highWater:"199",hasMore:false)
+        try await original.receivePage(scope:original.session.scope,after:"198",data:JSONEncoder().encode(last))
+        do { _=try await original.confirmEntity(expired.ticket,access:access); XCTFail() } catch {}
+        let all=try await original.inspectEntities(access)
+        XCTAssertEqual(all.history.count,195)
+        XCTAssertEqual(all.conflicts,Set(ids))
+        for id in ids { XCTAssertEqual(all.heads[id]?.count,old.affected_ids.contains(id) ? 12 : 6) }
+        var wrong=take
+        wrong[old.affected_ids[0]]=old.op_id
+        XCTAssertThrowsError(try all.combine(wrong,book:seed.bookID))
+        let backup=try await original.beginReviewedBackup(includingOriginals:false,access:access)
+        let bytes=try await original.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
+        let folder=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:original.session,root:folder,master:master,book:seed.bookID)
+        let stage=try await lab.prepareGraphs([bytes],material:backup.material,template:seed)
+        try await lab.confirm(stage.token)
+        let displayed=try await lab.decisionList()
+        let choice=try await lab.prepareLocalDecision(take,displayed:displayed)
+        try await lab.confirmLocal(choice.token)
+        let local=try await lab.decisionList()
+        XCTAssertEqual(local.view.history.count,196)
+        XCTAssertEqual(try EntityLedger(local.view).totals.knownAssets,228)
+        try await lab.close()
+        let draft=try await original.prepareCombined(take,displayed:all,access:access)
+        _=try await original.confirmEntity(draft.ticket,access:access)
+        let end=try await original.inspectEntities(access)
+        XCTAssertEqual(end.history.count,196)
+        XCTAssertTrue(end.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(end).totals.knownAssets,228)
+        print("Budget peers multi 199 passed")
     }
 
     private func checkMultiRemoval(previous:EntityStream,basis:EntityStream,winner:EntityStream.Edit) throws {
