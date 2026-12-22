@@ -8,12 +8,12 @@ struct ExplanationReview: View {
     @Environment(\.scenePhase) private var phase
     @State private var running: Task<Void, Never>?
     @State private var finished = false
-    @State private var reply: String?
+    @State private var receipt: FinanceService.AnswerReceipt?
     @State private var dismissed = false
 
     private func cancel() {
         dismissed = true
-        reply = nil
+        receipt = nil
         running?.cancel()
         running = nil
         Task { await service.cancelExplanation(preview) }
@@ -32,15 +32,15 @@ struct ExplanationReview: View {
                             LabeledContent(key, value: preview.fields[key] ?? "")
                         }
                     }
-                    if let reply { Text(verbatim: reply) }
+                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt)}
                     if !finished {
                         Button("确认仅发送以上字段") {
                             finished = true
                             running = Task {
-                                let text = try? await service.confirmExplanationFromNativeView(preview)
+                                _ = try? await service.confirmExplanationFromNativeView(preview)
                                 guard !Task.isCancelled, !dismissed, phase == .active,
                                       (try? service.session.authorized { true }) == true else { return }
-                                reply = text ?? "本次解释不可用。"
+                                receipt = await service.currentAnswerReceipt()
                             }
                         }.frame(minHeight: 48)
                     }

@@ -17,7 +17,7 @@ final class ExplanationTests: XCTestCase, @unchecked Sendable {
         var requests = [[String: String]]()
         func reply(_ fields: [String: String]) -> String {
             requests.append(fields)
-            return "[synthetic](https://invalid.example)"
+            return #"["CNFA0001",[["value",["f1"]]]]"#
         }
     }
     private let file = FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
@@ -56,11 +56,19 @@ final class ExplanationTests: XCTestCase, @unchecked Sendable {
     func testExactMinimalSingleUseRequest() async throws {
         let service = try make(.init(isolated: true, inferenceAllowed: true) { await self.recorder.reply($0) })
         let preview = try await draft(service)
-        let expected = ["from": "2024-01-01", "until": "2024-04-01", "currency": "CNY",
+        var expected = ["from": "2024-01-01", "until": "2024-04-01", "currency": "CNY",
                         "expense": "25000", "surplus": "-25000"]
+        expected["answer_protocol"]="CNFA0001"
+        expected["facts"]=preview.fields["facts"]
         XCTAssertEqual(preview.fields, expected)
+        XCTAssertEqual(preview.facts.map(\.amount_minor),["25000","-25000"])
         let reply = try await service.confirmExplanationFromNativeView(preview)
-        XCTAssertEqual(reply, "[synthetic](https://invalid.example)")
+        XCTAssertTrue(reply.contains("25000"))
+        let answer=await service.currentAnswerReceipt()
+        let receipt=try XCTUnwrap(answer)
+        let basis=await service.answerBasis(receipt,index:0)
+        XCTAssertTrue(basis?.contains("expense") == true)
+        XCTAssertFalse(basis?.contains("synthetic-private-merchant") == true)
         try await denied(service, preview)
         let requests = await recorder.requests
         XCTAssertEqual(requests, [expected])

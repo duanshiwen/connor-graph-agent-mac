@@ -4524,8 +4524,48 @@ extension FinanceService {
         return try session.authorized(writing: true) { output }
     }
 
+    final class AnswerReceipt:Sendable {
+        let claims:[AnswerEvidence.Claim]
+        fileprivate init(_ claims:[AnswerEvidence.Claim]){self.claims=claims}
+        var text:String {claims.map(\.text).joined(separator:"\n")}
+    }
+    private var answerReceipt:AnswerReceipt?
+    private var detailAnswerBasis:DetailPreview?
+    private var summaryAnswerBasis:ExplanationPreview?
+    private func clearAnswerReceipt(){answerReceipt=nil;detailAnswerBasis=nil;summaryAnswerBasis=nil}
+    func answerCurrent(_ receipt:AnswerReceipt)->Bool {
+        do {
+            guard answerReceipt === receipt else {return false}
+            try session.authorized {}
+            let book=try snapshot()
+            if let p=detailAnswerBasis {
+                guard p.grant.read.scope==session.scope,p.grant.read.book==book.bookID,p.revision==book.history.count,
+                      p.stamp==fileStamp,p.feedStamp==inboxStamp,p.expires>now(),let a=detailAdapter,a.isolated,
+                      a.id==p.grant.read.adapter,a.provider==p.provider,a.permission().read==p.grant.read.read,
+                      a.permission().send==p.grant.send else {throw FinanceError.denied}
+                if let access=p.grant.read.entityAccess {try access.check(session,book:book.bookID)}
+            } else if let p=summaryAnswerBasis {
+                guard p.grant.summary === summaryGrant,p.grant.summary.book==book.bookID,p.revision==book.history.count,
+                      p.stamp==fileStamp,p.feedStamp==inboxStamp,p.expires>now(),let a=explanationAdapter,
+                      a.isolated,a.inferenceAllowed,a.id==p.provider else {throw FinanceError.denied}
+            } else {throw FinanceError.denied}
+            return true
+        } catch {clearAnswerReceipt();return false}
+    }
+    func cancelAnswerReceipt(_ receipt:AnswerReceipt){if answerReceipt === receipt {clearAnswerReceipt()}}
+    func currentAnswerReceipt()->AnswerReceipt? {guard let receipt=answerReceipt,answerCurrent(receipt) else {return nil};return receipt}
+    func answerBasis(_ receipt:AnswerReceipt,index:Int)->String? {
+        guard answerCurrent(receipt),receipt.claims.indices.contains(index) else {return nil}
+        let range:String
+        if let p=detailAnswerBasis {range="明确所选行 · "+p.from+" 至 "+p.until+"\n"+p.rows.enumerated().map{String($0.offset+1)+" · "+$0.element.date+" · "+$0.element.type}.joined(separator:"\n")}
+        else if let p=summaryAnswerBasis {range="已授权汇总指标 · "+(p.fields["from"] ?? "")+" 至 "+(p.fields["until"] ?? "")}
+        else {return nil}
+        return range+"\n"+receipt.claims[index].basis
+    }
     struct DetailRow:Codable,Equatable,Sendable {
         let date,currency,type,amount:String
+        var answer_protocol="CNFA0001"
+        var facts=[AnswerEvidence.Fact]()
     }
     struct DetailCandidate:Identifiable,Sendable {let id:String;let row:DetailRow}
     struct DetailAdapter:Sendable {
@@ -4553,7 +4593,7 @@ extension FinanceService {
     final class DetailPreview:Sendable {
         let provider,from,until:String
         let purpose="解释明确选中的必要流水"
-        let fields=["date","currency","type","amount"]
+        let fields=["date","currency","type","amount","answer_protocol","facts.ref","facts.field","facts.currency","facts.amount_minor"]
         let rows:[DetailRow]
         fileprivate let selection:[String]
         fileprivate let grant:DetailSendGrant
@@ -4573,7 +4613,8 @@ extension FinanceService {
             return adapter.isolated && !adapter.provider.isEmpty && adapter.provider.utf8.count<=100
         }) == true
     }
-    func revokeDetailInference() {
+    func revokeDetailInference(preservingAnswer:Bool=false) {
+        if !preservingAnswer {clearAnswerReceipt()}
         detailReadGrant=nil;detailSendGrant=nil;detailDraft=nil;detailFlight=nil
     }
     private func checkedDetailRead(_ grant:DetailReadGrant) throws -> DetailAdapter {
@@ -4682,7 +4723,7 @@ extension FinanceService {
             .sorted{($0.business_date,$0.id)<($1.business_date,$1.id)}
             .map{DetailCandidate(id:$0.id,row:try detailRow($0,ledger:ledger))}
         guard candidates.count==selected.count else {throw FinanceError.stale}
-        let preview=DetailPreview(provider:adapter.provider,from:from,until:until,rows:candidates.map(\.row),selection:selected,
+        let preview=DetailPreview(provider:adapter.provider,from:from,until:until,rows:candidates.enumerated().map {index,item in var row=item.row;row.facts=[AnswerEvidence.Fact(ref:"f"+String(index+1),field:"row_"+String(index+1)+"_"+row.type,currency:row.currency,amount_minor:row.amount)];return row},selection:selected,
             grant:grant,revision:journal.history.count,stamp:fileStamp,feedStamp:inboxStamp,expires:now().advanced(by:.seconds(300)))
         _ = try checkedDetailSend(grant)
         detailDraft=preview
@@ -4705,13 +4746,15 @@ extension FinanceService {
     func confirmDetailInferenceFromNativeView(_ preview:DetailPreview) async throws -> String {
         guard preview === detailDraft,detailFlight==nil else {throw FinanceError.denied}
         detailDraft=nil;detailFlight=preview
-        defer{if detailFlight === preview {revokeDetailInference()}}
+        defer{if detailFlight === preview {revokeDetailInference(preservingAnswer:true)}}
         do {
             let adapter=try checkDetailFlight(preview)
             let text=try await adapter.explain(preview.rows)
             _ = try checkDetailFlight(preview)
-            guard !text.isEmpty,text.utf8.count<=8192 else {throw FinanceError.invalid}
-            return text
+            let claims=try AnswerEvidence.parse(text,facts:preview.rows.flatMap(\.facts))
+            clearAnswerReceipt();detailAnswerBasis=preview
+            let receipt=AnswerReceipt(claims);answerReceipt=receipt
+            return receipt.text
         } catch {throw FinanceError.denied}
     }
 
@@ -4720,6 +4763,7 @@ extension FinanceService {
         let isolated: Bool
         let inferenceAllowed: Bool
         let explain: @Sendable ([String: String]) async throws -> String
+        let id=UUID()
     }
 
     enum Metric: String, CaseIterable, Sendable {
@@ -4735,12 +4779,16 @@ extension FinanceService {
         let provider = "本机隔离测试适配器"
         let purpose = "解释区间收支"
         let fields: [String: String]
+        let facts:[AnswerEvidence.Fact]
+        fileprivate let stamp:FileStamp
+        fileprivate let feedStamp:FileStamp
+        fileprivate let provider:UUID
         fileprivate let revision: Int
         fileprivate let expires: ContinuousClock.Instant
         fileprivate let grant: InferenceGrant
 
-        fileprivate init(_ fields: [String: String], grant: InferenceGrant, revision: Int, expires: ContinuousClock.Instant) {
-            self.fields = fields
+        fileprivate init(_ fields: [String: String], facts:[AnswerEvidence.Fact],stamp:FileStamp,feedStamp:FileStamp,provider:UUID,grant: InferenceGrant, revision: Int, expires: ContinuousClock.Instant) {
+            self.fields = fields;self.facts=facts;self.stamp=stamp;self.feedStamp=feedStamp;self.provider=provider
             self.grant = grant
             self.revision = revision
             self.expires = expires
@@ -4751,7 +4799,8 @@ extension FinanceService {
         if preview === explanationDraft || preview === explanationFlight { revokeInference() }
     }
 
-    func revokeInference() {
+    func revokeInference(preservingAnswer:Bool=false) {
+        if !preservingAnswer {clearAnswerReceipt()}
         inferenceGrant = nil
         explanationDraft = nil
         explanationFlight = nil
@@ -4785,7 +4834,10 @@ extension FinanceService {
             }
         }
         return try session.authorized {
-            let preview = ExplanationPreview(fields, grant: grant, revision: book.history.count,
+            let facts=metrics.sorted{$0.rawValue<$1.rawValue}.enumerated().map {index,metric in AnswerEvidence.Fact(ref:"f"+String(index+1),field:metric.rawValue,currency:book.ledger.currency.rawValue,amount_minor:fields[metric.rawValue]!)}
+            fields["answer_protocol"]="CNFA0001"
+            fields["facts"]=String(decoding:try JSONEncoder().encode(facts),as:UTF8.self)
+            let preview = ExplanationPreview(fields,facts:facts,stamp:fileStamp,feedStamp:inboxStamp,provider:explanationAdapter!.id,grant: grant, revision: book.history.count,
                                              expires: now().advanced(by: .seconds(300)))
             explanationDraft = preview
             return preview
@@ -4793,12 +4845,13 @@ extension FinanceService {
     }
 
     private func checkExplanation(_ preview: ExplanationPreview) throws -> ExplanationAdapter {
-        try session.authorized {
+        _ = try snapshot()
+        return try session.authorized {
             guard !Task.isCancelled, preview === explanationFlight,
                   preview.grant === inferenceGrant, preview.grant.summary === summaryGrant,
                   preview.grant.summary.book == state?.bookID, preview.revision == state?.history.count,
-                  preview.expires > now(), let adapter = explanationAdapter,
-                  adapter.isolated, adapter.inferenceAllowed else { throw FinanceError.denied }
+                  preview.expires > now(),preview.stamp==fileStamp,preview.feedStamp==inboxStamp,let adapter = explanationAdapter,
+                  adapter.isolated, adapter.inferenceAllowed,adapter.id==preview.provider else { throw FinanceError.denied }
             return adapter
         }
     }
@@ -4807,12 +4860,15 @@ extension FinanceService {
         guard preview === explanationDraft else { throw FinanceError.denied }
         explanationDraft = nil
         explanationFlight = preview
-        defer { if explanationFlight === preview { revokeInference() } }
+        defer { if explanationFlight === preview { revokeInference(preservingAnswer:true) } }
         do {
             let adapter = try checkExplanation(preview)
             let text = try await adapter.explain(preview.fields)
             _ = try checkExplanation(preview)
-            return text
+            let claims=try AnswerEvidence.parse(text,facts:preview.facts)
+            clearAnswerReceipt();summaryAnswerBasis=preview
+            let receipt=AnswerReceipt(claims);answerReceipt=receipt
+            return receipt.text
         } catch { throw FinanceError.denied }
     }
 }

@@ -13,7 +13,7 @@ struct DetailInferenceView:View {
     @State private var selected=Set<String>()
     @State private var offset=0
     @State private var preview:FinanceService.DetailPreview?
-    @State private var answer=""
+    @State private var receipt:FinanceService.AnswerReceipt?
     @State private var message=""
     @State private var running=false
     @State private var generation=UUID()
@@ -32,7 +32,7 @@ struct DetailInferenceView:View {
                         ForEach(candidates) {item in
                             Toggle(isOn:Binding(get:{selected.contains(item.id)},set:{on in
                                 if let preview {Task {await service.cancelDetailPreview(preview)}}
-                                preview=nil;answer=""
+                                preview=nil;receipt=nil
                                 if on {if selected.count<20 {selected.insert(item.id)}} else {selected.remove(item.id)}
                             })) {Text(item.row.date+" · "+item.row.currency+" · "+item.row.type+" · "+item.row.amount)}.frame(minHeight:48).disabled(running)
                         }
@@ -47,6 +47,7 @@ struct DetailInferenceView:View {
                             ForEach(preview.rows.indices,id:\.self) {index in
                                 let row=preview.rows[index]
                                 Text(row.date+" · "+row.currency+" · "+row.type+" · "+row.amount)
+                                Text("CNFA0001 · "+row.facts.map{$0.ref+" / "+$0.field+" / "+$0.currency+" / "+$0.amount_minor}.joined(separator:"，"))
                             }
                             Button("确认仅发送以上字段") {confirm(preview)}.frame(minHeight:48).disabled(running)
                         } else {
@@ -55,7 +56,7 @@ struct DetailInferenceView:View {
                     }
                     Button("取消并清除本次内容") {clear()}.frame(minHeight:48)
                     if !message.isEmpty {Text(message)}
-                    if !answer.isEmpty {Text(answer).textSelection(.disabled)}
+                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt)}
                 }
             }
         }
@@ -73,7 +74,7 @@ struct DetailInferenceView:View {
     private func valid(_ ticket:UUID)->Bool {ticket==generation && !model.hidden && !model.locked && !Task.isCancelled}
     private func run(_ action:@escaping @MainActor (UUID) async throws -> Void) {
         work?.cancel();generation=UUID();let ticket=generation
-        running=true;message="";answer=""
+        running=true;message="";receipt=nil
         work=Task { @MainActor in
             do {try await action(ticket)} catch {if valid(ticket){message="本次读取或发送未完成，请检查授权并重新选择。"}}
             if ticket==generation {running=false}
@@ -82,7 +83,7 @@ struct DetailInferenceView:View {
     private func clear() {
         generation=UUID();work?.cancel();work=nil;running=false
         if let read {Task {await service.cancelDetailRead(read)}}
-        read=nil;preview=nil;candidates=[];selected=[];answer="";message="";offset=0
+        read=nil;preview=nil;candidates=[];selected=[];receipt=nil;message="";offset=0
     }
     private func load() {
         run {ticket in
@@ -114,9 +115,9 @@ struct DetailInferenceView:View {
     }
     private func confirm(_ preview:FinanceService.DetailPreview) {
         run {ticket in
-            let text=try await service.confirmDetailInferenceFromNativeView(preview)
+            _ = try await service.confirmDetailInferenceFromNativeView(preview)
             guard valid(ticket) else{return}
-            self.preview=nil;read=nil;candidates=[];selected=[];answer=text
+            self.preview=nil;read=nil;candidates=[];selected=[];receipt=await service.currentAnswerReceipt()
         }
     }
 }

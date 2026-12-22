@@ -17,7 +17,7 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
     }
     private actor Recorder {
         var calls=[[FinanceService.DetailRow]]()
-        func answer(_ rows:[FinanceService.DetailRow])->String {calls.append(rows);return "synthetic private explanation"}
+        func answer(_ rows:[FinanceService.DetailRow])->String {calls.append(rows);return #"["CNFA0001",[["value",["f1"]]]]"#}
     }
     private enum PrivateFault:Error {case failed(String)}
     private actor Gate {
@@ -78,13 +78,17 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
         XCTAssertEqual(preview.rows.count,2)
         XCTAssertEqual(preview.provider,"synthetic provider")
         let result=try await service.confirmDetailInferenceFromNativeView(preview)
-        XCTAssertEqual(result,"synthetic private explanation")
+        XCTAssertTrue(result.contains(preview.rows[0].amount))
+        let currentReceipt=await service.currentAnswerReceipt()
+        let receipt=try XCTUnwrap(currentReceipt)
+        let basis=await service.answerBasis(receipt,index:0)
+        XCTAssertTrue(basis?.contains("f1") == true)
         do {_ = try await service.confirmDetailInferenceFromNativeView(preview);XCTFail("replayed send")}catch{}
         let calls=await recorder.calls
         XCTAssertEqual(calls.count,1)
         let encoded=try JSONEncoder().encode(calls[0])
-        let rows=try XCTUnwrap(JSONSerialization.jsonObject(with:encoded) as? [[String:String]])
-        XCTAssertTrue(rows.allSatisfy{Set($0.keys)==["date","currency","type","amount"]})
+        let rows=try XCTUnwrap(JSONSerialization.jsonObject(with:encoded) as? [[String:Any]])
+        XCTAssertTrue(rows.allSatisfy{Set($0.keys)==["date","currency","type","amount","answer_protocol","facts"]})
         XCTAssertFalse(String(decoding:encoded,as:UTF8.self).contains("detail-secret-note"))
         XCTAssertTrue(ids.allSatisfy{!String(decoding:encoded,as:UTF8.self).contains($0)})
     }
