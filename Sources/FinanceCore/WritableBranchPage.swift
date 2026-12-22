@@ -448,6 +448,11 @@ struct BranchEntryPage: View {
                     Button("预览来源复核，填 来源组=0 撤回") { Task { await run(source:true) } }.frame(minHeight:48)
                     if let available {
                         let graph=available.view
+                        if graph.options.count>24 {
+                            LinkedDecisionReview(graph:graph,restored:true,selected:$selected) { group in
+                                Task { await run(choose:group) }
+                            }
+                        } else {
                         ForEach(graph.options.keys.sorted(),id:\.self) { id in
                             let group=graph.linked(id)
                             Text("对象 "+id)
@@ -461,6 +466,7 @@ struct BranchEntryPage: View {
                                 Button("预览本组 \(group.count) 项") { Task { await run(choose:group) } }
                                     .disabled(!group.isSubset(of:Set(selected.keys))).frame(minHeight:48)
                             }
+                        }
                         }
                     }
                 }

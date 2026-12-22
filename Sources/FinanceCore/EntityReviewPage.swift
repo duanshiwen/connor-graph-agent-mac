@@ -1,6 +1,75 @@
 #if FINANCE_ISOLATED_TESTS && canImport(SwiftUI)
 import SwiftUI
 
+struct LinkedDecisionReview:View {
+    let graph:EntityStream
+    let restored:Bool
+    @Binding var selected:[String:String]
+    let preview:(Set<String>)->Void
+
+    private var roots:[String] {
+        var result=[String]()
+        var covered=Set<String>()
+        for id in graph.conflicts.sorted() where !covered.contains(id) {
+            let group=graph.linked(id)
+            guard !group.isEmpty else { continue }
+            covered.formUnion(group)
+            result.append(id)
+        }
+        return result
+    }
+
+    var body:some View {
+        ForEach(roots,id:\.self) { id in
+            DecisionPage(graph:graph,restored:restored,ids:graph.linked(id).sorted(),selected:$selected,preview:preview)
+        }
+    }
+
+    private struct DecisionPage:View {
+        let graph:EntityStream
+        let restored:Bool
+        let ids:[String]
+        @Binding var selected:[String:String]
+        let preview:(Set<String>)->Void
+        @State private var offset=0
+        var body:some View {
+            let start=offset<ids.count ? offset : 0
+            let page=Array(ids.dropFirst(start).prefix(24))
+            let single=page.filter { graph.heads[$0]?.count==1 }
+            let count=ids.filter { selected[$0] != nil }.count
+            Text("本组已选 \(count) / \(ids.count) 项 · 第 \(start+1)–\(start+page.count) 项")
+            ForEach(page,id:\.self) { id in
+                Text("对象 "+id)
+                ForEach(graph.heads[id] ?? [],id:\.self) { op in
+                    if let cell=graph.options[id]?[op] {
+                        Text(graph.choiceDetail(id,candidate:cell,restored:restored)).textSelection(.enabled)
+                        Button((selected[id]==op ? "已选择 ":"选择 ")+op) { selected[id]=op }.frame(minHeight:48)
+                        if !restored && ids.count<=24 && ids.allSatisfy({ graph.options[$0]?[op] != nil }) {
+                            Button("预览整组 "+op) {
+                                for key in ids { selected[key]=op }
+                                preview(Set(ids))
+                            }.frame(minHeight:48)
+                        }
+                    }
+                }
+            }
+            if ids.count>24 {
+                if !single.isEmpty {
+                    Button("已核对本页 \(single.count) 个唯一版本") {
+                        for id in single { selected[id]=graph.heads[id]?.first }
+                    }.frame(minHeight:48)
+                }
+                HStack {
+                    Button("上一页") { offset=start-24 }.disabled(start==0).frame(minHeight:48)
+                    Button("下一页") { offset=start+24 }.disabled(start+24>=ids.count).frame(minHeight:48)
+                }.buttonStyle(.borderless)
+            }
+            Button("预览本组 \(ids.count) 项") { preview(Set(ids)) }
+                .disabled(count != ids.count).frame(minHeight:48)
+        }
+    }
+}
+
 struct SplitCorrectionRows: View {
     let graph:EntityStream
     let primary:String
@@ -905,7 +974,12 @@ struct EntityReviewPage: View {
                     Text("\(unit.rawValue) · 收入 \(unit.display(totals.income)) · 费用 \(unit.display(totals.expense))")
                     if let net = totals.netAssets { Text("净资产 \(unit.display(net))") }
                 }
-                groupedOptions(view)
+                if view.options.count>24 {
+                    LinkedDecisionReview(graph:view,restored:false,selected:$selected) { group in
+                        let choice=selected.filter { group.contains($0.key) }
+                        Task { await perform(choices:choice) }
+                    }
+                } else { groupedOptions(view) }
             }
             if notice==nil && pendingBatch==nil { Button("重新核验") { Task { await perform() } }.frame(minHeight: 48) }
         }.disabled(busy).task { await perform() }.onDisappear {
