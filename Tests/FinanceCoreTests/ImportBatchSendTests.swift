@@ -365,7 +365,57 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try EntityLedger(revised).totals.knownAssets,66)
         XCTAssertEqual(try revised.month("2024-03").operations.count,180)
         XCTAssertEqual(Set(selected.keys.compactMap { revised.values[$0]?.operation }).count,1)
+        try await checkConcurrentVoid(local,access,original:a,ids:selected.keys.sorted(),before:done,after:revised,key:rotated)
         print("Chain six-way passed")
+    }
+
+    private func checkConcurrentVoid(_ local:FinanceService,_ access:ImportSendAccess,original:String,ids:[String],
+                                     before:EntityStream,after:EntityStream,key:SymmetricKey) async throws {
+        let cancel=try EntityEntry(kind:.void,original:original).edit(before,journal:seed)
+        let record=try FinanceRecord.seal(JSONEncoder().encode(cancel),owner:"42",epoch:"1",version:"2",key:key)
+        let page=FinanceInbox.Page(records:[.init(cursor:"183",deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)],
+                                   nextCursor:"183",highWater:"183",hasMore:false)
+        try await local.receivePage(scope:local.session.scope,after:"182",data:JSONEncoder().encode(page))
+        let blocked=try await local.inspectEntities(access)
+        XCTAssertEqual(blocked.history.count,181)
+        XCTAssertEqual(blocked.conflicts,[original])
+        XCTAssertEqual(blocked.linked(original),Set(ids))
+        var choices=[String:String]()
+        for id in ids {
+            XCTAssertEqual(blocked.values[id],before.values[id])
+            choices[id]=id==original ? cancel.op_id : after.values[id]?.operation
+        }
+        XCTAssertThrowsError(try blocked.combine([original:cancel.op_id],book:seed.bookID))
+        let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
+        let bytes=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
+        let folder=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let stage=try await lab.prepareGraphs([bytes],material:backup.material,template:seed)
+        try await lab.confirm(stage.token)
+        let list=try await lab.decisionList()
+        let review=try await lab.prepareLocalDecision(choices,displayed:list)
+        try await lab.confirmLocal(review.token)
+        try await lab.close()
+        let restored=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let copied=try await restored.decisionList()
+        XCTAssertEqual(try EntityLedger(copied.view).totals.knownAssets,108)
+        try await restored.close()
+        let draft=try await local.prepareCombined(choices,displayed:blocked,access:access)
+        _=try await local.confirmEntity(draft.ticket,access:access)
+        let settled=try await local.inspectEntities(access)
+        XCTAssertEqual(settled.history.count,182)
+        XCTAssertTrue(settled.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(settled).totals.knownAssets,108)
+        for snapshot in [blocked,settled] {
+            let records=try snapshot.history.values.map { try JSONEncoder().encode($0) }
+            for batch in [records,Array(records.reversed()),records+records] {
+                let replay=try EntityStream.replay(batch,book:seed.bookID)
+                XCTAssertEqual(replay.values,snapshot.values)
+                XCTAssertEqual(replay.heads,snapshot.heads)
+                XCTAssertEqual(replay.conflicts,snapshot.conflicts)
+            }
+        }
+        print("Concurrent void and four linked corrections passed")
     }
 
     private func fourCorrections(_ view:EntityStream,ids:[String]) throws -> [EntityEntry] {
