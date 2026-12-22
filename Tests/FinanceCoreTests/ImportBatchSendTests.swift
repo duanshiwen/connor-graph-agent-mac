@@ -1420,6 +1420,39 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try blocked.combine(chosen,book:book))
     }
 
+    func testAliasOnlyLinksDoNotCreateNewPaymentClaimOrProof() throws {
+        let book=seed.bookID
+        var packets=[Data]()
+        func read() throws -> EntityStream { try EntityStream.replay(Array(packets.reversed()),book:book) }
+        func add(_ edit:EntityStream.Edit) throws { packets.append(try JSONEncoder().encode(edit)) }
+        try add(EntityEntry(kind:.setup).edit(read(),journal:seed))
+        var payment=try EntityEntry(kind:.expense,date:"2024-02-29",funding:"bank",other:"food",minor:"30").edit(read(),journal:seed)
+        payment.op_id="ffffffff-ffff-4fff-8fff-fffffffffff1"
+        try add(payment)
+        var advance=try EntityEntry(kind:.transfer,date:"2024-02-29",funding:"bank",other:"cash",minor:"50").edit(read(),journal:seed)
+        advance.op_id="ffffffff-ffff-4fff-8fff-fffffffffff2"
+        try add(advance)
+        let id=payment.affected_ids[0],claim=advance.affected_ids[0],proof=Data([1,2,3])
+        let terms=["rent","2024-02","29","30"]
+        try add(EntityDue.revise(read(),terms+["open"]))
+        try add(EntityDue.revise(read(),terms+["paid",id]))
+        try add(EntityProof.change(read(),id,bytes:proof))
+        try add(EntityLedger.link(read(),advance:claim,repayments:[]))
+        payment.op_id="00000000-0000-4000-8000-000000000001"
+        advance.op_id="00000000-0000-4000-8000-000000000002"
+        try add(payment)
+        try add(advance)
+        let current=try read()
+        let ledger=try EntityLedger(current)
+        XCTAssertEqual(ledger.dues.values.first?.suspended,false)
+        XCTAssertEqual(ledger.proofs.values.first?.stale,false)
+        XCTAssertNotNil(ledger.claims[claim])
+        XCTAssertThrowsError(try EntityDue.revise(current,terms+["paid",id]))
+        XCTAssertThrowsError(try EntityProof.change(current,id,bytes:proof))
+        XCTAssertThrowsError(try EntityLedger.link(current,advance:claim,repayments:[]))
+        XCTAssertNoThrow(try EntityLedger.link(current,advance:claim,repayments:nil))
+    }
+
     func testSavingAliasesPreserveReservationOnlyWithoutNewActivity() throws {
         let book=seed.bookID
         var packets=[Data]()
@@ -1433,6 +1466,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         income.op_id="00000000-0000-4000-8000-000000000001"
         try add(income)
         XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,false)
+        XCTAssertThrowsError(try EntitySaving.revise(read(),"bank","330",["reserve","100"]))
+        XCTAssertNoThrow(try EntitySaving.revise(read(),"bank","330",["reserve","110"]))
         try add(EntityEntry(kind:.expense,date:"2024-03-01",funding:"bank",other:"food",minor:"1").edit(read(),journal:seed))
         try add(EntityEntry(kind:.income,date:"2024-03-01",funding:"bank",other:"salary",minor:"1").edit(read(),journal:seed))
         XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,true)

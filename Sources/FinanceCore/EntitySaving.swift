@@ -78,7 +78,7 @@ struct EntitySaving: Sendable, Equatable {
         let fields=[account,currency,balance,deps.joined(separator:",")]+goals
         let raw=try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
         let item=try EntitySaving(view.bookID,id,raw)
-        guard view.values[id]?.value != raw,goals.isEmpty ? parents.count==1 : item.matches(view,ledger)
+        guard try !view.sameAssociation(id,fields),goals.isEmpty ? parents.count==1 : item.matches(view,ledger)
         else { throw FinanceError.invalid }
         return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:financeID(),command_id:financeID(),
             kind:"entity.write",affected_ids:[id],parents:parents,dependencies:deps,

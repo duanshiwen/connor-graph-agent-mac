@@ -44,7 +44,7 @@ struct EntityProof: Sendable {
         }
         let raw=try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
         let parents=view.heads[id] ?? []
-        guard view.values[id]?.value != raw else { throw FinanceError.duplicate }
+        guard try !view.sameAssociation(id,fields) else { throw FinanceError.duplicate }
         return .init(schema_version:"1",rules_version:"1",book_id:view.bookID,op_id:financeID(),command_id:financeID(),
                      kind:"entity.write",affected_ids:[id],parents:parents,dependencies:Array(fields.dropFirst(3)),
                      body:.init(changes:[[id,"proof",parents.joined(separator:","),raw]]))

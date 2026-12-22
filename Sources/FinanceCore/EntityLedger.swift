@@ -1,6 +1,30 @@
 #if FINANCE_ISOLATED_TESTS
 import Foundation
 
+extension EntityStream {
+    // Compare references locally. Historical payloads retain their original operation IDs.
+    func sameAssociation(_ id:String,_ candidate:[String]) throws -> Bool {
+        guard let previous=values[id] else { return false }
+        func normalized(_ input:[String]) -> [String] {
+            var fields=input
+            func root(_ op:String) -> String { aliases[op] ?? op }
+            switch previous.kind {
+            case "claim":
+                for index in stride(from:1,to:fields.count,by:2) { fields[index]=root(fields[index]) }
+            case "saving" where fields.count>=4:
+                fields[3]=fields[3].split(separator:",").map { root(String($0)) }.sorted().joined(separator:",")
+            case "proof" where fields.count==4, "due" where fields.count==7:
+                let index=fields.count-1
+                fields[index]=root(fields[index])
+            default: break
+            }
+            return fields
+        }
+        let original=try JSONDecoder().decode([String].self,from:Data(previous.value.utf8))
+        return normalized(original)==normalized(candidate)
+    }
+}
+
 struct EntityDue: Sendable, Equatable {
     let fields:[String]
     let date,end:String
@@ -34,7 +58,7 @@ struct EntityDue: Sendable, Equatable {
         _=try EntityDue(view.bookID,key,value)
         let parents=view.heads[key] ?? []
         if let old=view.values[key] {
-            guard old.value != value,try EntityDue(view.bookID,key,old.value).fields.prefix(4)==f.prefix(4) else { throw FinanceError.invalid }
+            guard try !view.sameAssociation(key,f),try EntityDue(view.bookID,key,old.value).fields.prefix(4)==f.prefix(4) else { throw FinanceError.invalid }
         } else if f[4] != "open" { throw FinanceError.invalid }
         let op=financeID()
         var next=view
@@ -165,7 +189,7 @@ struct EntityLedger: Sendable {
             fields = [advance]
         }
         let value = try PostingDigests.entityCanonical(JSONEncoder().encode(fields))
-        guard view.values[key]?.value != value else { throw FinanceError.duplicate }
+        guard try !view.sameAssociation(key,fields) else { throw FinanceError.duplicate }
         let op = financeID()
         var next = view
         next.values[key] = .init(kind:"claim",value:value,operation:op)
