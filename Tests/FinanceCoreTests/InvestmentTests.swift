@@ -47,6 +47,8 @@ final class InvestmentTests: XCTestCase {
         let state=try await service.snapshot()
         let restored=try BackupSummary(journal:state.verifiedReplay(),sourceAvailable:false,epoch:"1",olderEpoch:false)
         XCTAssertEqual(restored.missingDocuments,[file.id])
+        try state.verifyFillDocuments([file.id:data])
+        XCTAssertThrowsError(try state.verifyFillDocuments([file.id:Data("substitute".utf8)]))
         XCTAssertEqual(restored.positions.first?.realized,620)
         do {
             _=try await service.selectedTrade(file.id,line:4,account:"broker",cash:"cash",income:"gain")

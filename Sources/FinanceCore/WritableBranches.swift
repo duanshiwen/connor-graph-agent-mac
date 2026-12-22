@@ -678,6 +678,7 @@ actor WritableBranches {
         }
         let backup=try JSONDecoder().decode(AppleBackup.self,from:payload)
         let summary = try backup.inspect(scope: session.scope)
+        try backup.journal.verifyFillDocuments(documents)
         guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
               backup.journal.bookID == book else { throw FinanceError.denied }
         var evidence=backup.frozen

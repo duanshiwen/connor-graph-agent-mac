@@ -56,6 +56,7 @@ struct RestoreStore {
 
     func seal(_ journal: Journal, epoch: String, material: String, id: String, originals: [String: Data]? = nil, frozen: FrozenEntityEvidence? = nil, archiveDigest: Data? = nil) throws -> Data {
         let (key, context) = try derive(material, id: id)
+        try journal.verifyFillDocuments(originals ?? [:])
         let raw = try JSONEncoder().encode(Copy(originalEpoch: epoch, journal: journal, originals: originals, frozen: frozen, archiveDigest: archiveDigest))
         guard raw.count <= Self.limit - 28,
               let sealed = try AES.GCM.seal(raw, using: key, authenticating: context).combined else {
@@ -92,6 +93,7 @@ struct RestoreStore {
         guard let epoch = Int64(copy.originalEpoch), let current = Int64(scope.epoch),
               epoch > 0, epoch <= current else { throw FinanceError.denied }
         if copy.originals != nil, copy.journal.bookID != book { throw FinanceError.denied }
+        try copy.journal.verifyFillDocuments(copy.originals ?? [:])
         let replay = try copy.journal.verifiedReplay()
         var summary = try BackupSummary(journal: replay, sourceAvailable: false, epoch: copy.originalEpoch,
                                         olderEpoch: epoch < current, originalIDs: copy.originals?.keys.sorted())
