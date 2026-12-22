@@ -515,6 +515,8 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(disputed.history.count,189)
         XCTAssertEqual(disputed.conflicts,Set(winner.affected_ids))
         for id in winner.affected_ids { XCTAssertEqual(disputed.heads[id]?.count,6) }
+        let ids=winner.affected_ids
+        XCTAssertThrowsError(try disputed.combine([ids[0]:edits[0].op_id,ids[1]:edits[1].op_id],book:seed.bookID))
         let choice=Dictionary(uniqueKeysWithValues:winner.affected_ids.map { ($0,winner.op_id) })
         let decision=try await local.prepareCombined(choice,displayed:disputed,access:access)
         _=try await local.confirmEntity(decision.ticket,access:access)
@@ -523,6 +525,30 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(done.conflicts.isEmpty)
         XCTAssertEqual(try EntityLedger(done).totals.knownAssets,184)
         print("Budget peers six-way passed")
+    }
+
+    private func checkCompetingAmount(_ basis:EntityStream,after:EntityStream,posting:String,budget:String) throws {
+        let other=EntityEntry(kind:.amend,other:"fees=10,food=29",minor:"39",original:posting)
+        let change=try other.edit(basis,journal:seed)
+        var raw=try after.history.values.map { try JSONEncoder().encode($0) }
+        raw.append(try JSONEncoder().encode(change))
+        let fork=try EntityStream.replay(Array(raw.reversed())+raw,book:seed.bookID)
+        XCTAssertEqual(fork.conflicts,[posting])
+        XCTAssertEqual(fork.linked(posting),[posting,budget])
+        XCTAssertEqual(fork.heads[budget]?.count,1)
+        XCTAssertEqual(fork.values[budget]?.value,basis.values[budget]?.value)
+        XCTAssertThrowsError(try fork.combine([posting:change.op_id],book:seed.bookID))
+        let retained=try XCTUnwrap(after.values[budget]?.operation)
+        let choice=try fork.combine([posting:change.op_id,budget:retained],book:seed.bookID)
+        try fork.requireReviewedChoice(choice)
+        raw.append(try JSONEncoder().encode(choice))
+        let done=try EntityStream.replay(raw,book:seed.bookID)
+        XCTAssertEqual(try EntityLedger(done).totals.knownAssets,145)
+        let later=try EntityEntry.budget(done,book:seed.bookID,fields:["food","2024-02","positive","80","181","123"])
+        raw.append(try JSONEncoder().encode(later))
+        let advanced=try EntityStream.replay(raw,book:seed.bookID)
+        XCTAssertEqual(try EntityLedger(advanced).totals.knownAssets,145)
+        XCTAssertEqual(advanced.values[posting],done.values[posting])
     }
 
     private func checkBudgetVoid(_ local:FinanceService,access:ImportSendAccess,rotated:SymmetricKey,base:EntityStream) async throws {
@@ -540,6 +566,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let next=try await local.inspectEntities(access)
         XCTAssertEqual(next.history.count,184)
         XCTAssertEqual(try EntityLedger(next).totals.knownAssets,184)
+        try checkCompetingAmount(basis,after:next,posting:tx.id,budget:id)
         let record=try FinanceRecord.seal(JSONEncoder().encode(peer),owner:"42",epoch:"1",version:"2",key:rotated)
         let page=FinanceInbox.Page(records:[.init(cursor:"188",deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)],
                                    nextCursor:"188",highWater:"188",hasMore:false)

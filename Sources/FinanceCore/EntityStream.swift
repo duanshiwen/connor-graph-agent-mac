@@ -504,7 +504,7 @@ struct EntityStream: Equatable, Sendable {
         let selected=Set(edit.affected_ids)
         guard edit.dependencies.isEmpty,!selected.isDisjoint(with:conflicts),
               let first=edit.affected_ids.first,linked(first)==selected else { throw FinanceError.stale }
-        let postings=edit.body.changes.filter { $0[1]=="posting" }
+        let postings=edit.body.changes.filter { $0[1]=="posting" || $0[1]=="budget" }
         for group in Dictionary(grouping:postings,by:{ $0[2] }).values where group.count>1 {
             guard let ids=heads[group[0][0]],ids.contains(where:{ op in
                 group.allSatisfy { options[$0[0]]?[op]?.value==$0[3] }
@@ -528,7 +528,7 @@ struct EntityStream: Equatable, Sendable {
             parents.formUnion(ids)
             changes.append([key,item.kind,ids.joined(separator: ","),item.value])
         }
-        let postings=changes.filter { $0[1]=="posting" }
+        let postings=changes.filter { $0[1]=="posting" || $0[1]=="budget" }
         for group in Dictionary(grouping:postings,by:{ $0[2] }).values {
             guard Set(group.compactMap { selected[$0[0]] }).count==1 else { throw FinanceError.stale }
         }
@@ -805,6 +805,18 @@ struct EntityStream: Equatable, Sendable {
                             })
                             else { throw FinanceError.invalid }
                         } else {
+                            if ops[id]!.body.changes.count==2 {
+                                guard let removal=ops[id]!.body.changes.first(where:{ $0[1]=="posting" }),
+                                      let entry=ops[root(removal[2])]?.body.changes.first(where:{ $0[0]==removal[0] }),
+                                      let parent=ps.first,let old=ops[parent]?.body.changes.first(where:{ $0[0]==row[0] }),
+                                      old[3] != row[3],
+                                      let prior=try JSONSerialization.jsonObject(with:Data(entry[3].utf8)) as? [Any],
+                                      prior.count==3,let items=prior[2] as? [[String]],items.count>=2,
+                                      let funding=items.last,funding[1].hasPrefix("-"),
+                                      items.dropLast().allSatisfy({ !$0[1].hasPrefix("-") }),
+                                      plan.category=="*" || items.dropLast().contains(where:{ $0[0]==plan.category })
+                                else { throw FinanceError.invalid }
+                            }
                             var types = [String]()
                             for ref in ops[id]!.dependencies.map(root) {
                                 let matches = ops[ref]!.body.changes.filter { EntityEntry.budgetRef($0[1],$0[3],scope: plan.category) }
