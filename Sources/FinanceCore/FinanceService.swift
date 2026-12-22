@@ -3923,6 +3923,11 @@ actor FinanceService {
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
+        #if FINANCE_ISOLATED_TESTS
+        if let link=mutation.originalLink,link.attaching {
+            guard try retirementState().forBlob(link.document).isEmpty else {throw FinanceError.denied}
+        }
+        #endif
         try prepareWithReview(mutation,review:nil)
     }
 
