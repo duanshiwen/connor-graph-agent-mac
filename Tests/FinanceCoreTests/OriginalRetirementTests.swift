@@ -12,6 +12,10 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         let kept=try OriginalRetirement.decode(JSONEncoder().encode(golden.local))
         XCTAssertTrue(OriginalRetirement.keep([kept],device:kept.device))
         for list in [[removed,kept],[kept,removed],[kept,removed,kept]] {XCTAssertFalse(OriginalRetirement.keep(list,device:kept.device))}
+        var registry=OriginalRetirement.State()
+        for marker in [kept,removed,kept] {try registry.add(marker)}
+        XCTAssertEqual(registry.markers.count,2)
+        XCTAssertFalse(OriginalRetirement.keep(registry.forBlob(kept.blob),device:kept.device))
         var bad=golden.delete;bad[1]="042"
         XCTAssertThrowsError(try OriginalRetirement.decode(JSONEncoder().encode(bad)))
         bad=golden.delete;bad[4]="00000000-0000-0000-0000-000000000000"

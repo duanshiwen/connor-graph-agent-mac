@@ -31,9 +31,7 @@ struct OriginalRetirement:Codable,Equatable,Sendable {
         var markers=[OriginalRetirement]()
         var pending=[Pending]()
         mutating func add(_ value:OriginalRetirement) throws {
-            if let previous=markers.first(where:{$0.command==value.command}) {
-                guard previous==value else {throw FinanceError.corrupt};return
-            }
+            if markers.contains(value) {return}
             markers.append(value)
         }
         func forBlob(_ id:String)->[OriginalRetirement] {markers.filter{$0.blob==id}}
