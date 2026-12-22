@@ -4,13 +4,42 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 test -d Sources/FinanceCore
 test -d Tests/FinanceCoreTests
-workspace="$(mktemp -d "${TMPDIR:-/tmp}/connor-finance.XXXXXXXX")"
-trap 'rm -rf -- "$workspace"' EXIT
-mkdir -p "$workspace/Sources" "$workspace/Tests"
-cp -R Sources/FinanceCore "$workspace/Sources/"
-cp -R Tests/FinanceCoreTests "$workspace/Tests/"
+umask 077
+jobs=${CONNOR_FINANCE_JOBS:-2}
+case "$jobs" in 1|2) ;; *) echo "Expected one or two finance jobs" >&2; exit 2 ;; esac
+platform=${CONNOR_FINANCE_PLATFORM:-${PWD##*/}}
+case "$platform" in
+    mac|connor-graph-agent-mac) platform=mac ;;
+    iOS-iPadOS|connor-graph-agent-iOS-iPadOS) platform=ios ;;
+    *) platform=local-$(printf '%s' "$PWD" | shasum -a 256 | cut -c1-16) ;;
+esac
+variant=debug
+if [[ "${CONNOR_FINANCE_OPTIMIZED:-0}" = 1 ]]; then variant=release; fi
+if [[ "${CONNOR_FINANCE_PERFORMANCE:-0}" = 1 ]]; then variant=performance; fi
+# A single advisory lock covers the source mirror, SwiftPM and both SDK checks.
+# Use the user's private temporary directory, never a global build or simulator cache.
+temp=$(getconf DARWIN_USER_TEMP_DIR)
+[[ -n "$temp" && -d "$temp" && -O "$temp" ]] || exit 2
+cache="${temp%/}/connor-finance-validation-v1"
+workspace="$cache/$platform-$variant"
+for directory in "$cache" "$workspace"; do
+    if ! mkdir -m 700 "$directory" 2>/dev/null; then
+        [[ -d "$directory" && -O "$directory" && ! -L "$directory" ]] || exit 2
+    fi
+done
+exec 9>>"$cache/validation.lock"
+# flock is attached to the open file description shared with this shell.
+# The kernel releases it on exit, including after an interrupted SSH session.
+/usr/bin/perl -e 'flock(STDIN, 2) or die "finance validation lock: $!"' <&9
+echo "FinanceCore $platform $variant jobs=$jobs"
+for tree in Sources/FinanceCore Tests/FinanceCoreTests; do
+    mkdir -p "$workspace/$tree"
+    [[ ! -L "$workspace/${tree%/*}" && ! -L "$workspace/$tree" ]] || exit 2
+    # Mirror only these generated inputs. Keep .build and unchanged file timestamps.
+    rsync -rc --delete "$tree/" "$workspace/$tree/"
+done
 cd "$workspace"
-cat > Package.swift <<'SWIFT'
+cat > Package.swift.next <<'SWIFT'
 // swift-tools-version: 6.0
 import PackageDescription
 let package = Package(
@@ -22,23 +51,30 @@ let package = Package(
     ]
 )
 SWIFT
-if [[ "${CONNOR_FINANCE_PERFORMANCE:-0}" = 1 ]]; then
-    swift test -c release -Xswiftc -enable-testing -Xswiftc -DFINANCE_ISOLATED_TESTS -Xswiftc -DFINANCE_PERFORMANCE --filter FinancePerformanceTests
+if cmp -s Package.swift.next Package.swift; then
+    rm -f Package.swift.next
+else
+    mv -f Package.swift.next Package.swift
+fi
+test_args=(--jobs "$jobs" -Xswiftc -DFINANCE_ISOLATED_TESTS)
+if [[ "$variant" != debug ]]; then test_args+=(-c release -Xswiftc -enable-testing); fi
+if [[ "$variant" = performance ]]; then
+    swift test "${test_args[@]}" -Xswiftc -DFINANCE_PERFORMANCE --filter FinancePerformanceTests
     exit 0
 fi
-if [[ "${CONNOR_FINANCE_OPTIMIZED:-0}" = 1 ]]; then
-    swift test -c release -Xswiftc -enable-testing -Xswiftc -DFINANCE_ISOLATED_TESTS
-else
-    swift test -Xswiftc -DFINANCE_ISOLATED_TESTS
+if [[ -n "${CONNOR_FINANCE_TEST_FILTER:-}" ]]; then
+    test_args+=(--filter "$CONNOR_FINANCE_TEST_FILTER")
 fi
+swift test "${test_args[@]}"
+if [[ "${CONNOR_FINANCE_CORE_ONLY:-0}" = 1 ]]; then exit 0; fi
 for sdk in iphoneos iphonesimulator; do
     target=arm64-apple-ios17.0
     if [[ $sdk = iphonesimulator ]]; then target=$target-simulator; fi
-    xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -emit-library -module-name FinanceCore -package-name FinanceCore \
+    xcrun --sdk "$sdk" swiftc -j "$jobs" -swift-version 6 -parse-as-library -emit-library -module-name FinanceCore -package-name FinanceCore \
         -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" Sources/FinanceCore/*.swift -o "$sdk.dylib"
     xcrun vtool -show-build "$sdk.dylib"
     # Exercise the protected branch and sync views in addition to the release module.
-    xcrun --sdk "$sdk" swiftc -swift-version 6 -parse-as-library -typecheck -DFINANCE_ISOLATED_TESTS \
+    xcrun --sdk "$sdk" swiftc -j "$jobs" -swift-version 6 -parse-as-library -typecheck -DFINANCE_ISOLATED_TESTS \
         -module-name FinanceCore -package-name FinanceCore -target "$target" \
         -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" Sources/FinanceCore/*.swift
     echo "Checked isolated finance views for $sdk"
