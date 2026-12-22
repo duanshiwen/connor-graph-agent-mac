@@ -28,6 +28,8 @@ for start in ["["," \n[ \t","\u{feff}["] {
     precondition(!FinanceAttachmentBoundary.allows(file))
     precondition(!FinanceAttachmentBoundary.allows(dir))
 }
+try Data(#"["CNF\u004d0001","synthetic-only"]"#.utf8).write(to:file)
+precondition(!FinanceAttachmentBoundary.allows(file))
 precondition(FinanceAttachmentBoundary.reservedName(root.appendingPathComponent("ConnorFinance/a.txt")))
 try FileManager.default.removeItem(at:file)
 try FileManager.default.createSymbolicLink(at:file,withDestinationURL:dir)

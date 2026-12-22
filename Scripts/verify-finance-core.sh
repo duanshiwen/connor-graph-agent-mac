@@ -32,6 +32,9 @@ exec 9>>"$cache/validation.lock"
 # The kernel releases it on exit, including after an interrupted SSH session.
 /usr/bin/perl -e 'flock(STDIN, 2) or die "finance validation lock: $!"' <&9
 echo "FinanceCore $platform $variant jobs=$jobs"
+if [[ "${CONNOR_FINANCE_CHECK_ATTACHMENTS:-0}" == 1 ]]; then
+    bash Scripts/verify-finance-attachment-boundary.sh
+fi
 for tree in Sources/FinanceCore Tests/FinanceCoreTests; do
     mkdir -p "$workspace/$tree"
     [[ ! -L "$workspace/${tree%/*}" && ! -L "$workspace/$tree" ]] || exit 2

@@ -24,7 +24,9 @@ enum FinanceAttachmentBoundary {
         let first=bytes.drop(while:{ [9,10,13,32].contains($0) })
         if first.first==91 {
             let field=first.dropFirst().drop(while:{ [9,10,13,32].contains($0) })
-            if field.starts(with:"\"CNFM0001\"".utf8) { return false }
+            if field.first==34,let end=field.dropFirst().firstIndex(of:34),
+               let tag=try? JSONDecoder().decode(String.self,from:Data(field[...end])),
+               tag.uppercased()=="CNFM0001" { return false }
         }
         let prefix=String(decoding:bytes.prefix(4),as:UTF8.self).lowercased()
         return !(extensions.contains(prefix) && bytes.prefix(8).suffix(4).allSatisfy { (48...57).contains($0) })
