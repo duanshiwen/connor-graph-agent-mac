@@ -66,6 +66,7 @@ struct DetailInferenceView:View {
         }
         .onChange(of:[from,until]) {_,_ in clear()}
         .onChange(of:journal.history.count) {_,_ in clear()}
+        .onChange(of:model.entityAccess.map{ObjectIdentifier($0)}) {_,_ in clear()}
         .onDisappear {clear()}
         .privacySensitive()
     }
@@ -85,7 +86,7 @@ struct DetailInferenceView:View {
     }
     private func load() {
         run {ticket in
-            let grant=try await service.authorizeDetailReadFromNativeView()
+            let grant=try await service.authorizeDetailReadFromNativeView(access:model.entityAccess)
             guard valid(ticket) else {await service.cancelDetailRead(grant);return}
             read=grant
             let rows=try await service.detailCandidates(grant,from:from,until:until)

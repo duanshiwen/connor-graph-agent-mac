@@ -272,5 +272,38 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         XCTAssertEqual(state.pending.count,1)
     }
 
+    func testRetirementAppliesPastUnknownOldKeyBusinessPrefix() async throws {
+        struct Sample:Decodable {let book:String;let operations:[EntityStream.Edit]}
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"entity-ledger-v1",withExtension:"json"))
+        let sample=try JSONDecoder().decode(Sample.self,from:Data(contentsOf:url))
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"],bookID:sample.book)
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"isolated",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let source=SymmetricKey(size:.bits256),master=SymmetricKey(size:.bits256),old=SymmetricKey(size:.bits256),current=SymmetricKey(size:.bits256)
+        let service=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source,testKey:master)
+        let document=try await service.prepareOriginal(Data("synthetic old local original".utf8))
+        try await service.confirmOriginal(document.id)
+        let peer=financeID()
+        let marker=OriginalRetirement(owner:"42",epoch:"1",book:sample.book,blob:document.id,action:"delete",device:peer,command:financeID())
+        let records=try [FinanceRecord.seal(JSONEncoder().encode(sample.operations[0]),owner:"42",epoch:"1",version:"1",key:old),
+            FinanceRecord.seal(marker.raw,owner:"42",epoch:"1",version:"2",key:current)]
+        let rows=try records.enumerated().map {index,record -> [String:Any] in
+            ["cursor":String(index+1),"deviceId":peer,"recordId":record.recordId,
+             "envelope":try JSONSerialization.jsonObject(with:JSONEncoder().encode(record.envelope))]
+        }
+        let access=ImportSendAccess(session:session,book:sample.book,signingKey:Data(repeating:2,count:32),enabled:true,version:2,keys:["2":current])
+        try await service.bindRetirementAccess(access)
+        try await service.receivePage(scope:scope,after:"0",data:JSONSerialization.data(withJSONObject:["records":rows,"nextCursor":"2","highWater":"2","hasMore":false]))
+        do{_ = try await service.readOriginal(document.id);XCTFail("old missing key blocked the later deletion")}catch{}
+        do{_ = try await service.inspectEntities(access);XCTFail("unknown old business key was ignored")}catch{}
+        let reopened=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source,testKey:master)
+        do{_ = try await reopened.readOriginal(document.id);XCTFail("old original revived after reopen")}catch{}
+        let state=try OriginalRetirement.Store(scope:scope,book:sample.book,source:source).read()
+        XCTAssertEqual(state.forBlob(document.id),[marker])
+    }
+
 }
 #endif

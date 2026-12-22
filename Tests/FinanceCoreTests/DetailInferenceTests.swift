@@ -124,5 +124,53 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
             }
         }
     }
+    func testEntityOnlyCurrentRowsAndFeedChangesAreBoundToDetailConsent() async throws {
+        struct Sample:Decodable {let book:String;let operations:[EntityStream.Edit]}
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"entity-ledger-v1",withExtension:"json"))
+        let sample=try JSONDecoder().decode(Sample.self,from:Data(contentsOf:url))
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"],bookID:sample.book)
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"isolated",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let permission=Permission(),recorder=Recorder(),content=SymmetricKey(size:.bits256)
+        let adapter=FinanceService.DetailAdapter(provider:"synthetic provider",isolated:true,permission:{permission.get()},explain:{await recorder.answer($0)})
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let service=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:SymmetricKey(size:.bits256),detail:adapter)
+        let access=ImportSendAccess(session:session,book:sample.book,signingKey:Data(repeating:2,count:32),enabled:true,version:1,keys:["1":content])
+        let peer=financeID()
+        func receive(_ edits:[EntityStream.Edit],after:Int) async throws {
+            let rows=try edits.enumerated().map {offset,edit -> [String:Any] in
+                let record=try FinanceRecord.seal(JSONEncoder().encode(edit),owner:"42",epoch:"1",version:"1",key:content)
+                return ["cursor":String(after+offset+1),"deviceId":peer,"recordId":record.recordId,
+                    "envelope":try JSONSerialization.jsonObject(with:JSONEncoder().encode(record.envelope))]
+            }
+            let cursor=String(after+edits.count)
+            try await service.receivePage(scope:scope,after:String(after),data:JSONSerialization.data(withJSONObject:["records":rows,"nextCursor":cursor,"highWater":cursor,"hasMore":false]))
+        }
+        try await receive(Array(sample.operations.prefix(2)),after:0)
+        let local=try await service.snapshot()
+        XCTAssertTrue(local.ledger.transactions.isEmpty)
+        do{_ = try await service.authorizeDetailReadFromNativeView();XCTFail("silently ignored entity feed")}catch{}
+        let read=try await service.authorizeDetailReadFromNativeView(access:access)
+        let rows=try await service.detailCandidates(read,from:"2024-02-01",until:"2024-03-01")
+        XCTAssertEqual(rows.count,3)
+        let target="00000000-0000-4000-8000-000000000210"
+        XCTAssertEqual(rows.first{$0.id==target}?.row.amount,"200")
+        let send=try await service.authorizeDetailSendFromNativeView(read)
+        let stale=try await service.previewDetailInference(send,from:"2024-02-01",until:"2024-03-01",selected:[target])
+        try await receive([sample.operations[2]],after:2)
+        do{_ = try await service.confirmDetailInferenceFromNativeView(stale);XCTFail("feed version changed before send")}catch{}
+        let read2=try await service.authorizeDetailReadFromNativeView(access:access)
+        let send2=try await service.authorizeDetailSendFromNativeView(read2)
+        let current=try await service.previewDetailInference(send2,from:"2024-02-01",until:"2024-03-01",selected:[target])
+        XCTAssertEqual(current.rows.map(\.amount),["210"])
+        _ = try await service.confirmDetailInferenceFromNativeView(current)
+        let calls=await recorder.calls
+        XCTAssertEqual(calls.count,1)
+        let raw=String(decoding:try JSONEncoder().encode(calls),as:UTF8.self)
+        XCTAssertFalse(raw.contains(target));XCTAssertFalse(raw.contains("bank"));XCTAssertFalse(raw.contains("food"))
+    }
+
 }
 #endif
