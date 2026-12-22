@@ -1,0 +1,73 @@
+#if FINANCE_ISOLATED_TESTS
+import Foundation
+
+/// Scheduling carries no plaintext and owns no device key. The isolated host
+/// must validate epoch and device membership on every pass, before any merge.
+@MainActor final class FinanceSyncScheduler {
+    enum Signal { case foreground, networkRestored, refresh, backgroundWindow }
+    struct Pipeline: Sendable {
+        let authorized: @Sendable () -> Bool
+        let validateDevice: @Sendable () async throws -> Void
+        let pull: @Sendable () async throws -> Void
+        let merge: @Sendable () async throws -> Void
+        let upload: @Sendable () async throws -> Void
+        let transient: @Sendable (any Error) -> Bool
+    }
+    private var task: Task<Void,Never>?
+    private var generation=UUID()
+    private(set) var paused=false
+    private(set) var running=false
+    private var pending=false
+    private let pipeline:Pipeline
+    init(_ pipeline:Pipeline) { self.pipeline=pipeline }
+    func stop() {
+        generation=UUID();pending=false;task?.cancel();task=nil;running=false
+    }
+    /// A new grant creates a new scheduler. An authentication failure cannot
+    /// be revived by connectivity, refresh, or a system background callback.
+    func signal(_ signal:Signal) {
+        guard !paused,pipeline.authorized() else { return }
+        if running { pending=true;return }
+        running=true
+        let token=generation
+        task=Task { [weak self] in
+            guard let self else{return}
+            defer { if self.generation==token {self.running=false;self.task=nil} }
+            var retries=0
+            repeat {
+                self.pending=false
+                do {
+                    try self.check(token)
+                    try await self.pipeline.validateDevice()
+                    try self.check(token)
+                    try await self.pipeline.pull()
+                    try self.check(token)
+                    try await self.pipeline.merge()
+                    try self.check(token)
+                    try await self.pipeline.upload()
+                    try self.check(token)
+                    try await self.pipeline.pull()
+                    try self.check(token)
+                    try await self.pipeline.merge()
+                    try self.check(token)
+                    retries=0
+                } catch is CancellationError { return }
+                catch {
+                    guard self.generation==token else{return}
+                    guard self.pipeline.authorized(),self.pipeline.transient(error),retries<3 else {
+                        self.paused=true;return
+                    }
+                    retries+=1
+                    do { try await Task.sleep(for:.milliseconds(Int.random(in:200...400)*(1 << retries))) }
+                    catch { return }
+                    self.pending=true
+                }
+            } while self.pending && self.generation==token
+        }
+    }
+    private func check(_ token:UUID) throws {
+        try Task.checkCancellation()
+        guard generation==token,pipeline.authorized() else {throw FinanceError.denied}
+    }
+}
+#endif

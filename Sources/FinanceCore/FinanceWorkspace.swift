@@ -41,6 +41,8 @@ final class FinanceViewModel {
     func lock() {
         guard !locked else { return }
         #if FINANCE_ISOLATED_TESTS
+        syncScheduler?.stop()
+        syncScheduler = nil
         sourceInputs = nil
         entityAccess = nil
         inboxAccess?.revoke()
@@ -355,6 +357,7 @@ final class FinanceViewModel {
     }
     var recoveryBranches: WritableBranches?
     var entityAccess: ImportSendAccess?
+    var syncScheduler:FinanceSyncScheduler?
     var inboxAccess:SyntheticInboxAccess?
     var noticeTransport: SyntheticFinancePull?
     var deliveryTransport: SyntheticFinancePull?
@@ -716,6 +719,9 @@ struct FinanceWorkspace: View {
         }
         .privacySensitive()
         .task { await model.refresh() }
+        #if FINANCE_ISOLATED_TESTS
+        .task { model.syncScheduler?.signal(.foreground) }
+        #endif
         .onChange(of: phase) { _, next in if next != .active { model.lock() } }
         .onDisappear { model.lock() }
     }
