@@ -653,6 +653,10 @@ struct EntityStream: Equatable, Sendable {
     }
 
     static func replay(_ packets: [Data], book: String) throws -> Self {
+        try replayCore(packets,book:book,checkWide:true)
+    }
+
+    private static func replayCore(_ packets: [Data], book: String, checkWide:Bool) throws -> Self {
         var view = Self(), all = [String:Edit](), commands = [String:Edit]()
         for raw in packets {
             try Task.checkCancellation()
@@ -849,6 +853,23 @@ struct EntityStream: Equatable, Sendable {
                     }
                     graph[row[0], default: [:]][id] = ps
                 }
+                if checkWide,let vote=ops[id],vote.affected_ids.count>64 {
+                    // Only the causal inputs were visible when this choice was approved.
+                    var past=Set<String>()
+                    var todo=Array(edges[id] ?? [])
+                    while let next=todo.popLast() {
+                        if past.insert(next).inserted { todo.append(contentsOf:edges[next] ?? []) }
+                    }
+                    let packets=try all.values.filter { past.contains(root($0.op_id)) }.map { try JSONEncoder().encode($0) }
+                    let before=try replayCore(packets,book:book,checkWide:false)
+                    guard before.values.values.contains(where:{ $0.kind=="preference" }),
+                          before.linked(vote.affected_ids[0])==Set(vote.affected_ids) else { throw FinanceError.invalid }
+                    let rows=vote.body.changes.map { [$0[0],$0[1],parents($0).map(root).sorted().joined(separator:","),$0[3]] }
+                    let normalized=Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:id,command_id:vote.command_id,
+                                        kind:vote.kind,affected_ids:vote.affected_ids,parents:vote.parents,dependencies:[],
+                                        body:.init(changes:rows))
+                    try before.requireReviewedChoice(normalized)
+                }
             }
             for next in children[id] ?? [] {
                 degrees[next]! -= 1
@@ -913,7 +934,9 @@ struct EntityStream: Equatable, Sendable {
         var linked = [String:Set<String>]()
         for op in frozen {
             guard let ids = ops[op]?.affected_ids, ids.count > 1 else { continue }
-            for key in ids { linked[key,default: []].formUnion(ids) }
+            let anchor=ids[0]
+            linked[anchor,default: []].formUnion(ids)
+            for key in ids.dropFirst() { linked[key,default: []].insert(anchor) }
         }
         for first in view.conflicts where view.components[first] == nil {
             var todo = [first], keys: Set<String> = [first]

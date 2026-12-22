@@ -1411,6 +1411,13 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let done=try EntityStream.replay([packet]+Array(fork.reversed())+[packet],book:book)
             XCTAssertTrue(done.conflicts.isEmpty)
             XCTAssertEqual(try EntityLedger(done).ledger.transactions.count,63-n)
+            var changed=vote.body.changes
+            let i=try XCTUnwrap(changed.firstIndex { $0[1]=="posting" })
+            changed[i][3]=try XCTUnwrap(basis.values[changed[i][0]]?.value)
+            let forged=EntityStream.Edit(schema_version:"1",rules_version:"1",book_id:book,op_id:vote.op_id,
+                command_id:vote.command_id,kind:vote.kind,affected_ids:vote.affected_ids,parents:vote.parents,
+                dependencies:[],body:.init(changes:changed))
+            XCTAssertThrowsError(try EntityStream.replay(fork+[JSONEncoder().encode(forged)],book:book))
         }
     }
 
