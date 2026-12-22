@@ -179,6 +179,8 @@ struct WalletImportView: View {
 struct WalletReviewView: View {
     @Bindable var model: FinanceViewModel
     let review: WalletReview
+    @State private var receiving=""
+    @State private var liability=""
 
     var body: some View {
         let rows = review.rows
@@ -198,7 +200,20 @@ struct WalletReviewView: View {
             }
             if !rows.refunds.isEmpty {
                 Section("待找原单 · 请核实到账后单独确认，本次不入账") {
+                    if let book=model.journal {
+                        Picker("实际到账资产",selection:$receiving) {
+                            Text("请选择").tag("")
+                            ForEach(book.ledger.accounts.keys.filter { book.ledger.accounts[$0] == .asset && !book.archived.contains($0) }.sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                        Picker("专用暂记负债",selection:$liability) {
+                            Text("请选择").tag("")
+                            ForEach(book.ledger.accounts.keys.filter { book.ledger.accounts[$0] == .liability && !book.archived.contains($0) }.sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                    }
                     ForEach(rows.refunds, id: \.key) { item in
+                        Button("只核对第 \(item.line) 行退款，放弃批量预览") {
+                            Task { await model.reviewDeposit(item,asset:receiving,liability:liability) }
+                        }.disabled(receiving.isEmpty || liability.isEmpty || model.busy).frame(minHeight:48)
                         LabeledContent("第 \(item.line) 行 · \(item.day)", value: model.money(item.amount))
                     }
                 }

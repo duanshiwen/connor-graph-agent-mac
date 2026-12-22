@@ -7,8 +7,10 @@ final class RefundHold: Codable, Sendable, Equatable {
     let receipt:String?
     let receiptVersion:String?
     let purchaseVersion:String?
+    let sourceProof:Data?
 
-    init(_ liability:String, receipt:String?=nil, receiptVersion:String?=nil, purchaseVersion:String?=nil) {
+    init(_ liability:String, receipt:String?=nil, receiptVersion:String?=nil, purchaseVersion:String?=nil,sourceProof:Data?=nil) {
+        self.sourceProof=sourceProof
         self.liability=liability
         self.receipt=receipt
         self.receiptVersion=receiptVersion
@@ -17,7 +19,7 @@ final class RefundHold: Codable, Sendable, Equatable {
 
     static func == (lhs:RefundHold,rhs:RefundHold) -> Bool {
         lhs.liability==rhs.liability && lhs.receipt==rhs.receipt &&
-            lhs.receiptVersion==rhs.receiptVersion && lhs.purchaseVersion==rhs.purchaseVersion
+            lhs.receiptVersion==rhs.receiptVersion && lhs.purchaseVersion==rhs.purchaseVersion && lhs.sourceProof==rhs.sourceProof
     }
 }
 
@@ -64,7 +66,8 @@ extension Journal {
         }
         guard !sync, mutation.changes.count==1,let change=mutation.changes.first,change.parent==nil,
               heads[change.txID]==nil,let row=change.replacement,let hold=row.refundHold,
-              row.initialLabelIDs==nil,row.strong_key==nil,row.note==nil,row.privateMerchant==nil,row.paymentChannel==nil,
+              row.initialLabelIDs==nil,(row.strong_key==nil && hold.sourceProof==nil ||
+                  hold.receipt==nil && row.strong_key?.utf8.count==64 && hold.sourceProof?.count==32),row.note==nil,row.privateMerchant==nil,row.paymentChannel==nil,
               ledger.accounts[hold.liability] == .liability,!unknown.contains(hold.liability),
               mutation==Mutation(requestID:mutation.requestID,bookID:bookID,currency:ledger.currency,changes:[change]),
               row.entries.count==2,row.entries[0].amount>0,row.entries[1].amount == -row.entries[0].amount

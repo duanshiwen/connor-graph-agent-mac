@@ -397,6 +397,22 @@ final class FinanceViewModel {
         }
     }
 
+    func reviewDeposit(_ item:StatementCSV.RefundCandidate,asset:String,liability:String) async {
+        guard !busy,!hidden,!locked,walletReview?.rows.refunds.contains(where:{ $0.key==item.key })==true else { return }
+        busy=true
+        defer { busy=false }
+        walletReview=nil
+        preview=nil
+        do {
+            let next=try await service.reviewWalletRefund(item.key,asset:asset,liability:liability)
+            guard !hidden,!locked else { await service.cancel();return }
+            message="只确认第 \(item.line) 行退款到账，负债将专用于暂记。其余明细需重新预览。"
+            preview=next
+        } catch {
+            if !locked { message="请核对实际到账账户及零期初专用负债，再重新预览。" }
+        }
+    }
+
     func review(_ mapping: WalletMapping) async {
         guard let selection = walletSelection, !busy, !locked, !hidden else { return }
         busy = true

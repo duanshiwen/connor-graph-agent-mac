@@ -26,6 +26,10 @@ extension StatementCSV {
         let day: String
         let amount: Int64
         let key: String
+
+        static func proof(_ digest:String,source:SymmetricKey) -> Data {
+            Data(HMAC<SHA256>.authenticationCode(for:Data(("refund-hold-v1:"+digest).utf8),using:source))
+        }
     }
 
     struct WalletPreview: Sendable {

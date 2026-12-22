@@ -220,6 +220,61 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await lab.close()
     }
 
+    func testRefundBeforePaymentOnWritableBranch() async throws {
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        let scope=FinanceSession.Scope(owner:"42",device:device,session:financeID(),epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"hold":.liability,"food":.expense],
+                            liquid:["bank"],bookID:seed.bookID)
+        let host=FinanceService(isolated:journal,file:file,session:session,sourceKey:source,testKey:master)
+        let csv="交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n" +
+            "2026-01-03 12:00:00,退款,a,b,收入,30,绑定卡,退款成功,x,m,z\n" +
+            "2026-01-01 12:00:00,购买,a,b,支出,100,绑定卡,支付成功,x,m,z\n"
+        func read(_ local:FinanceService) async throws -> WalletReview {
+            let picked=try await local.syntheticWallet(Data(csv.utf8))
+            return try await local.reviewWallet(id:picked.id,mapping:mapping)
+        }
+        let review=try await read(host)
+        let key=try XCTUnwrap(review.rows.refunds.first?.key)
+        await host.cancel()
+        do { _=try await host.reviewWalletRefund(key,asset:"bank",liability:"hold"); XCTFail() } catch {}
+        let fresh=try await read(host)
+        XCTAssertNotNil(fresh.approval)
+        let receipt=try await host.reviewWalletRefund(key,asset:"bank",liability:"hold")
+        _=try await host.confirmFromNativeView(receipt)
+        let original=try await host.snapshot()
+        XCTAssertEqual(original.ledger.transactions.count,1)
+        let backup=try await host.beginLocalBackup(includingOriginals:true)
+        let package=try await host.confirmLocalBackup(id:backup.id,reentered:backup.material)
+        let folder=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:session,root:folder,master:master,book:seed.bookID)
+        let preview=try await lab.prepare(package,material:backup.material)
+        try await lab.confirm(preview.token)
+        let active=try await lab.current()
+        let next=try await read(active)
+        XCTAssertTrue(next.rows.refunds.isEmpty)
+        XCTAssertEqual(next.rows.added,[3])
+        _=try await active.confirmFromNativeView(XCTUnwrap(next.approval))
+        let updated=try await active.snapshot()
+        let purchase=try XCTUnwrap(updated.ledger.transactions.first { $0.refundHold==nil })
+        let deposit=try XCTUnwrap(updated.unclaimedRefunds.first)
+        let match=try updated.matchRefund(deposit.id,purchase:purchase.id,expense:"food")
+        let approve=try await active.prepare(match)
+        _=try await active.confirmFromNativeView(approve)
+        try await lab.close()
+        let resumed=try WritableBranches(session:session,root:folder,master:master,book:seed.bookID)
+        let opened=try await resumed.current()
+        let verified=try await opened.snapshot()
+        XCTAssertTrue(verified.unclaimedRefunds.isEmpty)
+        XCTAssertEqual(try verified.summary().expense,7000)
+        let retry=try await read(opened)
+        XCTAssertNil(retry.approval)
+        XCTAssertTrue(retry.rows.refunds.isEmpty)
+        try await resumed.close()
+        let untouched=try await host.snapshot()
+        XCTAssertEqual(untouched.ledger.transactions.count,1)
+    }
+
     func testBoundWalletKeyAcrossFreshDevicesReexportAndRollback() async throws {
         let host = try service()
         func importRows(_ local: FinanceService, _ count: Int, added: Int) async throws {

@@ -253,6 +253,7 @@ actor FinanceService {
     private var confirmedStatement: (revision: Int, value: Statement)?
     private var sourceKey: SymmetricKey?
     private var walletFile: (WalletSelection, Data)?
+    private var walletRefunds:(items:[StatementCSV.RefundCandidate],revision:Int,expires:ContinuousClock.Instant)?
     private var preflight: WalletPreflight?
     private var summaryGrant: SummaryGrant?
     private var cards = [String: SummaryCard]()
@@ -575,6 +576,7 @@ actor FinanceService {
         session.revoke()
         revokeSummaryAccess()
         sourceKey = nil
+        walletRefunds=nil
         walletFile = nil
         preflight = nil
         key = nil
@@ -2399,6 +2401,7 @@ actor FinanceService {
     }
 
     func cancel() {
+        walletRefunds=nil
         nativeRead=nil
         selectedReference=nil
         selectedGrant=nil
@@ -3100,6 +3103,21 @@ actor FinanceService {
         } catch { cancel(); throw error }
     }
 
+    func reviewWalletRefund(_ key:String,asset:String,liability:String) throws -> Preview {
+        let list=walletRefunds
+        cancel()
+        guard canImportWallet(),let sourceKey,let list,ContinuousClock.now<list.expires,
+              let item=list.items.first(where:{ $0.key==key }) else { throw FinanceError.stale }
+        let journal=try snapshot()
+        guard list.revision==journal.history.count,journal.ledger.currency == .CNY else { throw FinanceError.stale }
+        let proof=StatementCSV.RefundCandidate.proof(key,source:sourceKey)
+        let row=try Posting(id:financeID(),business_date:item.day,
+                            entries:[Entry(asset,item.amount),Entry(liability,-item.amount)],strong_key:key,
+                            refundHold:RefundHold(liability,sourceProof:proof))
+        return try prepare(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+                                    changes:[Revision(txID:row.id,parent:nil,replacement:row)]))
+    }
+
     func reviewWallet(id: String, mapping: WalletMapping) throws -> WalletReview {
         guard preflight == nil else { throw FinanceError.stale }
         guard canImportWallet(), let sourceKey, let (selection, bytes) = walletFile,
@@ -3120,6 +3138,7 @@ actor FinanceService {
         let approval = try rows.added.isEmpty && command.bankEvidence == nil ? nil : prepare(command)
         try session.authorized(writing: true) {}
         walletFile = nil
+        walletRefunds=rows.refunds.isEmpty ? nil : (rows.refunds,journal.history.count,ContinuousClock.now.advanced(by:.seconds(300)))
         return WalletReview(rows: rows, approval: approval, previous: previous)
     }
 
@@ -3497,6 +3516,7 @@ actor FinanceService {
     }
 
     func prepare(_ mutation: Mutation) throws -> Preview {
+        walletRefunds=nil
         bookingCard = nil
         statementCard = nil
         planCard = nil
