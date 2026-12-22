@@ -74,6 +74,11 @@ struct Investment: Codable, Equatable, Sendable {
 extension Journal {
     func verifyFillDocuments(_ originals:[String:Data]) throws {
         var digests=[String:Data]()
+        for side in transferFiles {
+            guard let bytes=originals[side.original] else { continue }
+            if digests[side.original]==nil { digests[side.original]=Data(SHA256.hash(data:bytes)) }
+            guard digests[side.original]==side.digest else { throw FinanceError.corrupt }
+        }
         for item in investments {
             guard let proof=item.source, let bytes=originals[proof.original] else { continue }
             if digests[proof.original]==nil { digests[proof.original]=Data(SHA256.hash(data:bytes)) }

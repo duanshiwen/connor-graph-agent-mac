@@ -39,6 +39,7 @@ struct Mutation: Codable, Sendable, Equatable {
     var savings: SavingsRevision? = nil
     var investment: Investment? = nil
     var paymentStatus: PaymentStatus? = nil
+    var bankPair: BankPair? = nil
 }
 
 struct Journal: Codable, Sendable {
@@ -107,6 +108,7 @@ struct Journal: Codable, Sendable {
                   !ledger.transactions.contains(where:{ $0.strong_key==item.key }),
                   recordedPayments[item.key]?.state != item.state else { throw FinanceError.stale }
         }
+        try checkBankPair(mutation,sync:sync)
         try checkRefundHolds(mutation,sync:sync)
         if mutation.changes.contains(where: { $0.replacement?.initialLabelIDs != nil }) {
             guard mutation.changes.count == 1, let change = mutation.changes.first, change.parent == nil,

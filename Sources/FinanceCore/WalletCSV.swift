@@ -151,7 +151,8 @@ extension StatementCSV {
                     seenBank[number] = raw
                 }
                 if row[8] == "失败" { excluded.append(line); continue }
-                guard row[8] == "成功", row[2] == "支出", row[4] == "CNY",
+                guard row[8] == "成功", row[2] == "支出", row[4] == "CNY", !row[5].isEmpty,
+                      !["转账","退款","提现","充值","还款"].contains(where:{ row[5].contains($0) }),
                       identifier(number), let funding = channels["银行"] else { review.append(line); continue }
                 account = funding
                 if channel == "bank", order.isEmpty {
@@ -441,6 +442,96 @@ extension StatementCSV {
 
 // Evidence is local to the encrypted journal. Reconstruct the most recent
 // decision from the append-only history, including revoked links.
+final class BankPair:Codable,Sendable,Equatable {
+    struct Side:Codable,Sendable,Equatable {
+        let original,account,source,key,day:String
+        let outgoing:Bool
+        let amount:Int64
+        let digest,proof:Data
+        static func binding(_ key:String,_ digest:Data,_ day:String,_ amount:Int64,_ source:String,_ account:String,_ original:String,outgoing:Bool,secret:SymmetricKey) throws -> Data {
+            let data=try JSONEncoder().encode(["transfer-v1",outgoing ? "out":"in",key,digest.base64EncodedString(),day,String(amount),source,account,original])
+            return Data(HMAC<SHA256>.authenticationCode(for:data,using:secret))
+        }
+        func verify(_ secret:SymmetricKey) throws {
+            guard try proof==Side.binding(key,digest,day,amount,source,account,original,outgoing:outgoing,secret:secret),digest.count==32,
+                  UUID(uuidString:original)?.uuidString.lowercased()==original else { throw FinanceError.corrupt }
+        }
+    }
+    let debit,credit:Side
+    init(_ debit:Side,_ credit:Side) { self.debit=debit;self.credit=credit }
+    static func == (a:BankPair,b:BankPair)->Bool { a.debit==b.debit && a.credit==b.credit }
+}
+
+extension StatementCSV {
+    static func transferSide(_ data:Data,original:String,account:String,source:String,debit:Bool,secret:SymmetricKey) throws -> BankPair.Side {
+        guard data.count<=4096,identifier(source) else { throw FinanceError.invalid }
+        let table=try rows(data)
+        guard table.count==2,table.first==Wallet.bank.header,let row=table.last,row.count==9,
+              let day=paymentDay(row[0]),identifier(row[1]),!row[1].hasPrefix("-"),
+              row[2]==(debit ? "支出":"收入"),row[4]=="CNY",["转账","内部转账"].contains(row[5]),
+              row[6]=="bank",row[7]=="",row[8]=="成功" else { throw FinanceError.invalid }
+        let material=Data("bank:v1:\(source):\(account):payment:\(row[1])".utf8)
+        let key=HMAC<SHA256>.authenticationCode(for:material,using:secret).map { String(format:"%02x",$0) }.joined()
+        let amount=try Currency.CNY.parse(row[3]),digest=Data(SHA256.hash(data:data))
+        return BankPair.Side(original:original,account:account,source:source,key:key,day:day,outgoing:debit,
+                             amount:amount,digest:digest,
+                             proof:try BankPair.Side.binding(key,digest,day,amount,source,account,original,outgoing:debit,secret:secret))
+    }
+}
+
+extension Journal {
+    var activeBankPairs:[String:BankPair] {
+        var result=[String:BankPair]()
+        for tx in ledger.transactions {
+            if let pair=history[tx.id]?.command.bankPair { result[tx.id]=pair }
+        }
+        return result
+    }
+
+    var transferFiles:[BankPair.Side] {
+        history.values.compactMap { $0.command.bankPair }.flatMap { [$0.debit,$0.credit] }
+    }
+
+    func transferCommand(_ pair:BankPair,request:String,undo:String?=nil) throws -> Mutation {
+        guard ledger.currency == .CNY else { throw FinanceError.invalid }
+        let left=pair.debit,right=pair.credit
+        let change:Revision
+        if let undo {
+            guard let head=heads[undo],activeBankPairs[undo]==pair else { throw FinanceError.stale }
+            change=Revision(txID:undo,parent:head,replacement:nil)
+        } else {
+            guard left.outgoing,!right.outgoing,left.original != right.original,left.digest != right.digest,left.key != right.key,
+                  left.day==right.day,left.amount==right.amount,left.amount>0,
+                  left.account != right.account,ledger.accounts[left.account] == .asset,ledger.accounts[right.account] == .asset,
+                  heads[request]==nil,bankRecords[left.key]==nil,bankRecords[right.key]==nil else { throw FinanceError.invalid }
+            let keys:Set<String>=[left.key,right.key]
+            let digests:Set<Data>=[left.digest,right.digest]
+            guard !ledger.transactions.contains(where:{ keys.contains($0.strong_key ?? "") }),
+                  !activeBankPairs.values.contains(where:{
+                      keys.contains($0.credit.key) || digests.contains($0.debit.digest) || digests.contains($0.credit.digest)
+                  }) else { throw FinanceError.duplicate }
+            let row=try Posting(id:request,business_date:left.day,
+                entries:[Entry(right.account,left.amount),Entry(left.account,-left.amount)],strong_key:left.key)
+            change=Revision(txID:request,parent:nil,replacement:row)
+        }
+        return Mutation(requestID:request,bookID:bookID,currency:.CNY,changes:[change],bankPair:pair)
+    }
+
+    func checkBankPair(_ command:Mutation,sync:Bool) throws {
+        if let pair=command.bankPair {
+            guard !sync,command.changes.count==1,let change=command.changes.first,
+                  try transferCommand(pair,request:command.requestID,undo:change.replacement==nil ? change.txID:nil)==command
+            else { throw FinanceError.invalid }
+            return
+        }
+        for change in command.changes where history[change.txID]?.command.bankPair != nil { throw FinanceError.denied }
+        let keys=Set(command.changes.compactMap { $0.replacement?.strong_key }+(command.bankEvidence ?? []).map { $0.bank })
+        if !keys.isEmpty && activeBankPairs.values.contains(where:{ keys.contains($0.credit.key) || keys.contains($0.debit.key) }) {
+            throw FinanceError.duplicate
+        }
+    }
+}
+
 struct BankEvidence: Codable, Sendable, Equatable {
     let bank, wallet, account, day: String
     let amount: Int64

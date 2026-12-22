@@ -3502,6 +3502,24 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], budget: journal.budgetRevision(budget)))
     }
 
+    func bankTransfer(_ outgoing:String,from:String,left:String,incoming:String,to:String,right:String) throws -> Mutation {
+        guard canImportWallet(),let sourceKey else { throw FinanceError.denied }
+        let debit=try StatementCSV.transferSide(readOriginal(outgoing),original:outgoing,account:from,source:left,debit:true,secret:sourceKey)
+        let credit=try StatementCSV.transferSide(readOriginal(incoming),original:incoming,account:to,source:right,debit:false,secret:sourceKey)
+        return try snapshot().transferCommand(BankPair(debit,credit),request:financeID())
+    }
+
+    private func verifyTransfer(_ command:Mutation) throws {
+        guard let pair=command.bankPair else { return }
+        guard canImportWallet(),let sourceKey else { throw FinanceError.denied }
+        for (side,debit) in [(pair.debit,true),(pair.credit,false)] {
+            try side.verify(sourceKey)
+            let verified=try StatementCSV.transferSide(readOriginal(side.original),original:side.original,account:side.account,
+                                                        source:side.source,debit:debit,secret:sourceKey)
+            guard verified==side else { throw FinanceError.stale }
+        }
+    }
+
     func selectedTrade(_ id:String,line:Int,account:String,cash:String,income:String) throws -> Mutation {
         try session.authorized(writing:true) {}
         var data=try readOriginal(id)
@@ -3622,6 +3640,7 @@ actor FinanceService {
         #endif
         _ = try projected.apply(mutation, sync: queuePosting, operationID: operation) { after = $0 }
         let digest = try fingerprint(mutation, revision: id)
+        try verifyTransfer(mutation)
         try verifyTradeSource(mutation)
         let evidence = try claimEvidence(mutation.claims)
         // An already committed request has a durable receipt and needs no candidate.
@@ -3675,6 +3694,7 @@ actor FinanceService {
         try checkCurrentFile()
         guard let (draft, projection) = pending, draft == preview, draft.expires > now(),
               current.history.count == projection.revision else { throw FinanceError.stale }
+        try verifyTransfer(draft.command)
         try verifyTradeSource(draft.command)
         guard try claimEvidence(draft.command.claims) == draft.claimDocuments else { throw FinanceError.stale }
         if let withdrawal = draft.command.withdrawal {

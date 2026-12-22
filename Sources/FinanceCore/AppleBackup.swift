@@ -31,6 +31,8 @@ struct BackupSummary: Sendable, Equatable {
         let pending: Bool
 
         static func label(_ command: Mutation) -> String {
+            if command.bankPair != nil { return command.changes.first?.replacement == nil ? "撤回内部转账" : "内部转账配对" }
+            if command.paymentStatus != nil { return "核对支付状态" }
             if let investment = command.investment {
                 switch investment.trade?.kind {
                 case .buy: return "买入"
@@ -79,7 +81,7 @@ struct BackupSummary: Sendable, Equatable {
         missingMappings = journal.importBatches.contains { $0.command.walletImport?.savedMapping == nil }
         let claims = journal.claimRevisionID.flatMap { journal.history[$0]?.command.claims?.claims } ?? []
         missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys)
-            .union(journal.investments.compactMap { $0.source?.original }).subtracting(originalIDs ?? []).sorted()
+            .union(journal.transferFiles.map { $0.original }).union(journal.investments.compactMap { $0.source?.original }).subtracting(originalIDs ?? []).sorted()
         var index = [String: [String]](), postings = [String: Posting]()
         for row in journal.ledger.transactions {
             guard postings.updateValue(row, forKey: row.id) == nil else { throw FinanceError.corrupt }
@@ -231,6 +233,10 @@ struct AppleBackup: Codable {
               sourceKey == nil || sourceKey?.count == 32 else { throw FinanceError.denied }
         try frozen?.verify(journal.bookID, owner: user, epoch: epoch)
         let rebuilt = try journal.verifiedReplay()
+        for side in rebuilt.transferFiles {
+            guard let sourceKey else { throw FinanceError.corrupt }
+            try side.verify(SymmetricKey(data:sourceKey))
+        }
         for op in rebuilt.history.values {
             if let item=op.command.paymentStatus {
                 guard let sourceKey,item.proof==PaymentStatus.proof(item.key,source:SymmetricKey(data:sourceKey))
@@ -262,7 +268,7 @@ struct AppleBackup: Codable {
         case nil:
             let historical = rebuilt.history.values.flatMap { $0.command.claims?.claims ?? [] }
             expected = Set(historical.flatMap(\.documents)).union(rebuilt.originalLinks.keys)
-                .union(rebuilt.investments.compactMap { $0.source?.original }).sorted()
+                .union(rebuilt.transferFiles.map { $0.original }).union(rebuilt.investments.compactMap { $0.source?.original }).sorted()
         case 2: expected = summary.missingDocuments
         default: throw FinanceError.unsupported
         }
