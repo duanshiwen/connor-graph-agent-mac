@@ -3502,6 +3502,22 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], budget: journal.budgetRevision(budget)))
     }
 
+    func selectedTrade(_ id:String,line:Int,account:String,cash:String,income:String) throws -> Mutation {
+        try session.authorized(writing:true) {}
+        var data=try readOriginal(id)
+        defer { data.resetBytes(in:data.indices) }
+        return try FillSource.command(data,original:id,line:line,journal:snapshot(),account:account,cash:cash,income:income,request:financeID())
+    }
+
+    private func verifyTradeSource(_ command:Mutation) throws {
+        guard let item=command.investment,let proof=item.source else { return }
+        var data=try readOriginal(proof.original)
+        defer { data.resetBytes(in:data.indices) }
+        guard try FillSource.command(data,original:proof.original,line:proof.line,journal:snapshot(),
+                                     account:item.key.account,cash:item.cash,income:item.income,request:command.requestID)==command
+        else { throw FinanceError.stale }
+    }
+
     private func claimEvidence(_ revision: ClaimRevision?) throws -> [String: Data] {
         guard let revision else { return [:] }
         let ids = Set(revision.claims.flatMap(\.documents))
@@ -3606,6 +3622,7 @@ actor FinanceService {
         #endif
         _ = try projected.apply(mutation, sync: queuePosting, operationID: operation) { after = $0 }
         let digest = try fingerprint(mutation, revision: id)
+        try verifyTradeSource(mutation)
         let evidence = try claimEvidence(mutation.claims)
         // An already committed request has a durable receipt and needs no candidate.
         let projection = try projected.history.count == revision ? nil :
@@ -3658,6 +3675,7 @@ actor FinanceService {
         try checkCurrentFile()
         guard let (draft, projection) = pending, draft == preview, draft.expires > now(),
               current.history.count == projection.revision else { throw FinanceError.stale }
+        try verifyTradeSource(draft.command)
         guard try claimEvidence(draft.command.claims) == draft.claimDocuments else { throw FinanceError.stale }
         if let withdrawal = draft.command.withdrawal {
             guard canImportWallet(), withdrawal.revision == current.history.count else { throw FinanceError.stale }

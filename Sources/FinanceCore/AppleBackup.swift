@@ -78,7 +78,8 @@ struct BackupSummary: Sendable, Equatable {
         mappings = journal.savedMappings
         missingMappings = journal.importBatches.contains { $0.command.walletImport?.savedMapping == nil }
         let claims = journal.claimRevisionID.flatMap { journal.history[$0]?.command.claims?.claims } ?? []
-        missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys).subtracting(originalIDs ?? []).sorted()
+        missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys)
+            .union(journal.investments.compactMap { $0.source?.original }).subtracting(originalIDs ?? []).sorted()
         var index = [String: [String]](), postings = [String: Posting]()
         for row in journal.ledger.transactions {
             guard postings.updateValue(row, forKey: row.id) == nil else { throw FinanceError.corrupt }
@@ -260,7 +261,8 @@ struct AppleBackup: Codable {
         switch documentIndexVersion {
         case nil:
             let historical = rebuilt.history.values.flatMap { $0.command.claims?.claims ?? [] }
-            expected = Set(historical.flatMap(\.documents)).union(rebuilt.originalLinks.keys).sorted()
+            expected = Set(historical.flatMap(\.documents)).union(rebuilt.originalLinks.keys)
+                .union(rebuilt.investments.compactMap { $0.source?.original }).sorted()
         case 2: expected = summary.missingDocuments
         default: throw FinanceError.unsupported
         }
