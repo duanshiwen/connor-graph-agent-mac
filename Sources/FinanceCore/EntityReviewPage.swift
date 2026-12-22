@@ -535,6 +535,19 @@ struct SharedClaimEditor: View {
     }
 }
 
+struct LinkedBudgetInput:View {
+    let preview:(String)->Void
+    @State private var text=""
+    var body:some View {
+        DisclosureGroup("成组修订已有预算") {
+            Text("每行一份，共 2 至 64 份。依次填范围、首月、结转（positive 或 none）、阈值、各月额度（最小单位）。")
+            TextField("*,2024-02,positive,80,210,200\nfood,2024-02,none,75,110",text:$text,axis:.vertical)
+                .lineLimit(3...10).privacySensitive()
+            Button("预览全部预算变化") { preview(text) }.frame(minHeight:48)
+        }.onDisappear { text="" }
+    }
+}
+
 private struct SharedBudgetEditor: View {
     let ledger: EntityLedger
     let preview: ([String],String) -> Void
@@ -670,7 +683,7 @@ struct EntityReviewPage: View {
     @State private var generation = 0
 
     private func perform(_ operation: String? = nil, ticket: String? = nil, refund: String? = nil,
-                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil,voidExpense:String = "", claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
+                         group: ImportSourceReview.Group? = nil, selected: String = "", entry: EntityEntry? = nil, choices: [String:String]? = nil, budget: [String]? = nil,plans:String?=nil,voidExpense:String = "", claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy else { return }
         let token = generation
         busy = true
@@ -732,6 +745,11 @@ struct EntityReviewPage: View {
                 guard token == generation else { await service.cancelEntity(draft.ticket); return }
                 preview = draft
                 status = "核对垫付与回款，关联不增加收支。确认后仅进入隔离待发区。"
+            } else if let plans,let view {
+                let draft=try await service.prepareSharedBudget([],plans:plans,access:access,displayed:view)
+                guard token==generation else { await service.cancelEntity(draft.ticket); return }
+                preview=draft
+                status="请逐份核对旧预算和新额度，确认后整组进入隔离待发区。"
             } else if let budget, let view {
                 let draft = try await service.prepareSharedBudget(budget,cancel:voidExpense, access: access, displayed: view)
                 guard token == generation else { await service.cancelEntity(draft.ticket); return }
@@ -908,6 +926,7 @@ struct EntityReviewPage: View {
                             SharedPositionEditor { data in Task { await perform(position:data) } }
                             SharedDueEditor { data in Task { await perform(due:data) } }
                             SharedClaimEditor { id,payments in Task { await perform(claim:(id,payments)) } }
+                            LinkedBudgetInput { raw in Task { await perform(plans:raw) } }
                             SharedBudgetEditor(ledger: ledger) { fields,id in Task { await perform(budget: fields,voidExpense:id) } }
                             Picker("类型", selection: $input.kind) {
                                 ForEach(EntityEntry.Kind.allCases.filter { $0 != .setup }, id: \.self) { Text($0.rawValue).tag($0) }

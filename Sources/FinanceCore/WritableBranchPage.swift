@@ -312,7 +312,7 @@ struct BranchEntryPage: View {
     @State private var percent = "80"
     @State private var carry = false
 
-    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, choose: Set<String>? = nil, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
+    private func run(_ entry: EntityEntry? = nil, confirm: String? = nil, budget: [String]? = nil, plans:String?=nil, choose: Set<String>? = nil, repair: Bool = false, source:Bool = false,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?,Bool)? = nil) async {
         guard !busy, phase == .active else { return }
         busy = true
         let current = generation
@@ -380,6 +380,11 @@ struct BranchEntryPage: View {
                 picks = ""
                 draft = next
                 issue = ""
+            } else if let plans {
+                let next=try await branches.prepareLocalBudgets(plans)
+                guard current==generation else { await branches.cancelLocal(next.token);return }
+                draft=next
+                issue=""
             } else if let budget {
                 let next = try await branches.prepareLocalBudget(budget,cancel:voidExpense)
                 guard current == generation else { await branches.cancelLocal(next.token); return }
@@ -486,6 +491,7 @@ struct BranchEntryPage: View {
                         }
                     }
                 }
+                LinkedBudgetInput { raw in Task { await run(plans:raw) } }
                 DisclosureGroup("分支独立预算") {
                     TextField("费用分类代码或 *", text: $budgetScope)
                     TextField("首月 YYYY-MM", text: $month)

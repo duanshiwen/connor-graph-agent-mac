@@ -1060,9 +1060,15 @@ actor FinanceService {
         } catch { entityDraft = nil; throw error }
     }
 
-    func prepareSharedBudget(_ fields: [String], cancel:String = "", access: ImportSendAccess, displayed: EntityStream) throws -> EntityPreview {
+    func prepareSharedBudget(_ fields: [String], cancel:String = "", plans:String?=nil, access: ImportSendAccess, displayed: EntityStream) throws -> EntityPreview {
         entityDraft = nil
-        let edit = try EntityEntry.revisedBudget(displayed,journal:snapshot(),fields:fields,cancel:cancel)
+        let edit:EntityStream.Edit
+        if let plans {
+            guard fields.isEmpty,cancel.isEmpty else { throw FinanceError.invalid }
+            edit=try EntityEntry.reviseBudgets(displayed,book:snapshot().bookID,plans:EntityEntry.plans(plans))
+        } else {
+            edit=try EntityEntry.revisedBudget(displayed,journal:snapshot(),fields:fields,cancel:cancel)
+        }
         let preview = try prepareEntity(JSONEncoder().encode(edit), access: access)
         do {
             guard preview.before == displayed else { throw FinanceError.stale }
