@@ -128,14 +128,18 @@ struct BookPreferences: Codable, Equatable, Sendable {
     func suggestion(for booking: Booking, in journal: Journal) -> String? {
         guard booking.correction == nil, booking.kind == .expense, booking.counterparty.isEmpty,
               Self.funding(booking.account, in: journal) else { return nil }
-        let explicit=rules.filter {
-            $0.enabled && ($0.funding == "*" || $0.funding == booking.account) &&
-            $0.merchant.utf8.elementsEqual(booking.merchant.utf8) &&
-            journal.ledger.accounts[$0.category] == .expense && !journal.archived.contains($0.category)
-        }.min { $0.priority < $1.priority }?.category
-        if let explicit { return explicit }
+        if let rule=match(merchant:booking.merchant,funding:booking.account,in:journal) { return rule.category }
         guard let code=suggestedCategory,journal.ledger.accounts[code] == .expense,!journal.archived.contains(code) else { return nil }
         return code
+    }
+
+    func match(merchant:String,funding:String,in journal:Journal) -> Rule? {
+        guard Self.funding(funding,in:journal) else { return nil }
+        return rules.filter {
+            $0.enabled && ($0.funding == "*" || $0.funding == funding) &&
+            $0.merchant.utf8.elementsEqual(merchant.utf8) &&
+            journal.ledger.accounts[$0.category] == .expense && !journal.archived.contains($0.category)
+        }.min { $0.priority < $1.priority }
     }
 }
 
@@ -191,6 +195,28 @@ final class PreferenceRevision: Codable, Equatable, Sendable {
 }
 
 extension Journal {
+    func ruleCorrection(_ match:PostingSearch.Match) throws -> (Mutation,String) {
+        _ = try match.reversal(in:self)
+        let row=match.posting
+        guard let version=match.versions.last?.id,let merchant=row.privateMerchant,!merchant.isEmpty,
+              row.strong_key == nil,row.original_tx_id == nil,row.initialLabelIDs == nil,row.refundHold == nil,
+              row.entries.count == 2,row.entries[0].amount > 0,ledger.accounts[row.entries[0].account] == .expense,
+              !archived.contains(row.entries[0].account),
+              !ledger.transactions.contains(where:{ $0.original_tx_id == row.id }),
+              !originalLinks.values.contains(where:{ $0[row.id] != nil }),
+              !history.values.contains(where:{ $0.command.schedule?.paid?.operation == version }),
+              let parent=preferenceHistory.first?.id,
+              preferences.labels?.links.contains(where:{ $0.transaction == row.id && $0.version == version }) != true,
+              let rule=preferences.match(merchant:merchant,funding:row.entries[1].account,in:self),
+              rule.category != row.entries[0].account else { throw FinanceError.invalid }
+        let draft=ManualPosting(kind:.expense,funding:row.entries[1].account,date:row.business_date,
+            lines:[.init(account:rule.category,minor:String(row.entries[0].amount))],note:row.note ?? "",
+            privateMerchant:merchant,paymentChannel:row.paymentChannel ?? "")
+        let command=try draft.command(in:self,replacing:match)
+        let detail="原版本 "+version+" · 偏好版本 "+parent+"\n规则 "+rule.id+" · 优先级 "+String(rule.priority)
+        return (command,detail+"\n"+row.entries[0].account+" → "+rule.category)
+    }
+
     var preferenceHistory: [Operation] {
         history.values.filter { $0.command.preferences != nil || $0.command.changes.first?.replacement?.initialLabelIDs != nil }.sorted { ($0.sequence ?? 0) > ($1.sequence ?? 0) }
     }

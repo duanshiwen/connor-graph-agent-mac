@@ -220,6 +220,7 @@ actor FinanceService {
         let id: String
         let digest: Data
         let command: Mutation
+        var ruleReview: String? = nil
         var claimDocuments: [String: Data] = [:]
         let before, after: Statement
         let expires: ContinuousClock.Instant
@@ -3588,7 +3589,19 @@ actor FinanceService {
                                     currency: journal.ledger.currency, changes: [], originalLink: link))
     }
 
+    func prepareRuleReview(_ match:PostingSearch.Match,revision:Int) throws -> Preview {
+        cancel()
+        let journal=try snapshot()
+        guard journal.history.count == revision else { throw FinanceError.stale }
+        let (command,detail)=try journal.ruleCorrection(match)
+        return try prepareWithReview(command,review:detail)
+    }
+
     func prepare(_ mutation: Mutation) throws -> Preview {
+        try prepareWithReview(mutation,review:nil)
+    }
+
+    private func prepareWithReview(_ mutation: Mutation,review:String?) throws -> Preview {
         walletRefunds=nil
         incompletePayments=nil
         bookingCard = nil
@@ -3657,7 +3670,7 @@ actor FinanceService {
             Journal.Projection(projected, request: mutation.requestID, revision: revision,
                                key: key, digest: projectionAAD(digest, revision: revision))
         return try session.authorized(writing: true) {
-            let preview = Preview(id: id, digest: digest, command: mutation, claimDocuments: evidence, before: before,
+            let preview = Preview(id: id, digest: digest, command: mutation, ruleReview: review, claimDocuments: evidence, before: before,
                                   after: after, expires: now().advanced(by: .seconds(300)))
             if let projection { pending = (preview, projection) }
             return preview

@@ -4,6 +4,33 @@ import CryptoKit
 @testable import FinanceCore
 
 final class PreferenceTests: XCTestCase, @unchecked Sendable {
+    func testRuleCorrectionOnlyChangesReviewedCategory() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense,"other":.expense],liquid:["bank"])
+        let draft=ManualPosting(kind:.expense,funding:"bank",date:"2024-02-29",lines:[.init(account:"food",minor:"35")],
+                                note:"备注",privateMerchant:"商户",paymentChannel:"渠道")
+        let initial=try draft.command(in:journal)
+        _=try journal.apply(initial,sync:false)
+        let old=try XCTUnwrap(PostingSearch().results(in:journal).first)
+        XCTAssertThrowsError(try journal.ruleCorrection(old))
+        let winner=BookPreferences.Rule(merchant:"商户",funding:"bank",category:"other",priority:1)
+        let value=BookPreferences(rules:[.init(merchant:"商户",category:"food",priority:2),winner])
+        let change=PreferenceRevision(action:.replace,parent:nil,snapshot:value)
+        _=try journal.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[],preferences:change),sync:false)
+        let (command,detail)=try journal.ruleCorrection(old)
+        XCTAssertTrue(detail.contains(winner.id))
+        XCTAssertEqual(journal.ledger.transactions.first?.entries.first?.account,"food")
+        _=try journal.apply(command,sync:false)
+        let saved=try XCTUnwrap(journal.ledger.transactions.first)
+        XCTAssertEqual(saved.entries.first?.account,"other")
+        XCTAssertEqual(saved.entries.first?.amount,35)
+        XCTAssertEqual(saved.privateMerchant,"商户")
+        XCTAssertEqual(saved.paymentChannel,"渠道")
+        XCTAssertEqual(saved.note,"备注")
+        XCTAssertThrowsError(try journal.ruleCorrection(old))
+        let current=try XCTUnwrap(PostingSearch().results(in:journal).first)
+        XCTAssertThrowsError(try journal.ruleCorrection(current))
+    }
+
     func testManualLabelsShareOneOperationAndSurviveReplay() throws {
         var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
         let a=BookPreferences.Label(name:"甲"),b=BookPreferences.Label(name:"乙")

@@ -37,6 +37,11 @@ struct PostingSearchWorkspace: View {
                                 if journal.protectedOpenings?.contains(match.id) == true {
                                     Text("开户期初记录，不能单独更正或撤销。")
                                 } else if !match.revoked {
+                                    if match.posting.privateMerchant != nil {
+                                        Button("按当前商户规则预览分类") {
+                                            Task { await model.reviewRule(match) }
+                                        }.frame(minHeight:48)
+                                    }
                                     Button("更正这笔流水") {
                                         do {
                                             model.form = try Booking.edit(match, in: journal)

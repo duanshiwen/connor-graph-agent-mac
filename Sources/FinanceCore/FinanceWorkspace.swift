@@ -115,6 +115,21 @@ final class FinanceViewModel {
         } catch { message = "请核对类型与拆分行，使用半角逗号分隔各行。" }
     }
 
+    func reviewRule(_ match:PostingSearch.Match) async {
+        guard let journal,!busy,!hidden,!locked else { return }
+        busy=true
+        defer { busy=false }
+        message=""
+        preview=nil
+        do {
+            let next=try await service.prepareRuleReview(match,revision:journal.history.count)
+            guard !locked,!hidden else { await service.cancel(); return }
+            preview=next
+        } catch {
+            if !locked && !hidden { message="没有可应用的分类变化，或此流水含关联记录。请刷新后核对。" }
+        }
+    }
+
     func prepare(reversing match: PostingSearch.Match? = nil, check: Reconciliation? = nil, adjusting: Bool = false, refund:(() throws -> Mutation)? = nil) async {
         guard let journal, !busy, !hidden, !locked else { return }
         busy = true
@@ -833,6 +848,9 @@ struct FinanceWorkspace: View {
 
     private func confirmation(_ p: FinanceService.Preview, journal: Journal) -> some View {
         List {
+            if let detail=p.ruleReview {
+                Section("只更正这笔已保存支出的分类") { Text(verbatim:detail) }
+            }
             if let state=p.command.paymentStatus {
                 Section("仅保存付款状态，不入账") {
                     Text("第 \(state.line) 行 · \(state.state) · \(state.day) · "+model.money(state.amount))
