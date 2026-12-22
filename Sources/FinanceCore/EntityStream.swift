@@ -519,7 +519,7 @@ struct EntityStream: Equatable, Sendable {
     }
 
     func combine(_ selected: [String:String], book: String) throws -> Edit {
-        guard let first = selected.keys.first, selected.count <= 64,
+        guard let first = selected.keys.first, selected.count <= 4096,
               linked(first) == Set(selected.keys) else { throw FinanceError.stale }
         var parents = Set<String>(), changes = [[String]]()
         for key in selected.keys.sorted() {
@@ -529,6 +529,7 @@ struct EntityStream: Equatable, Sendable {
             changes.append([key,item.kind,ids.joined(separator: ","),item.value])
         }
         let postings=changes.filter { $0[1]=="posting" || $0[1]=="budget" }
+        guard parents.count<=4096,changes.count<=64 || postings.count==changes.count else { throw FinanceError.invalid }
         for group in Dictionary(grouping:postings,by:{ $0[2] }).values {
             guard Set(group.compactMap { selected[$0[0]] }).count==1 else { throw FinanceError.stale }
         }
@@ -551,7 +552,10 @@ struct EntityStream: Equatable, Sendable {
               e.schema_version == "1", e.rules_version == "1", e.book_id == book,
               [book,e.op_id,e.command_id].allSatisfy(PostingDigests.validID),
               ["entity.write","entity.resolve"].contains(e.kind),
-              (1...64).contains(e.affected_ids.count), ids(e.affected_ids), ids(e.dependencies), ids(e.parents),
+              (1...4096).contains(e.affected_ids.count),
+              e.affected_ids.count<=64 || (e.kind=="entity.resolve" && e.dependencies.isEmpty && e.body.changes.allSatisfy {
+                  $0.count==4 && ($0[1]=="posting" || $0[1]=="budget") && !$0[2].isEmpty
+              }), ids(e.affected_ids), ids(e.dependencies), ids(e.parents),
               Set(e.parents).isDisjoint(with: e.dependencies), !e.parents.contains(e.op_id), !e.dependencies.contains(e.op_id),
               e.body.changes.count == e.affected_ids.count else { throw FinanceError.invalid }
         for (index,row) in e.body.changes.enumerated() {
