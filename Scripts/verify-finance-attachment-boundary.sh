@@ -39,5 +39,7 @@ try FileManager.default.createSymbolicLink(at:file,withDestinationURL:dir)
 precondition(!FinanceAttachmentBoundary.allows(dir))
 print("Finance attachment signatures, package contents, links and ordinary controls passed")
 SWIFT
-swiftc -swift-version 6 Sources/ConnorGraphAppSupport/FinanceAttachmentBoundary.swift "$tmp/main.swift" -o "$tmp/gate"
+swiftc -j 2 -swift-version 6 Sources/ConnorGraphAppSupport/FinanceAttachmentBoundary.swift "$tmp/main.swift" -o "$tmp/gate"
 "$tmp/gate" "$tmp"
+
+if [[ -f FinanceAgentArtifactProbe.swift ]]; then swift -j 2 FinanceAgentArtifactProbe.swift; fi
