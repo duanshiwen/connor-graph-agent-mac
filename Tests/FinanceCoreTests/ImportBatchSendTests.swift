@@ -457,6 +457,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(try EntityLedger(view).totals.knownAssets,try XCTUnwrap(expected[count]))
             }
         }
+        if let directory=ProcessInfo.processInfo.environment["CONNOR_BUDGET_VOID_READ"] {
+            try await verifyBudgetPeers(stream,names:names,directory:directory,key:key,rotated:rotated)
+        }
         let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
         let data=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
         let folder=root.appendingPathComponent(financeID())
@@ -479,6 +482,47 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         try await saved.close()
         try await checkBudgetVoid(local,access:access,rotated:rotated,base:result.view)
         print("Mixed adjustments 187 passed")
+    }
+
+    private func verifyBudgetPeers(_ input:[FinanceInbox.Delivery],names:[String],directory:String,
+                                   key:SymmetricKey,rotated:SymmetricKey) async throws {
+        let local=try service(at:root.appendingPathComponent(financeID()))
+        let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                    enabled:true,version:2,keys:["1":key,"2":rotated])
+        var packets=input
+        var edits=[EntityStream.Edit]()
+        for name in ["windows","android","linux","harmony","mac","ios"] {
+            let url=URL(fileURLWithPath:directory).appendingPathComponent(name+".json")
+            let batch=try JSONDecoder().decode([FinanceRecord].self,from:Data(contentsOf:url))
+            XCTAssertEqual(batch.count,1)
+            let packet=try XCTUnwrap(batch.first)
+            let index=try XCTUnwrap(names.firstIndex(of:name))
+            packets.append(.init(cursor:String(packets.count+1),deviceId:input[index*26].deviceId,
+                                 recordId:packet.recordId,envelope:packet.envelope))
+            let raw=try packet.open(owner:"42",epoch:"1",key:rotated)
+            edits.append(try EntityStream.parse(raw,book:seed.bookID))
+        }
+        let winner=try XCTUnwrap(edits.first)
+        XCTAssertEqual(winner.affected_ids.count,2)
+        var at=0
+        for limit in [100,192,193] {
+            let page=FinanceInbox.Page(records:Array(packets[at..<limit]),nextCursor:String(limit),
+                                       highWater:String(max(192,limit)),hasMore:limit<192)
+            try await local.receivePage(scope:local.session.scope,after:String(at),data:JSONEncoder().encode(page))
+            at=limit
+        }
+        let disputed=try await local.inspectEntities(access)
+        XCTAssertEqual(disputed.history.count,189)
+        XCTAssertEqual(disputed.conflicts,Set(winner.affected_ids))
+        for id in winner.affected_ids { XCTAssertEqual(disputed.heads[id]?.count,6) }
+        let choice=Dictionary(uniqueKeysWithValues:winner.affected_ids.map { ($0,winner.op_id) })
+        let decision=try await local.prepareCombined(choice,displayed:disputed,access:access)
+        _=try await local.confirmEntity(decision.ticket,access:access)
+        let done=try await local.inspectEntities(access)
+        XCTAssertEqual(done.history.count,190)
+        XCTAssertTrue(done.conflicts.isEmpty)
+        XCTAssertEqual(try EntityLedger(done).totals.knownAssets,184)
+        print("Budget peers six-way passed")
     }
 
     private func checkBudgetVoid(_ local:FinanceService,access:ImportSendAccess,rotated:SymmetricKey,base:EntityStream) async throws {
