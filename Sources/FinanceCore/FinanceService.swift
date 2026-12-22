@@ -847,7 +847,7 @@ actor FinanceService {
                 guard let key=access.keys[version] else { throw FinanceError.denied }
                 let scope=try FinanceBlob.Scope(owner:inbox.owner,epoch:inbox.epoch,version:version)
                 let file=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
-                let id=file.transferID, digest=SHA256.hash(data:data)
+                let id=file.transferID, digest=SHA256.hash(data:try file.manifestIdentity(book:book))
                 if let known=digests[id], known != digest { throw FinanceError.corrupt }
                 digests[id]=digest
                 if let old=originals[id],old.recordId<record.recordId { continue }

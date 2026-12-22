@@ -141,6 +141,10 @@ enum FinanceBlob {
             return try JSONSerialization.data(withJSONObject:fields,options:.withoutEscapingSlashes)
         }
 
+        // CNFM has no entity op_id. Compare strictly decoded semantic aliases,
+        // while the envelope and duplicate RecordId checks retain original bytes.
+        func manifestIdentity(book:String) throws -> Data {try manifestBytes(book)}
+
         func sealManifest(book:String,content:SymmetricKey) throws -> FinanceRecord {
             guard !downloadOnly else { throw FinanceError.denied }
             _=try read()
