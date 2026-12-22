@@ -319,7 +319,7 @@ actor WritableBranches {
         if audit.monthCuts == nil { audit.monthCuts = [:] }
         audit.monthCuts?[period] = cuts
         try audit.verify(journal)
-        let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit)
+        let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit, dispatch:frozen.dispatch)
         try updated.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
         let next = Entry(id: entry.id, source: entry.source, proof: entry.proof,
                          documents: summary.originalIDs ?? entry.documents, frozen: updated)
@@ -511,7 +511,7 @@ actor WritableBranches {
             audit = .init(inputs:audit.inputs,reviewed:amount,localChanges:changes,monthCuts:audit.monthCuts)
         }
         let projection = try audit.projection(journal)
-        let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit)
+        let updated = try FrozenEntityEvidence(book: book, packets: frozen.packets, receipts: frozen.receipts, audit: audit, dispatch:frozen.dispatch)
         try updated.verify(book, owner: session.scope.owner, epoch: session.scope.epoch)
         let next = Entry(id: entry.id, source: entry.source, proof: entry.proof,
                          documents: summary.originalIDs ?? entry.documents, frozen: updated)

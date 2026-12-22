@@ -1430,12 +1430,52 @@ actor FinanceService {
         return file
     }
 
-    func beginReviewedBackup(includingOriginals: Bool, access: ImportSendAccess?) throws -> BackupDraft {
+    private func accountEvidence(_ access:ImportSendAccess,includeDispatch:Bool) throws -> FrozenEntityEvidence? {
+        let base=try mixedEvidence(access)
+        guard includeDispatch else { return base }
+        let journal=try snapshot(),scope=session.scope
+        try access.check(session,book:journal.bookID)
+        guard !sendingImport,!uploading,!recoveredLocalOnly,lockFD == -1,let key else { throw FinanceError.denied }
+        var rows=[FrozenEntityEvidence.Dispatch]()
+        let pending=Set(journal.pendingSeal)
+        for op in journal.history.values.sorted(by:{ $0.id<$1.id }) {
+            try Task.checkCancellation()
+            if let binding=op.command.walletImport?.sendBinding {
+                let store=try ImportBatchOutbox.Store(local:file,master:key,binding:binding,operation:op.id)
+                guard let queue=try store.read() else { throw FinanceError.corrupt }
+                try queue.verifyHistory(op,scope:scope,journal:journal,access:access)
+                for (index,record) in queue.records.enumerated() {
+                    let cursor=index<queue.cursors.count ? queue.cursors[index]:nil
+                    let stage=cursor != nil ? "receipt":(queue.uncertain && index==queue.cursors.count ? "attempted":"sealed")
+                    rows.append(.init(operation:op.id,device:binding.device,kind:queue.cancelling && index==queue.records.count-1 ? "cancel":"import",
+                                      stage:stage,index:index,record:record,cursor:cursor))
+                }
+            } else if pending.contains(op.id) {
+                let store=try PostingOutbox.Store(local:file,master:key,scope:scope,book:journal.bookID,operation:op.id)
+                if FileStamp.read(store.file) == .absent { continue }
+                let slot=try store.read()
+                guard let content=access.keys[slot.record.envelope.keyVersion],
+                      try slot.record.open(owner:scope.owner,epoch:scope.epoch,key:content)==PostingOutbox.packet(op.command,operation:op.id)
+                else { throw FinanceError.corrupt }
+                rows.append(.init(operation:op.id,device:scope.device,kind:"posting",stage:slot.stage.rawValue,
+                                  index:0,record:slot.record,cursor:slot.cursor))
+            }
+        }
+        guard !rows.isEmpty else { throw FinanceError.invalid }
+        let result=try FrozenEntityEvidence(book:journal.bookID,packets:base?.packets ?? [],receipts:base?.receipts,
+                                            audit:base?.audit,dispatch:rows)
+        try result.verify(journal.bookID,owner:scope.owner,epoch:scope.epoch)
+        try access.check(session,book:journal.bookID)
+        return result
+    }
+
+    func beginReviewedBackup(includingOriginals: Bool, access: ImportSendAccess?,includeDispatch:Bool=false) throws -> BackupDraft {
+        guard !includeDispatch || access != nil else { throw FinanceError.denied }
         let base = try beginLocalBackup(includingOriginals: includingOriginals)
         guard let access else { return base }
         backupDraft = nil
         guard !recoveredLocalOnly else { throw FinanceError.denied }
-        let evidence = try mixedEvidence(access)
+        let evidence = try accountEvidence(access,includeDispatch:includeDispatch)
         var summary = base.preview
         summary.include(evidence)
         let draft = BackupDraft(frozen: evidence, id: base.id, material: base.material, preview: summary, expires: base.expires)
@@ -3282,8 +3322,8 @@ actor FinanceService {
         backupDraft = nil
         #if FINANCE_ISOLATED_TESTS
         defer { backupAccess = nil }
-        if draft.frozen?.audit != nil && !recoveredLocalOnly {
-            guard let backupAccess, try mixedEvidence(backupAccess) == draft.frozen else { throw FinanceError.stale }
+        if (draft.frozen?.audit != nil || draft.frozen?.dispatch != nil) && !recoveredLocalOnly {
+            guard let backupAccess, try accountEvidence(backupAccess,includeDispatch:draft.frozen?.dispatch != nil) == draft.frozen else { throw FinanceError.stale }
         } else {
             guard try entityEvidence(state.bookID) == draft.frozen else { throw FinanceError.stale }
         }

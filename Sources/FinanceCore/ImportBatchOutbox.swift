@@ -226,6 +226,24 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
         return Self(binding: binding, operation: op.id, command: op.command.requestID, partCount: count, records: records)
     }
 
+    func verifyHistory(_ op:Journal.Operation,scope:FinanceSession.Scope,journal:Journal,access:ImportSendAccess) throws {
+        guard operation==op.id,command==op.command.requestID,binding==op.command.walletImport?.sendBinding,
+              partCount==(op.command.changes.count+499)/500,records.count<=partCount+1,
+              !records.isEmpty,cursors.count<=records.count,cursors==cursors.sorted(),Set(cursors).count==cursors.count,
+              !complete || !uncertain else { throw FinanceError.corrupt }
+        let ids=records.count==partCount+1 ? records.prefix(partCount).map(\.recordId):nil
+        var expected=try Self.payloads(op.command,operation:operation,scope:scope,journal:journal,finalIDs:ids)
+        if cancelling {
+            guard cursors.count>=records.count-1 else { throw FinanceError.corrupt }
+            expected=Array(expected.prefix(records.count-1))+[try Self.cancellationBody(binding,operation:operation,command:command)]
+        } else if ids != nil && cursors.count<partCount { throw FinanceError.corrupt }
+        guard expected.count==records.count else { throw FinanceError.corrupt }
+        for (packet,body) in zip(records,expected) {
+            guard let key=access.keys[packet.envelope.keyVersion],
+                  try packet.open(owner:scope.owner,epoch:scope.epoch,key:key)==body else { throw FinanceError.corrupt }
+        }
+    }
+
     mutating func acknowledge(_ cursor: Int64) throws {
         guard cursor > (cursors.last ?? 0), cursors.count < records.count else { throw FinanceError.corrupt }
         cursors.append(cursor)

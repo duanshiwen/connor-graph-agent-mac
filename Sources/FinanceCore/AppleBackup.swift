@@ -7,10 +7,14 @@ struct BackupSummary: Sendable, Equatable {
     let currency: Currency
     var frozenReview: Int64?
     var frozenInputCount = 0
+    var dispatchCount=0
+    var dispatchReceipts=0
     var frozenCount = 0
     var frozenVerified = 0
     var frozenAwaiting = 0
     mutating func include(_ evidence: FrozenEntityEvidence?) {
+        dispatchCount=evidence?.dispatch?.count ?? 0
+        dispatchReceipts=evidence?.dispatch?.filter { $0.cursor != nil }.count ?? 0
         frozenCount = evidence?.packets.count ?? 0
         frozenReview = evidence?.audit?.reviewed
         frozenInputCount = evidence?.audit?.inputs.count ?? 0
@@ -146,11 +150,20 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
         var localChanges: [Data]? = nil
         var monthCuts: [String:[[String]]]? = nil
     }
+    // Archive-only rows. They are never read by live outbox stores.
+    struct Dispatch:Codable,Equatable,Sendable {
+        let operation,device,kind,stage:String
+        let index:Int
+        let record:FinanceRecord
+        let cursor:Int64?
+    }
+    let dispatch:[Dispatch]?
     let audit: Audit?
     let receipts: [Receipt]?
     let digest: Data
 
-    init(book: String, packets: [FinanceRecord], receipts: [Receipt]? = nil, audit: Audit? = nil) throws {
+    init(book: String, packets: [FinanceRecord], receipts: [Receipt]? = nil, audit: Audit? = nil, dispatch:[Dispatch]?=nil) throws {
+        self.dispatch=dispatch
         self.audit = audit
         self.receipts = receipts
         self.book = book
@@ -160,13 +173,14 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
         var bytes = try encoder.encode(packets)
         if let receipts { bytes.append(try encoder.encode(receipts)) }
         if let audit { bytes.append(try encoder.encode(audit)) }
+        if let dispatch { bytes.append(try encoder.encode(dispatch)) }
         digest = Data(SHA256.hash(data: bytes))
     }
 
     func verify(_ expected: String, owner: String, epoch: String) throws {
-        guard book == expected, packets.count <= 4096, !packets.isEmpty || audit != nil,
+        guard book == expected, packets.count <= 4096, !packets.isEmpty || audit != nil || dispatch != nil,
               Set(packets.map(\.recordId)).count == packets.count,
-              try FrozenEntityEvidence(book: book, packets: packets, receipts: receipts, audit: audit) == self else { throw FinanceError.corrupt }
+              try FrozenEntityEvidence(book: book, packets: packets, receipts: receipts, audit: audit,dispatch:dispatch) == self else { throw FinanceError.corrupt }
         if let audit {
             guard (1...16384).contains(audit.inputs.count),
                   Set(audit.inputs.map(\.record)).count == audit.inputs.count else { throw FinanceError.corrupt }
@@ -183,8 +197,29 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
                 else { throw FinanceError.corrupt }
             }
         }
+        if let dispatch {
+            #if FINANCE_ISOLATED_TESTS
+            guard (1...16384).contains(dispatch.count) else { throw FinanceError.corrupt }
+            var identities=Set(packets.map(\.recordId)),slots=Set<String>()
+            var cursors=Set((receipts ?? []).map(\.cursor))
+            for row in dispatch {
+                guard UUID(uuidString:row.device)?.uuidString.lowercased()==row.device,
+                      UUID(uuidString:row.operation)?.uuidString.lowercased()==row.operation,
+                      identities.insert(row.record.recordId).inserted,
+                      slots.insert(row.operation+"/"+String(row.index)).inserted,
+                      (row.kind=="posting" && row.index==0 && PostingOutbox.Stage(rawValue:row.stage) != nil) ||
+                      (["import","cancel"].contains(row.kind) && (0...20).contains(row.index) && ["receipt","sealed","attempted"].contains(row.stage)),
+                      (row.cursor != nil)==["receipt","verified"].contains(row.stage) else { throw FinanceError.corrupt }
+                if let cursor=row.cursor {
+                    guard cursor>0,cursors.insert(cursor).inserted else { throw FinanceError.corrupt }
+                }
+            }
+            #else
+            throw FinanceError.denied
+            #endif
+        }
         var seen=Set<String>()
-        for record in packets {
+        for record in packets+(dispatch ?? []).map(\.record) {
             let box = record.envelope
             try box.checkSize()
             _ = try FinanceRecord.aad(owner: owner, epoch: epoch, record: record.recordId, version: box.keyVersion)
@@ -235,6 +270,10 @@ struct AppleBackup: Codable {
               sourceKey == nil || sourceKey?.count == 32 else { throw FinanceError.denied }
         try frozen?.verify(journal.bookID, owner: user, epoch: epoch)
         let rebuilt = try journal.verifiedReplay()
+        if let rows=frozen?.dispatch {
+            let ids=Set(rebuilt.history.values.map(\.id))
+            guard rows.allSatisfy({ ids.contains($0.operation) }) else { throw FinanceError.corrupt }
+        }
         for side in rebuilt.transferFiles {
             guard let sourceKey else { throw FinanceError.corrupt }
             try side.verify(SymmetricKey(data:sourceKey))

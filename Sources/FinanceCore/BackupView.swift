@@ -42,6 +42,7 @@ struct BackupView: View {
     let hidden: Bool
     #if FINANCE_ISOLATED_TESTS
     var entityAccess: ImportSendAccess? = nil
+    @State private var includeDispatch=false
     #endif
     @State private var draft: FinanceService.BackupDraft?
     @State private var file: EncryptedJournalFile?
@@ -76,7 +77,7 @@ struct BackupView: View {
                         Button("确认并选择保存位置") { save(draft) }
                             .disabled(material.isEmpty).frame(minHeight: 48)
                         #if FINANCE_ISOLATED_TESTS
-                        if entityAccess != nil && draft.preview.originalIDs == nil && draft.preview.frozenInputCount>0 {
+                        if draft.preview.dispatchCount==0 && entityAccess != nil && draft.preview.originalIDs == nil && draft.preview.frozenInputCount>0 {
                             Text("也可仅导出共享操作、复核输入和冻结月报。均不含普通账、原件和授权。")
                             Button("确认仅导出共享历史，不含发送记录") { save(draft,shared:true) }
                                 .disabled(material.isEmpty).frame(minHeight:48)
@@ -88,6 +89,11 @@ struct BackupView: View {
                         #endif
                         Button("取消", role: .cancel) { clear() }.frame(minHeight: 48)
                     } else if inspection == nil && opened == nil && switching == nil {
+                        #if FINANCE_ISOLATED_TESTS
+                        if entityAccess != nil {
+                            Toggle("同时备份普通流水和导入发送历史（只读，不恢复发送权限）",isOn:$includeDispatch)
+                        }
+                        #endif
                         Button("备份日志和本机原件") { begin(includingOriginals: true) }.frame(minHeight: 48)
                         Button("仅备份日志") { begin(includingOriginals: false) }.frame(minHeight: 48)
                         Text("联合备份仅供相同账号和账本隔离核验，不能替代完整换机恢复。若原件损坏、缺块或超出限制，联合备份将停止。")
@@ -207,6 +213,9 @@ struct BackupView: View {
             }
         } else { Text("仅含日志，未包含原件。") }
         if value.olderEpoch { Text("来自旧代账本，仅限本机隔离只读。") }
+        if value.dispatchCount>0 {
+            Text("普通流水与导入发送历史 \(value.dispatchCount) 件，含回执游标 \(value.dispatchReceipts) 件。仅供查证。")
+        }
         Text("流水 \(value.postingCount) 笔 · 操作 \(value.operationCount) 条 · 待封装 \(value.pendingCount) 条")
         if let net = value.netAssets {
             LabeledContent("账面净资产", value: value.currency.rawValue + " " + value.currency.display(net))
@@ -233,6 +242,9 @@ struct BackupView: View {
     }
 
     private func clear() {
+        #if FINANCE_ISOLATED_TESTS
+        includeDispatch=false
+        #endif
         generation = UUID()
         donor = ""
         donorMaterial = ""
@@ -360,7 +372,7 @@ struct BackupView: View {
         inspection = nil
         Task {
             #if FINANCE_ISOLATED_TESTS
-            let result = try? await service.beginReviewedBackup(includingOriginals: includingOriginals, access: entityAccess)
+            let result = try? await service.beginReviewedBackup(includingOriginals: includingOriginals, access: entityAccess,includeDispatch:includeDispatch)
             #else
             let result = try? await service.beginLocalBackup(includingOriginals: includingOriginals)
             #endif
