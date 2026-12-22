@@ -41,7 +41,9 @@ for tree in Sources/FinanceCore Tests/FinanceCoreTests; do
     # Mirror only these generated inputs. Keep .build and unchanged file timestamps.
     rsync -rc --delete "$tree/" "$workspace/$tree/"
 done
-export CONNOR_FINANCE_RETIREMENT_ROOT="$workspace/retirement-state"
+retirement=$(mktemp -d "$workspace/retirement-state.XXXXXX")
+export CONNOR_FINANCE_RETIREMENT_ROOT="$retirement"
+trap 'rm -rf -- "$retirement"' EXIT
 cd "$workspace"
 cat > Package.swift.next <<'SWIFT'
 // swift-tools-version: 6.0

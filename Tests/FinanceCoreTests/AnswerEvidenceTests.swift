@@ -21,16 +21,22 @@ final class AnswerEvidenceTests:XCTestCase,@unchecked Sendable {
         var raw = #"["CNFA0001",[["value",["f1"]]]]"#
         func reply()->String{lock.withLock{raw}}
         func changeReply(_ value:String){lock.withLock{raw=value}}
+        func restore(){lock.withLock{read=UUID()}}
         func revoke(){lock.withLock{read=nil}}
     }
+    private final class Clock:@unchecked Sendable {
+        let lock=NSLock();var instant=ContinuousClock.now
+        func get()->ContinuousClock.Instant {lock.withLock{instant}}
+        func expire(){lock.withLock{instant=instant.advanced(by:.seconds(301))}}
+    }
     func testReadOnlyBasisExpiresWithPermissionsScopeAndSource()async throws {
-        let permission=Permission()
+        let permission=Permission(),clock=Clock()
         let adapter=FinanceService.DetailAdapter(provider:"synthetic",isolated:true,permission:{permission.get()},explain:{_ in permission.reply()})
         var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
         let tx=Posting(id:financeID(),business_date:"2024-02-01",entries:try [Entry("food",3800),Entry("bank",-3800)],note:"private-no-basis-note")
         _ = try journal.apply(.init(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[.init(txID:tx.id,parent:nil,replacement:tx)]),sync:false)
         let session=try FinanceSession(scope:.init(owner:"42",device:financeID(),session:"test",epoch:"1",generation:1),foreground:true,unlocked:true,writable:true)
-        let service=FinanceService(isolated:journal,file:FileManager.default.temporaryDirectory.appendingPathComponent(financeID()),session:session,detail:adapter)
+        let service=FinanceService(isolated:journal,file:FileManager.default.temporaryDirectory.appendingPathComponent(financeID()),session:session,detail:adapter,now:{clock.get()})
         func reply()async throws->FinanceService.AnswerReceipt {
             let read=try await service.authorizeDetailReadFromNativeView()
             let send=try await service.authorizeDetailSendFromNativeView(read)
@@ -48,8 +54,11 @@ final class AnswerEvidenceTests:XCTestCase,@unchecked Sendable {
         do {_ = try await reply();XCTFail("unbound provider amount displayed")}catch{}
         let none=await service.currentAnswerReceipt();XCTAssertNil(none)
         permission.changeReply(#"["CNFA0001",[["value",["f1"]]]]"#)
+        let expired=try await reply();clock.expire()
+        let past=await service.answerBasis(expired,index:0);XCTAssertNil(past)
         let second=try await reply();permission.revoke()
         let revoked=await service.answerBasis(second,index:0);XCTAssertNil(revoked)
+        permission.restore();_ = try await reply()
         session.revoke();let invalid=await service.currentAnswerReceipt();XCTAssertNil(invalid)
     }
 }

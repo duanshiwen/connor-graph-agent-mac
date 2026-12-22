@@ -32,7 +32,7 @@ struct ExplanationReview: View {
                             LabeledContent(key, value: preview.fields[key] ?? "")
                         }
                     }
-                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt)}
+                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt,onInvalid:{self.receipt=nil})}
                     if !finished {
                         Button("确认仅发送以上字段") {
                             finished = true

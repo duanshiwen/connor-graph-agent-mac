@@ -56,7 +56,7 @@ struct DetailInferenceView:View {
                     }
                     Button("取消并清除本次内容") {clear()}.frame(minHeight:48)
                     if !message.isEmpty {Text(message)}
-                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt)}
+                    if let receipt {AnswerEvidenceView(service:service,receipt:receipt,onInvalid:{self.receipt=nil})}
                 }
             }
         }
