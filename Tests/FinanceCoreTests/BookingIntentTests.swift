@@ -18,6 +18,32 @@ final class BookingIntentTests: XCTestCase, @unchecked Sendable {
     private let aliases = BookingIntent.Aliases(book: "b1", revision: "r17", funding: ["bank1": "bank"],
                                                 categories: ["food": "food", "salary": "salary"])
 
+    func testPrivateBookingTextRequiresSeparateGrants() async throws {
+        defer { try? FileManager.default.removeItem(at:file) }
+        let raw=try sample().valid.replacingOccurrences(of:#""kind":"#,with:#""merchant":"甲乙","note":"本地文字","kind":"#)
+        let data=Data(raw.utf8)
+        var scopeAliases=aliases
+        for (merchant,note) in [(false,true),(true,false)] {
+            scopeAliases.allowMerchant=merchant
+            scopeAliases.allowNote=note
+            XCTAssertThrowsError(try BookingIntent(data,aliases:scopeAliases,currency:.CNY))
+        }
+        scopeAliases.allowMerchant=true
+        scopeAliases.allowNote=true
+        XCTAssertThrowsError(try BookingIntent(Data(raw.replacingOccurrences(of:"甲乙",with:"").utf8),aliases:scopeAliases,currency:.CNY))
+        let service=try open()
+        let access=try await service.authorizeBookingFromNativeView(scope:scope,book:journal.bookID,revision:0,aliases:scopeAliases)
+        let status=await service.requestBooking(data,scope:scope,grant:access)
+        XCTAssertFalse(String(decoding:try JSONEncoder().encode(status),as:UTF8.self).contains("本地文字"))
+        let id=try XCTUnwrap(status.card_ref)
+        let card=try await service.bookingForNativeView(id,scope:scope,grant:access)
+        XCTAssertEqual(card.posting.privateMerchant,"甲乙")
+        XCTAssertEqual(card.posting.note,"本地文字")
+        try await service.confirmBookingFromNativeView(id,scope:scope,grant:access)
+        let state=try await service.snapshot()
+        XCTAssertEqual(state.ledger.transactions.first?.note,"本地文字")
+    }
+
     private func sample() throws -> Fixture {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "booking-intent-v1", withExtension: "json"))
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
