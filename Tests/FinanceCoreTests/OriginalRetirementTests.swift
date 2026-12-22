@@ -72,6 +72,19 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         try await service.confirmOriginalRetirement(review.ticket,access:access)
         let retained=try await service.readOriginal(document.id)
         XCTAssertEqual(retained,bytes)
+        let export=try await service.beginOriginalExport(document.id)
+        let exported=try await service.confirmOriginalExport(export.id,reentered:export.material)
+        let decoded=try BackupContainer.open(exported,material:export.material)
+        XCTAssertTrue(decoded.starts(with:Data("CNFO0001".utf8)))
+        XCTAssertFalse(String(decoding:decoded,as:UTF8.self).contains(document.id))
+        let row=Posting(id:financeID(),business_date:"2024-02-29",entries:try [Entry("food",10),Entry("bank",-10)])
+        let addition=try await service.prepare(.init(requestID:financeID(),bookID:journal.bookID,currency:.CNY,
+            changes:[.init(txID:row.id,parent:nil,replacement:row)]))
+        _ = try await service.confirmFromNativeView(addition)
+        let localLink=try await service.prepareOriginalLink(document.id,transaction:row.id,attaching:true)
+        _ = try await service.confirmFromNativeView(localLink)
+        let view=try await service.snapshot()
+        XCTAssertNotNil(view.originalLinks[document.id]?[row.id])
         do {_ = try await service.preparePartTransfer(document.id,upload:true,activeDeviceKey:Data(repeating:2,count:32),access:access);XCTFail("retired id uploaded")}catch{}
         let registry=try OriginalRetirement.Store(scope:scope,book:journal.bookID,source:source)
         try registry.update {state in
