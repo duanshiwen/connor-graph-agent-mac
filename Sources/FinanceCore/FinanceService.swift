@@ -1381,8 +1381,10 @@ actor FinanceService {
         let book=try snapshot().bookID,inbox=try inboxSnapshot()
         var incoming=[OriginalRetirement]()
         for item in inbox.items.values {
-            guard let key=access.keys[item.record.envelope.keyVersion] else {throw FinanceError.denied}
-            var raw=try item.record.open(owner:inbox.owner,epoch:inbox.epoch,key:key)
+            // Independently authenticated retirement controls take priority even
+            // if an unrelated old business record awaits a missing key/repair.
+            guard let key=access.keys[item.record.envelope.keyVersion],
+                  var raw=try? item.record.open(owner:inbox.owner,epoch:inbox.epoch,key:key) else {continue}
             defer{raw.resetBytes(in:raw.indices)}
             guard let row=try? JSONSerialization.jsonObject(with:raw) as? [String],row.first=="CNFT0001" else {continue}
             let marker=try OriginalRetirement.decode(raw)
