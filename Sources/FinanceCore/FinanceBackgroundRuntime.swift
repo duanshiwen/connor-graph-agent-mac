@@ -9,6 +9,8 @@ import Foundation
     static func install(_ value:FinanceCiphertextWorker?) { current?.cancel();current=nil;worker=value }
     package static func launch() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier:identifier,using:.main) { background in
+            Task { @MainActor in
+            current?.cancel()
             let work=Task { @MainActor in
                 guard let worker else {background.setTaskCompleted(success:false);return}
                 do {
@@ -17,8 +19,9 @@ import Foundation
                     background.setTaskCompleted(success:true)
                 } catch { background.setTaskCompleted(success:false) }
             }
-            current?.cancel();current=work
+            current=work
             background.expirationHandler={work.cancel()}
+            }
         }
     }
     static func request() throws {
