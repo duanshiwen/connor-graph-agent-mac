@@ -28,13 +28,14 @@ enum AnswerEvidence {
                   (op=="value" && refs.count==1 || op=="sum" && (2...20).contains(refs.count) || op=="difference" && refs.count==2) else {throw FinanceError.invalid}
             let selected=try refs.map {ref -> Fact in guard let fact=table[ref] else {throw FinanceError.invalid};return fact}
             guard Set(selected.map(\.currency)).count==1 else {throw FinanceError.invalid}
-            var amount=try number(selected[0].amount_minor)
+            // Up to twenty 19-digit operands fit exactly within Decimal's 38 digits.
+            // Apply the existing symmetric Money bound only after the complete sum.
+            var total=Decimal(try number(selected[0].amount_minor))
             for fact in selected.dropFirst() {
-                let next=try number(fact.amount_minor)
-                let result=op=="difference" ? amount.subtractingReportingOverflow(next) : amount.addingReportingOverflow(next)
-                guard !result.overflow,result.partialValue != Int64.min else {throw FinanceError.invalid};amount=result.partialValue
+                let next=Decimal(try number(fact.amount_minor))
+                total=op=="difference" ? total-next : total+next
             }
-            return Claim(operation:op,currency:selected[0].currency,amount:String(amount),facts:selected)
+            return Claim(operation:op,currency:selected[0].currency,amount:String(try checked(total)),facts:selected)
         }
     }
 }
