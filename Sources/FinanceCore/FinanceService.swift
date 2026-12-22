@@ -3990,7 +3990,7 @@ actor FinanceService {
             guard marks.isEmpty || OriginalRetirement.keep(marks,device:session.scope.device) else {throw FinanceError.denied}
         }
         #endif
-        try prepareWithReview(mutation,review:nil)
+        return try prepareWithReview(mutation,review:nil)
     }
 
     private func prepareWithReview(_ mutation: Mutation,review:String?) throws -> Preview {
