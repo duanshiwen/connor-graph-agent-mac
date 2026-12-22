@@ -5,7 +5,8 @@ import Foundation
 @MainActor package enum FinanceBackgroundRuntime {
     static let identifier="com.connor.finance.isolated.refresh"
     private static var worker:FinanceCiphertextWorker?
-    static func install(_ value:FinanceCiphertextWorker?) { worker=value }
+    private static var current:Task<Void,Never>?
+    static func install(_ value:FinanceCiphertextWorker?) { current?.cancel();current=nil;worker=value }
     package static func launch() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier:identifier,using:.main) { background in
             let work=Task { @MainActor in
@@ -16,6 +17,7 @@ import Foundation
                     background.setTaskCompleted(success:true)
                 } catch { background.setTaskCompleted(success:false) }
             }
+            current?.cancel();current=work
             background.expirationHandler={work.cancel()}
         }
     }
@@ -26,6 +28,7 @@ import Foundation
         try BGTaskScheduler.shared.submit(task)
     }
     static func revoke() {
+        current?.cancel();current=nil
         worker=nil
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:identifier)
     }
