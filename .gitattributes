@@ -4,3 +4,5 @@ Sources/ConnorGraphAppSupport/Resources/Calendar/ical.es5.min.cjs -text
 Sources/ConnorGraphAppSupport/Resources/Calendar/LICENSE -text
 Sources/ConnorGraphAppSupport/Resources/Calendar/package.json -text
 Sources/ConnorGraphAppSupport/Resources/Calendar/lib/** -text
+Scripts/verify-finance-core.sh text eol=lf
+Scripts/verify-finance-attachment-boundary.sh text eol=lf
