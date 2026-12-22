@@ -6,6 +6,14 @@ struct AccountProfile: Codable, Equatable, Sendable {
     var alias, suffix, day: String
     var balance: String?
     var liquid: Bool
+    var statementDay: Int?
+    var dueDay: Int?
+
+    var cardDetails: String {
+        let statement=statementDay.map(String.init) ?? "未填"
+        let due=dueDay.map(String.init) ?? "未填"
+        return "账单日 "+statement+" · 到期日 "+due
+    }
 
     var label: String { suffix.isEmpty ? alias : alias + " · " + suffix }
 
@@ -13,6 +21,8 @@ struct AccountProfile: Codable, Equatable, Sendable {
         guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id,
               uuid.uuid.6 >> 4 == 4, uuid.uuid.8 >> 6 == 2,
               kind == .asset || kind == .liability, !liquid || kind == .asset,
+              (statementDay == nil && dueDay == nil) || (!legacy && kind == .liability),
+              [statementDay,dueDay].compactMap({ $0 }).allSatisfy({ (1...31).contains($0) }),
               (1...80).contains(alias.unicodeScalars.count),
               alias.unicodeScalars.contains(where: { legacy ? $0.value != 32 : !$0.properties.isWhitespace }),
               alias.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),

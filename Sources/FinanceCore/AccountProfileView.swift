@@ -8,11 +8,22 @@ struct AccountFields: View {
     var body: some View {
         TextField("账户别名", text: $profile.alias)
         TextField("四位尾号（可选）", text: $profile.suffix)
+        if profile.kind == .liability {
+            Picker("信用卡账单日",selection:$profile.statementDay) {
+                Text("未填").tag(Int?.none)
+                ForEach(1...31,id:\.self) { day in Text(String(day)).tag(Optional(day)) }
+            }
+            Picker("信用卡到期日",selection:$profile.dueDay) {
+                Text("未填").tag(Int?.none)
+                ForEach(1...31,id:\.self) { day in Text(String(day)).tag(Optional(day)) }
+            }
+            Text("两项独立记录，以实际账单为准，不会自动生成还款。")
+        }
         if creating {
             Picker("类型", selection: $profile.kind) {
                 Text("资产").tag(AccountKind.asset)
                 Text("负债").tag(AccountKind.liability)
-            }.onChange(of: profile.kind) { if profile.kind == .liability { profile.liquid = false } }
+            }.onChange(of: profile.kind) { if profile.kind == .liability { profile.liquid = false } else { profile.statementDay=nil; profile.dueDay=nil } }
             TextField("启用日期 YYYY-MM-DD", text: $profile.day)
             Toggle("已知期初余额", isOn: Binding(get: { profile.balance != nil },
                              set: { profile.balance = $0 ? "0" : nil }))
@@ -65,6 +76,7 @@ struct AccountProfileView: View {
                             .sorted { ($0.sequence ?? 0) > ($1.sequence ?? 0) }, id: \.id) { op in
                             if let value = op.command.account {
                                 Text(value.profile.label + (value.archived ? " · 已归档" : " · 使用中"))
+                                if value.profile.kind == .liability { Text(value.profile.cardDetails) }
                                 Text(op.time.formatted())
                             }
                         }

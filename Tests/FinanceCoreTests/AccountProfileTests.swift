@@ -27,6 +27,36 @@ final class AccountProfileTests: XCTestCase, @unchecked Sendable {
         return try await service.prepareAccount(revision, book: journal.bookID)
     }
 
+    func testCardStatementAndDueDaysAreIndependent() throws {
+        var journal=empty
+        var card=try fixture().card
+        func save(_ value:AccountProfile) throws {
+            let revision=AccountRevision(profile:value,archived:false,parent:journal.accountRequests?[value.id],revision:journal.history.count)
+            let command=try journal.accountMutation(revision,request:financeID())
+            _=try journal.apply(command,sync:false)
+        }
+        for day in [0,32] {
+            card.dueDay=day
+            XCTAssertThrowsError(try save(card))
+        }
+        var asset=try fixture().asset
+        asset.statementDay=15
+        XCTAssertThrowsError(try save(asset))
+        card.dueDay=nil
+        card.statementDay=31
+        try save(card)
+        let first=try XCTUnwrap(journal.accountRequests?[card.id])
+        card.dueDay=31
+        try save(card)
+        card.statementDay=nil
+        try save(card)
+        let replay=try JSONDecoder().decode(Journal.self,from:JSONEncoder().encode(journal)).verifiedReplay()
+        XCTAssertEqual(replay.history[first]?.command.account?.profile.statementDay,31)
+        XCTAssertNil(replay.history[first]?.command.account?.profile.dueDay)
+        XCTAssertEqual(replay.accountProfile(card.id)?.profile,card)
+        XCTAssertEqual(replay.ledger.transactions.count,1)
+    }
+
     func testOpeningArchiveReplayAndStaleConcurrentSession() async throws {
         let f = try fixture(), service = try open(empty)
         defer { try? FileManager.default.removeItem(at: file) }

@@ -722,6 +722,10 @@ struct FinanceWorkspace: View {
                 let profile = account.profile
                 Section(account.parent == nil ? "确认新建账户" : "确认修改账户") {
                     Text(profile.label)
+                    if profile.kind == .liability {
+                        if let old=journal.accountProfile(profile.id) { Text("原设置 · "+old.profile.cardDetails) }
+                        Text("本次 · "+profile.cardDetails)
+                    }
                     Text(profile.kind == .asset ? "资产" : "负债 · 正数为欠款")
                     LabeledContent("启用日期", value: profile.day)
                     LabeledContent("期初余额", value: model.money(profile.balance.flatMap(Int64.init)))
