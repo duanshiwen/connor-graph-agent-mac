@@ -6,6 +6,12 @@ import CryptoKit
 struct FinanceRecord: Codable, Equatable, Sendable {
     struct Envelope: Codable, Equatable, Sendable {
         let alg, keyVersion, nonce, ciphertext: String
+
+        func checkSize() throws {
+            let encoder=JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            guard ciphertext.utf8.count<=1_048_576,try encoder.encode(self).count<=1_048_576 else { throw FinanceError.overflow }
+        }
     }
 
     let recordId: String
@@ -29,14 +35,13 @@ struct FinanceRecord: Codable, Equatable, Sendable {
         let envelope = Envelope(alg: "A256GCM", keyVersion: version,
                                 nonce: Data(box.nonce).base64EncodedString(),
                                 ciphertext: (box.ciphertext + box.tag).base64EncodedString())
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        guard try encoder.encode(envelope).count <= 1_048_576 else { throw FinanceError.overflow }
+        try envelope.checkSize()
         return Self(recordId: id, envelope: envelope)
     }
 
     func open(owner: String, epoch: String, key: SymmetricKey) throws -> Data {
-        guard key.bitCount == 256, envelope.alg == "A256GCM", envelope.ciphertext.count <= 1_048_576,
+        try envelope.checkSize()
+        guard key.bitCount == 256, envelope.alg == "A256GCM",
               let nonce = Data(base64Encoded: envelope.nonce), nonce.count == 12,
               let ct = Data(base64Encoded: envelope.ciphertext), ct.count > 16,
               nonce.base64EncodedString() == envelope.nonce, ct.base64EncodedString() == envelope.ciphertext

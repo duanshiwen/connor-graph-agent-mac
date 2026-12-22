@@ -6,6 +6,23 @@ import CryptoKit
 #endif
 
 final class SyncTests: XCTestCase {
+    #if canImport(CryptoKit)
+    func testFrozenEnvelopeFraming() throws {
+        let key=SymmetricKey(size:.bits256)
+        let record=try FinanceRecord.seal(Data([1]),owner:"42",epoch:"1",version:"1",key:key)
+        let book=financeID()
+        func verify(_ packets:[FinanceRecord]) throws {
+            try FrozenEntityEvidence(book:book,packets:packets).verify(book,owner:"42",epoch:"1")
+        }
+        try verify([record])
+        let duplicate=FinanceRecord(recordId:financeID(),envelope:record.envelope)
+        XCTAssertThrowsError(try verify([record,duplicate]))
+        let large=FinanceRecord.Envelope(alg:"A256GCM",keyVersion:"1",nonce:record.envelope.nonce,
+                                         ciphertext:String(repeating:"A",count:1_048_576))
+        XCTAssertThrowsError(try verify([FinanceRecord(recordId:financeID(),envelope:large)]))
+    }
+    #endif
+
     func testAAD() throws {
         let id = "11111111-2222-4333-8444-555555555555"
         let bytes = try FinanceRecord.aad(owner: "42", epoch: "1", record: id, version: "2")

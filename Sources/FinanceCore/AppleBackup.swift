@@ -183,11 +183,13 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
                 else { throw FinanceError.corrupt }
             }
         }
+        var seen=Set<String>()
         for record in packets {
             let box = record.envelope
+            try box.checkSize()
             _ = try FinanceRecord.aad(owner: owner, epoch: epoch, record: record.recordId, version: box.keyVersion)
-            guard box.alg == "A256GCM", box.ciphertext.utf8.count <= 1_048_576,
-                  let nonce = Data(base64Encoded: box.nonce), nonce.count == 12,
+            guard box.alg == "A256GCM",seen.insert(box.keyVersion+"|"+box.nonce).inserted,
+                  let nonce = Data(base64Encoded: box.nonce), nonce.count == 12,nonce.base64EncodedString()==box.nonce,
                   let bytes = Data(base64Encoded: box.ciphertext), bytes.count > 16,
                   bytes.base64EncodedString() == box.ciphertext else { throw FinanceError.corrupt }
         }
