@@ -7,6 +7,7 @@ final class IsolatedEpoch: @unchecked Sendable {
     struct Preview: Sendable, Equatable {
         let id: String
         let retry: Bool
+        let prior:String?
         let expires: ContinuousClock.Instant
     }
     private struct State: Codable {
@@ -14,6 +15,7 @@ final class IsolatedEpoch: @unchecked Sendable {
         var pending: Bool
         var receipt: String?
         var needsBinding: Bool?
+        var attempt:String?
     }
     private struct Reply: Decodable {
         let epoch, receipt: String
@@ -26,6 +28,7 @@ final class IsolatedEpoch: @unchecked Sendable {
     private let version: Int64
     private let current: @Sendable () -> FinanceSession.Scope?
     private var waiting: Preview?
+    private var active:String?
     private var reconnect: Reconnect?
     struct Reconnect: Equatable, Sendable {
         let id:String
@@ -80,13 +83,13 @@ final class IsolatedEpoch: @unchecked Sendable {
             waiting = nil
             let stored = try load()
             guard stored.epoch == version, stored.needsBinding != true else { throw FinanceError.stale }
-            let ticket = Preview(id: financeID(), retry: stored.pending, expires: .now.advanced(by: .seconds(300)))
+            let ticket = Preview(id: financeID(), retry: stored.pending, prior:stored.attempt, expires: .now.advanced(by: .seconds(300)))
             waiting = ticket
             return ticket
         }
     }
 
-    func cancel() { Self.gate.withLock { waiting = nil; reconnect = nil } }
+    func cancel() { Self.gate.withLock { waiting = nil; reconnect = nil; active=nil } }
 
     func prepareReconnect(activeKey: Data) throws -> Reconnect {
         try Self.gate.withLock {
@@ -131,11 +134,11 @@ final class IsolatedEpoch: @unchecked Sendable {
         }
     }
 
-    private func pending() throws {
+    private func pending(_ attempt:String) throws {
         try Task.checkCancellation()
         try Self.gate.withLock {
             let stored = try load()
-            guard stored.epoch == version, stored.pending else { throw FinanceError.stale }
+            guard active==attempt,stored.attempt==attempt,stored.epoch == version, stored.pending else { throw FinanceError.stale }
         }
     }
 
@@ -145,12 +148,13 @@ final class IsolatedEpoch: @unchecked Sendable {
             defer { waiting = nil }
             let stored = try load()
             guard ticket == waiting, ticket.expires > .now, confirmation == "CLEAR FINANCE",
-                  transport.scope == scope, stored.epoch == version, stored.needsBinding != true, stored.pending == ticket.retry else { throw FinanceError.stale }
+                  transport.scope == scope, stored.epoch == version, stored.needsBinding != true, stored.pending == ticket.retry,stored.attempt==ticket.prior else { throw FinanceError.stale }
             try Task.checkCancellation()
-            try store(State(epoch: version, pending: true))
+            try store(State(epoch: version, pending: true,attempt:ticket.id))
+            active=ticket.id
         }
         let response = try await transport.clear(retryEpoch: ticket.retry ? String(version + 1) : nil,
-                                                  reauthenticate: reauthenticate, check: { try self.pending() })
+                                                  reauthenticate: reauthenticate, check: { try self.pending(ticket.id) })
         let reply = try JSONDecoder().decode(Reply.self, from: response)
         guard reply.epoch == String(version + 1), let id = UUID(uuidString: reply.receipt),
               id.uuidString.lowercased() == reply.receipt, id.uuid.6 >> 4 == 4, id.uuid.8 >> 6 == 2 else {
@@ -159,7 +163,7 @@ final class IsolatedEpoch: @unchecked Sendable {
         try Task.checkCancellation()
         return try Self.gate.withLock {
             let stored = try load()
-            guard stored.epoch == version, stored.pending else { throw FinanceError.stale }
+            guard active==ticket.id,stored.attempt==ticket.id,stored.epoch == version, stored.pending else { throw FinanceError.stale }
             try store(State(epoch: version + 1, pending: false, receipt: reply.receipt))
             return reply.receipt
         }

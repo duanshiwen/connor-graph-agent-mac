@@ -91,6 +91,18 @@ final class EpochTests: XCTestCase, @unchecked Sendable {
         let next = FinanceSession.Scope(owner:"42",device:device,session:financeID(),epoch:"1",generation:2)
         let guard2 = try IsolatedEpoch(scope:next,file:url,key:key,current:{ next })
         XCTAssertThrowsError(try guard2.check())
+        let superseded=try guard2.preview()
+        let competing=try guard1.preview()
+        do {
+            _=try await guard1.confirm(competing,confirmation:"CLEAR FINANCE",transport:transport(scope,epoch:"2"),
+                                        reauthenticate:{ throw FinanceError.denied })
+            XCTFail()
+        } catch {}
+        do {
+            _=try await guard2.confirm(superseded,confirmation:"CLEAR FINANCE",transport:transport(next,epoch:"2"),
+                                        reauthenticate:{ XCTFail("stale retry prompted again");return "synthetic" })
+            XCTFail()
+        } catch FinanceError.stale {}
         let retry = try guard2.preview()
         XCTAssertTrue(retry.retry)
         let saved = try await guard2.confirm(retry,confirmation:"CLEAR FINANCE",transport:transport(next,epoch:"2"),
