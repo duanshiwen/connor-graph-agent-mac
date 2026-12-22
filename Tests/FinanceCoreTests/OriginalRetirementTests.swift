@@ -42,8 +42,10 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         do {try await service.confirmOriginalRetirement(cancelled.ticket,access:access);XCTFail("cancelled approval used")}catch{}
         let retained=try await service.readOriginal(document.id)
         XCTAssertEqual(retained,bytes)
+        let noFilesPreview=try await service.beginLocalBackup(includingOriginals:false)
         let review=try await service.reviewOriginalRetirement(document.id,action:"delete",access:access)
         try await service.confirmOriginalRetirement(review.ticket,access:access)
+        do {_ = try await service.confirmLocalBackup(id:noFilesPreview.id,reentered:noFilesPreview.material);XCTFail("old backup preview used after retirement")}catch{}
         do {_ = try await service.readOriginal(document.id);XCTFail("deleted original read")}catch{}
         let reopened=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source,testKey:master)
         do {_ = try await reopened.readOriginal(document.id);XCTFail("reopen revived original")}catch{}

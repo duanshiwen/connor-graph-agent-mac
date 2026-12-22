@@ -1299,6 +1299,10 @@ actor FinanceService {
         return verified
     }
 
+    private var backupRetirementStamp:Data?
+    private func retirementStamp() throws -> Data {
+        Data(SHA256.hash(data:try JSONEncoder().encode(retirementState().markers)))
+    }
     private weak var retirementAccess:ImportSendAccess?
     func bindRetirementAccess(_ access:ImportSendAccess) throws {
         let book=try snapshot().bookID
@@ -3571,6 +3575,9 @@ actor FinanceService {
         info.include(evidence)
         let draft = BackupDraft(frozen: evidence, id: financeID(), material: BackupContainer.newRecoveryMaterial(),
                                 preview: info, expires: now().advanced(by: .seconds(300)))
+        #if FINANCE_ISOLATED_TESTS
+        backupRetirementStamp=try retirementStamp()
+        #endif
         try session.authorized(writing: true) { backupDraft = draft }
         return draft
     }
@@ -3583,7 +3590,8 @@ actor FinanceService {
         restoreDraft = nil
         backupDraft = nil
         #if FINANCE_ISOLATED_TESTS
-        defer { backupAccess = nil }
+        defer { backupAccess = nil;backupRetirementStamp=nil }
+        guard try backupRetirementStamp==retirementStamp() else {throw FinanceError.stale}
         if (draft.frozen?.audit != nil || draft.frozen?.dispatch != nil) && !recoveredLocalOnly {
             guard let backupAccess, try accountEvidence(backupAccess,includeDispatch:draft.frozen?.dispatch != nil) == draft.frozen else { throw FinanceError.stale }
         } else {
