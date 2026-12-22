@@ -15,7 +15,7 @@ struct CSVSaveTarget: Sendable {
     #endif
 
     #if os(macOS)
-    @MainActor fileprivate static func choose() async -> Self? {
+    @MainActor static func choose() async -> Self? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "账务报表.csv"
@@ -27,7 +27,7 @@ struct CSVSaveTarget: Sendable {
         }
     }
     #else
-    fileprivate static func pickedFolder(_ folder: URL) -> Self {
+    static func pickedFolder(_ folder: URL) -> Self {
         Self { data in
             guard folder.isFileURL, folder.startAccessingSecurityScopedResource() else { throw FinanceError.denied }
             defer { folder.stopAccessingSecurityScopedResource() }

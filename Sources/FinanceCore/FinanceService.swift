@@ -400,6 +400,8 @@ actor FinanceService {
     private let now: @Sendable () -> ContinuousClock.Instant
 
     #if FINANCE_ISOLATED_TESTS
+    private var periodTicket:PeriodTicket?
+    private var periodCSV:PeriodCSV?
     private var answerReceipt:AnswerReceipt?
     private var detailAnswerBasis:DetailPreview?
     private var summaryAnswerBasis:ExplanationPreview?
@@ -2752,6 +2754,9 @@ actor FinanceService {
     }
 
     func cancel() {
+        #if FINANCE_ISOLATED_TESTS
+        cancelPeriodReport()
+        #endif
         walletRefunds=nil
         incompletePayments=nil
         nativeRead=nil
@@ -4527,6 +4532,85 @@ extension FinanceService {
         return try session.authorized(writing: true) { output }
     }
 
+    final class PeriodTicket:Sendable {
+        let report:PeriodReport.Snapshot
+        let source:String
+        fileprivate let book:String
+        fileprivate let scope:FinanceSession.Scope
+        fileprivate let revision:Int
+        fileprivate let stamp,feedStamp:FileStamp
+        fileprivate let access:ImportSendAccess?
+        fileprivate let expires:ContinuousClock.Instant
+        fileprivate init(_ report:PeriodReport.Snapshot,source:String,book:String,scope:FinanceSession.Scope,revision:Int,
+            stamp:FileStamp,feedStamp:FileStamp,access:ImportSendAccess?,expires:ContinuousClock.Instant) {
+            self.report=report;self.source=source;self.book=book;self.scope=scope;self.revision=revision;self.stamp=stamp
+            self.feedStamp=feedStamp;self.access=access;self.expires=expires
+        }
+    }
+    final class PeriodCSV:Sendable {
+        let columns:Set<PeriodReport.Column>;let maskDates,maskAmounts:Bool
+        fileprivate let report:PeriodTicket
+        fileprivate init(_ report:PeriodTicket,columns:Set<PeriodReport.Column>,maskDates:Bool,maskAmounts:Bool){self.report=report;self.columns=columns;self.maskDates=maskDates;self.maskAmounts=maskAmounts}
+    }
+    func cancelPeriodReport(_ ticket:PeriodTicket?=nil){if ticket==nil || periodTicket === ticket {periodTicket=nil;periodCSV=nil}}
+    func periodCurrent(_ ticket:PeriodTicket)->Bool {
+        do {try session.authorized {};let book=try snapshot()
+            guard periodTicket === ticket,ticket.scope==session.scope,ticket.book==book.bookID,ticket.revision==book.history.count,
+                  ticket.stamp==fileStamp,ticket.feedStamp==inboxStamp,ticket.expires>now() else {throw FinanceError.stale}
+            if let access=ticket.access {try access.check(session,book:book.bookID)}
+            return true
+        } catch {if periodTicket === ticket {periodTicket=nil;periodCSV=nil};return false}
+    }
+    func preparePeriodReport(kind:PeriodReport.Kind,anchor:String,access:ImportSendAccess?=nil)throws->PeriodTicket {
+        cancelPeriodReport();try session.authorized {};let local=try snapshot()
+        var ledger=local.ledger;var unknown=local.unknown
+        if let access {
+            try access.check(session,book:local.bookID)
+            let view=try inboxTransaction(write:false){try projectEntities($0,book:local.bookID,access:access)}
+            guard view.waiting.isEmpty,view.conflicts.isEmpty,!view.incompleteImports else {throw FinanceError.stale}
+            if !view.values.isEmpty {
+                let remote=try EntityLedger(view).ledger
+                guard remote.currency==ledger.currency,remote.timezone==ledger.timezone else {throw FinanceError.stale}
+                var accounts=ledger.accounts
+                for (name,kind) in remote.accounts {
+                    guard accounts[name]==nil || accounts[name]==kind else {throw FinanceError.stale}
+                    if accounts[name]==nil && (kind == .asset || kind == .liability) {unknown.insert(name)}
+                    accounts[name]=kind
+                }
+                ledger=Ledger(currency:ledger.currency,timezone:ledger.timezone,accounts:accounts,
+                    transactions:ledger.transactions.filter{view.heads[$0.id]==nil}+remote.transactions)
+            }
+        }
+        let report=try PeriodReport.build(ledger,liquid:local.liquid,unknown:unknown,kind:kind,anchor:anchor)
+        let ticket=PeriodTicket(report,source:access==nil ? "本机账面记录":"当前核验同步与本机记录",book:local.bookID,scope:session.scope,
+            revision:local.history.count,stamp:fileStamp,feedStamp:inboxStamp,access:access,expires:now().advanced(by:.seconds(300)))
+        periodTicket=ticket;guard periodCurrent(ticket) else {throw FinanceError.stale};return ticket
+    }
+    func periodContribution(_ ticket:PeriodTicket,index:Int)throws->String {
+        guard periodCurrent(ticket),ticket.report.rows.indices.contains(index) else {throw FinanceError.stale}
+        let row=ticket.report.rows[index]
+        return row.business_date+" · "+row.entries.map{$0.account+" "+String($0.amount)}.joined(separator:" / ")+"（最小单位）"
+    }
+    func previewPeriodCSV(_ ticket:PeriodTicket,columns:Set<PeriodReport.Column>,maskDates:Bool,maskAmounts:Bool)throws->PeriodCSV {
+        periodCSV=nil
+        guard periodCurrent(ticket),session.csvExportEnabled else {throw FinanceError.denied}
+        _ = try PeriodReport.csv(ticket.report,columns:columns,maskDates:maskDates,maskAmounts:maskAmounts)
+        let csv=PeriodCSV(ticket,columns:columns,maskDates:maskDates,maskAmounts:maskAmounts);periodCSV=csv;return csv
+    }
+    func confirmPeriodCSV(_ csv:PeriodCSV,target:CSVSaveTarget)throws {
+        guard periodCSV === csv,periodCurrent(csv.report),session.csvExportEnabled else {throw FinanceError.stale}
+        periodCSV=nil
+        var data=try PeriodReport.csv(csv.report.report,columns:csv.columns,maskDates:csv.maskDates,maskAmounts:csv.maskAmounts)
+        defer{data.resetBytes(in:data.indices)}
+        func publish()throws {
+            try session.authorized {
+                guard !Task.isCancelled,periodTicket === csv.report,csv.report.expires>now(),session.csvExportEnabled,
+                      FileStamp.read(file)==csv.report.stamp,inboxStamp==csv.report.feedStamp else {throw FinanceError.stale}
+                try target.write(data)
+            }
+        }
+        if let access=csv.report.access {try access.whileEnabled {try publish()}} else {try publish()}
+    }
     final class AnswerReceipt:Sendable {
         let claims:[AnswerEvidence.Claim]
         fileprivate init(_ claims:[AnswerEvidence.Claim]){self.claims=claims}

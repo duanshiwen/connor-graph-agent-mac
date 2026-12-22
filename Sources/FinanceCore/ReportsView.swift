@@ -19,6 +19,7 @@ struct ReportsView: View {
                 }
                 PrivateQuestionSection(service: service, journal: journal, month: month)
                 #if FINANCE_ISOLATED_TESTS
+                PeriodReportView(service:service,journal:journal,access:model.entityAccess)
                 SummaryInferenceView(service:service,journal:journal)
                 DetailInferenceView(service:service,model:model,journal:journal)
                 #endif

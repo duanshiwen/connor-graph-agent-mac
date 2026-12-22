@@ -1,0 +1,187 @@
+{
+  "schema": "period-report-v1",
+  "currency": "CNY",
+  "timezone": "Asia/Shanghai",
+  "accounts": {
+    "bank": "asset",
+    "food": "expense",
+    "salary": "income",
+    "equity": "equity"
+  },
+  "liquid": [
+    "bank"
+  ],
+  "unknown_opening": [],
+  "transactions": [
+    {
+      "id": "opening",
+      "business_date": "2023-01-01",
+      "entries": [
+        [
+          "bank",
+          "10000"
+        ],
+        [
+          "equity",
+          "-10000"
+        ]
+      ]
+    },
+    {
+      "id": "prior-expense",
+      "business_date": "2023-12-31",
+      "entries": [
+        [
+          "food",
+          "300"
+        ],
+        [
+          "bank",
+          "-300"
+        ]
+      ]
+    },
+    {
+      "id": "income",
+      "business_date": "2024-01-01",
+      "entries": [
+        [
+          "bank",
+          "1000"
+        ],
+        [
+          "salary",
+          "-1000"
+        ]
+      ]
+    },
+    {
+      "id": "expense",
+      "business_date": "2024-01-03",
+      "entries": [
+        [
+          "food",
+          "200"
+        ],
+        [
+          "bank",
+          "-200"
+        ]
+      ]
+    },
+    {
+      "id": "leap-expense",
+      "business_date": "2024-02-29",
+      "entries": [
+        [
+          "food",
+          "500"
+        ],
+        [
+          "bank",
+          "-500"
+        ]
+      ]
+    },
+    {
+      "id": "year-income",
+      "business_date": "2024-12-31",
+      "entries": [
+        [
+          "bank",
+          "700"
+        ],
+        [
+          "salary",
+          "-700"
+        ]
+      ]
+    },
+    {
+      "id": "next-expense",
+      "business_date": "2025-01-01",
+      "entries": [
+        [
+          "food",
+          "100"
+        ],
+        [
+          "bank",
+          "-100"
+        ]
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "kind": "week",
+      "anchor": "2025-01-01",
+      "from": "2024-12-30",
+      "until": "2025-01-06",
+      "previous_from": "2024-12-23",
+      "previous_until": "2024-12-30",
+      "income": "700",
+      "expense": "100",
+      "surplus": "600",
+      "cash_flow": "600",
+      "opening": "10000",
+      "closing": "10600",
+      "previous_income": "0",
+      "previous_expense": "0",
+      "previous_surplus": "0",
+      "previous_cash_flow": "0",
+      "previous_closing": "10000",
+      "ids": [
+        "year-income",
+        "next-expense"
+      ]
+    },
+    {
+      "kind": "year",
+      "anchor": "2024-02-29",
+      "from": "2024-01-01",
+      "until": "2025-01-01",
+      "previous_from": "2023-01-01",
+      "previous_until": "2024-01-01",
+      "income": "1700",
+      "expense": "700",
+      "surplus": "1000",
+      "cash_flow": "1000",
+      "opening": "9700",
+      "closing": "10700",
+      "previous_income": "0",
+      "previous_expense": "300",
+      "previous_surplus": "-300",
+      "previous_cash_flow": "-300",
+      "previous_closing": "9700",
+      "ids": [
+        "income",
+        "expense",
+        "leap-expense",
+        "year-income"
+      ]
+    },
+    {
+      "kind": "month",
+      "anchor": "2024-02-29",
+      "from": "2024-02-01",
+      "until": "2024-03-01",
+      "previous_from": "2024-01-01",
+      "previous_until": "2024-02-01",
+      "income": "0",
+      "expense": "500",
+      "surplus": "-500",
+      "cash_flow": "-500",
+      "opening": "10500",
+      "closing": "10000",
+      "previous_income": "1000",
+      "previous_expense": "200",
+      "previous_surplus": "800",
+      "previous_cash_flow": "800",
+      "previous_closing": "10500",
+      "ids": [
+        "leap-expense"
+      ]
+    }
+  ]
+}
