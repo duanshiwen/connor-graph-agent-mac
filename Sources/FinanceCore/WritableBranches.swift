@@ -688,6 +688,14 @@ actor WritableBranches {
         }
         let backup=try JSONDecoder().decode(AppleBackup.self,from:payload)
         let summary = try backup.inspect(scope: session.scope)
+        if let source=backup.branchSource {
+            let registry=try OriginalRetirement.Store(scope:session.scope,book:book,source:SymmetricKey(data:source))
+            try registry.update {state in
+                for row in backup.original_retirements ?? [] {try state.add(OriginalRetirement.decode(JSONEncoder().encode(row)))}
+            }
+            let retired=Set(try registry.read().markers.map(\.blob))
+            documents=documents.filter{!retired.contains($0.key)}
+        }
         try backup.journal.verifyFillDocuments(documents)
         guard let source = backup.branchSource, !summary.olderEpoch, !summary.missingMappings,
               backup.journal.bookID == book else { throw FinanceError.denied }

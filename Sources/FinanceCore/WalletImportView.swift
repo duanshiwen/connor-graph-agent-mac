@@ -352,6 +352,11 @@ struct OriginalLibrary: View {
             if hidden {
                 Text("请先显示金额再管理原件。")
             } else {
+                #if FINANCE_ISOLATED_TESTS
+                if let access=model.entityAccess {
+                    OriginalRetirementPanel(service:service,access:access,transport:model.noticeTransport,ids:ids)
+                }
+                #endif
                 if let mail, mailAvailable && draft == nil && export == nil {
                     Section("邮件原件 · 仅本次") {
                         LabeledContent("邮箱", value: mail.mailbox)
@@ -527,6 +532,12 @@ struct OriginalLibrary: View {
             do { ids = try await service.originalIDs() }
             catch { status = "暂时无法读取原件目录。" }
         }
+        #if FINANCE_ISOLATED_TESTS
+        .onReceive(NotificationCenter.default.publisher(for:.connorOriginalRetired)) {_ in
+            discard();selected="";previewID="";recognizedDocument="";ids=[]
+            Task {await model.refresh();ids=(try? await service.originalIDs()) ?? []}
+        }
+        #endif
         .onDisappear { discard() }
         .privacySensitive()
         .fileExporter(isPresented: $saving, document: file, contentType: .data, defaultFilename: "ConnorOriginal.cnfb") { result in

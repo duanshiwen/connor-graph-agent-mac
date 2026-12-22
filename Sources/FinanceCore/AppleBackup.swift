@@ -85,7 +85,7 @@ struct BackupSummary: Sendable, Equatable {
         missingMappings = journal.importBatches.contains { $0.command.walletImport?.savedMapping == nil }
         let claims = journal.claimRevisionID.flatMap { journal.history[$0]?.command.claims?.claims } ?? []
         missingDocuments = Set(claims.flatMap(\.documents)).union(journal.originalLinks.keys)
-            .union(journal.transferFiles.map { $0.original }).union(journal.investments.compactMap { $0.source?.original }).subtracting(originalIDs ?? []).sorted()
+            .union(journal.transferFiles.map { $0.original }).union(journal.investments.compactMap { $0.source?.original }).subtracting(journal.retiredOriginalIDs ?? []).subtracting(originalIDs ?? []).sorted()
         var index = [String: [String]](), postings = [String: Posting]()
         for row in journal.ledger.transactions {
             guard postings.updateValue(row, forKey: row.id) == nil else { throw FinanceError.corrupt }
@@ -107,7 +107,7 @@ struct BackupSummary: Sendable, Equatable {
             if let link = operation.command.originalLink { historical.insert(link.document) }
             for claim in operation.command.claims?.claims ?? [] { historical.formUnion(claim.documents) }
         }
-        historicalMissing = historical.subtracting(originalIDs ?? []).subtracting(missingDocuments).sorted()
+        historicalMissing = historical.subtracting(journal.retiredOriginalIDs ?? []).subtracting(originalIDs ?? []).subtracting(missingDocuments).sorted()
         let pending = Set(journal.pendingSeal)
         timeline = journal.history.values.sorted { ($0.sequence ?? 0, $0.id) < ($1.sequence ?? 0, $1.id) }
             .map { op in HistoryItem(id: op.id, action: HistoryItem.label(op.command), date: op.time,
@@ -233,6 +233,7 @@ struct FrozenEntityEvidence: Codable, Equatable, Sendable {
 
 struct AppleBackup: Codable {
     let frozen: FrozenEntityEvidence?
+    let original_retirements:[[String]]?
     private let schema, user, epoch, status: String
     let journal: Journal
     private let sourceKey: Data?
@@ -244,7 +245,8 @@ struct AppleBackup: Codable {
     // Absent in legacy archives, whose manifest accumulated every claim revision.
     private let documentIndexVersion: Int?
 
-    init(scope: FinanceSession.Scope, journal: Journal, sourceKey: SymmetricKey?, frozen: FrozenEntityEvidence? = nil) throws {
+    init(scope: FinanceSession.Scope, journal: Journal, sourceKey: SymmetricKey?, frozen: FrozenEntityEvidence? = nil, retirements:[[String]]? = nil) throws {
+        self.original_retirements=retirements
         self.frozen = frozen
         try frozen?.verify(journal.bookID, owner: scope.owner, epoch: scope.epoch)
         guard let owner = Int64(scope.owner), owner > 0, String(owner) == scope.owner,
@@ -268,6 +270,12 @@ struct AppleBackup: Codable {
               let archived = Int64(epoch), archived > 0, String(archived) == epoch,
               let current = Int64(scope.epoch), archived <= current,
               sourceKey == nil || sourceKey?.count == 32 else { throw FinanceError.denied }
+        #if FINANCE_ISOLATED_TESTS
+        for row in original_retirements ?? [] {
+            let marker=try OriginalRetirement.decode(JSONEncoder().encode(row))
+            guard marker.owner==user,marker.epoch==epoch,marker.book==journal.bookID else {throw FinanceError.denied}
+        }
+        #endif
         try frozen?.verify(journal.bookID, owner: user, epoch: epoch)
         let rebuilt = try journal.verifiedReplay()
         if let rows=frozen?.dispatch {

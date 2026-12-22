@@ -256,6 +256,18 @@ struct SyntheticFinancePull: Sendable {
         return result
     }
 
+    func deleteOriginal(_ blob:String,check:@Sendable () throws -> Void) async throws {
+        guard UUID(uuidString:blob)?.uuidString.lowercased()==blob else {throw FinanceError.invalid}
+        try check()
+        let challenge=try await challengeFor("blobs/"+blob,next:nil)
+        try check()
+        let result=try await signed(challenge.token,method:"DELETE",path:prefix+"blobs/"+blob,
+            body:JSONEncoder().encode(["epoch":scope.epoch]))
+        try check()
+        guard let fields=try JSONSerialization.jsonObject(with:result) as? [String:Any],
+              Set(fields.keys)==["deleted"],let deleted=fields["deleted"] as? Bool,deleted else {throw FinanceError.corrupt}
+    }
+
     private func signed(_ token: String, method: String, path: String, body: Data, proofEpoch: String? = nil) async throws -> Data {
         let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         let text = ["finance_v1", scope.owner, proofEpoch ?? scope.epoch, scope.device, token, method, path, digest].joined(separator: "\n")

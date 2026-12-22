@@ -606,7 +606,13 @@ actor FinanceService {
         try session.authorized {}
         try checkCurrentFile()
         guard let state else { throw FinanceError.locked }
+        #if FINANCE_ISOLATED_TESTS
+        var visible=state
+        visible.retiredOriginalIDs=Set(try retirementState().markers.map(\.blob)).union(state.retiredOriginalIDs ?? [])
+        return visible
+        #else
         return state
+        #endif
     }
 
     func localDraft(_ action: LocalDraft.Action, book: String) throws -> LocalDraft.Saved? {
@@ -841,6 +847,11 @@ actor FinanceService {
                 originals[id]=record
                 continue
             }
+            if let row=try? JSONSerialization.jsonObject(with:data) as? [String],row.first=="CNFT0001" {
+                let marker=try OriginalRetirement.decode(data)
+                guard marker.owner==inbox.owner,marker.epoch==inbox.epoch else {throw FinanceError.denied}
+                continue
+            }
             _ = try PostingDigests.entityCanonical(data)
             guard let frame = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                   let target = frame["book_id"] as? String, PostingDigests.validID(target) else { throw FinanceError.corrupt }
@@ -876,7 +887,8 @@ actor FinanceService {
         for choices in before.options.values {
             for id in choices.keys { before.deliveryOrigins[id]=origins[id] }
         }
-        before.originalOffers=originals
+        let retiredIDs=Set(try retirementState().markers.map(\.blob))
+        before.originalOffers=originals.filter{!retiredIDs.contains($0.key)}
         if !batches.isEmpty {
             let journal = try snapshot()
             let chart = Journal(currency: journal.ledger.currency, timezone: journal.ledger.timezone,
@@ -971,6 +983,7 @@ actor FinanceService {
     #endif
 
     func inspectEntities(_ access: ImportSendAccess) throws -> EntityStream {
+        try adoptRetirements(access)
         let book = try snapshot().bookID
         let view = try inboxTransaction(write: false) { try projectEntities($0, book: book, access: access,allowIncomplete:true) }
         try access.check(session, book: book)
@@ -1283,6 +1296,138 @@ actor FinanceService {
         return verified
     }
 
+    private func retirementStore() throws -> OriginalRetirement.Store {
+        guard let state,let sourceKey else {throw FinanceError.denied}
+        return try OriginalRetirement.Store(scope:session.scope,book:state.bookID,source:sourceKey)
+    }
+    private func retirementState() throws -> OriginalRetirement.State {
+        guard sourceKey != nil else {return .init()}
+        return try retirementStore().read()
+    }
+    private var originalRetirementReview:(ticket:String,blob:String,action:String,references:[String],stamp:FileStamp,received:Int64,expires:ContinuousClock.Instant)?
+    struct RetirementReview:Sendable {let ticket,blob,action:String;let references:[String]}
+    private func originalReferences(_ blob:String,access:ImportSendAccess) throws -> [String] {
+        let local=try snapshot()
+        let quoted="\""+blob+"\""
+        var result=try local.history.values.compactMap {operation -> String? in
+            let text=String(decoding:try JSONEncoder().encode(operation.command),as:UTF8.self)
+            return text.contains(quoted) ? "本机操作 "+operation.id:nil
+        }
+        let shared=try inspectEntities(access)
+        for (id,value) in shared.values where value.value.contains(blob) {result.append("共享引用 "+id+" · "+value.operation)}
+        return result.sorted()
+    }
+    func reviewOriginalRetirement(_ blob:String,action:String,access:ImportSendAccess) throws -> RetirementReview {
+        originalRetirementReview=nil
+        guard ["delete","local"].contains(action),UUID(uuidString:blob)?.uuidString.lowercased()==blob else {throw FinanceError.invalid}
+        let local=try snapshot(),inbox=try inboxSnapshot()
+        try access.check(session,book:local.bookID)
+        guard inbox.received==inbox.highWater,try retirementState().forBlob(blob).isEmpty else {throw FinanceError.stale}
+        if action=="local" {_ = try readOriginal(blob)}
+        let references=try originalReferences(blob,access:access)
+        let ticket=financeID()
+        originalRetirementReview=(ticket,blob,action,references,fileStamp,inbox.received,now().advanced(by:.seconds(300)))
+        return RetirementReview(ticket:ticket,blob:blob,action:action,references:references)
+    }
+    func cancelOriginalRetirement(_ ticket:String) {if originalRetirementReview?.ticket==ticket {originalRetirementReview=nil}}
+    func confirmOriginalRetirement(_ ticket:String,access:ImportSendAccess) throws {
+        guard let review=originalRetirementReview,review.ticket==ticket else {throw FinanceError.stale}
+        originalRetirementReview=nil
+        let local=try snapshot(),inbox=try inboxSnapshot()
+        try session.authorized(writing:true) {}
+        try access.check(session,book:local.bookID)
+        guard now()<review.expires,fileStamp==review.stamp,inbox.received==review.received,inbox.highWater==review.received,
+              try originalReferences(review.blob,access:access)==review.references else {throw FinanceError.stale}
+        if review.action=="local" {_ = try readOriginal(review.blob)}
+        let marker=OriginalRetirement(owner:session.scope.owner,epoch:session.scope.epoch,book:local.bookID,
+            blob:review.blob,action:review.action,device:session.scope.device,command:financeID())
+        _ = try OriginalRetirement.decode(marker.raw)
+        guard let key=access.keys[String(access.version)] else {throw FinanceError.denied}
+        let packet=try FinanceRecord.seal(marker.raw,owner:marker.owner,epoch:marker.epoch,version:String(access.version),key:key)
+        try Self.publication.withLock {
+            try session.authorized(writing:true) {
+                try access.whileEnabled {
+                    try checkCurrentFile()
+                    try retirementStore().update {registry in
+                        guard registry.forBlob(marker.blob).isEmpty else {throw FinanceError.stale}
+                        try registry.add(marker)
+                        registry.pending.append(.init(marker:marker,packet:packet,references:review.references))
+                    }
+                }
+            }
+        }
+        try cleanRetiredOriginals()
+    }
+    private func cleanRetiredOriginals() throws {
+        cancelPartReview()
+        let registry=try retirementState(),store=try originals()
+        for id in Set(registry.markers.map(\.blob)) where !OriginalRetirement.keep(registry.forBlob(id),device:session.scope.device) {
+            let target=store.root.appendingPathComponent(id,isDirectory:true)
+            if FileManager.default.fileExists(atPath:target.path) {try FileManager.default.removeItem(at:target)}
+        }
+        if FileManager.default.fileExists(atPath:store.root.path) {
+            for name in try FileManager.default.contentsOfDirectory(atPath:store.root.path) where name.hasPrefix(".partial-") {
+                try FileManager.default.removeItem(at:store.root.appendingPathComponent(name))
+            }
+        }
+        NotificationCenter.default.post(name:.connorOriginalRetired,object:nil)
+    }
+    private func adoptRetirements(_ access:ImportSendAccess) throws {
+        let book=try snapshot().bookID,inbox=try inboxSnapshot()
+        var incoming=[OriginalRetirement]()
+        for item in inbox.items.values {
+            guard let key=access.keys[item.record.envelope.keyVersion] else {throw FinanceError.denied}
+            var raw=try item.record.open(owner:inbox.owner,epoch:inbox.epoch,key:key)
+            defer{raw.resetBytes(in:raw.indices)}
+            guard let row=try? JSONSerialization.jsonObject(with:raw) as? [String],row.first=="CNFT0001" else {continue}
+            let marker=try OriginalRetirement.decode(raw)
+            guard marker.owner==inbox.owner,marker.epoch==inbox.epoch,item.deviceId==marker.device else {throw FinanceError.denied}
+            if marker.book==book {incoming.append(marker)}
+        }
+        guard !incoming.isEmpty else {return}
+        let known=try retirementState().markers
+        guard incoming.contains(where:{!known.contains($0)}) else {return}
+        try Self.publication.withLock {
+            try session.authorized(writing:true) {
+                try access.check(session,book:book)
+                try retirementStore().update {registry in
+                    for marker in incoming {try registry.add(marker)}
+                }
+            }
+        }
+        try cleanRetiredOriginals()
+    }
+    func retryOriginalRetirements(access:ImportSendAccess,transport:SyntheticFinancePull) async throws {
+        let book=try snapshot().bookID
+        try access.check(session,book:book,transport:transport)
+        let pending=try retirementState().pending.filter{!$0.remoteDeleted}
+        for original in pending {
+            let packet=original.packet
+            guard let key=access.keys[packet.envelope.keyVersion] else {throw FinanceError.denied}
+            let grant=session
+            let receipt=try await uploadSynthetic(packet,key:key,currentVersion:access.version,scope:session.scope,
+                transport:transport,uncertain:true) {
+                    try access.check(grant,book:book,transport:transport)
+                    try grant.authorized(writing:true) {}
+                }
+            guard case .received(let cursor)=receipt else {throw FinanceError.stale}
+            let page=try await pullSynthetic(scope:session.scope,transport:transport,pageBudget:10)
+            let inbox=try inboxSnapshot()
+            guard page.complete,let echo=inbox.items[cursor],echo.record==packet,echo.deviceId==session.scope.device else {throw FinanceError.stale}
+            try await transport.deleteOriginal(original.marker.blob) {
+                try access.check(grant,book:book,transport:transport)
+                try grant.authorized(writing:true) {}
+            }
+            try Self.publication.withLock {
+                try access.check(session,book:book,transport:transport)
+                try retirementStore().update {registry in
+                    guard let index=registry.pending.firstIndex(where:{$0.packet==packet}) else {throw FinanceError.stale}
+                    registry.pending[index].cursor=cursor;registry.pending[index].remoteDeleted=true
+                }
+            }
+        }
+    }
+
     /// Existing encrypted slots only. This pass never stages new operations or
     /// creates business operations, and never treats a missing slot as permission.
     /// An already approved import may persist its terminal manifest after all
@@ -1290,6 +1435,7 @@ actor FinanceService {
     func dispatchPrepared(access:ImportSendAccess,transport:SyntheticFinancePull) async throws {
         let local=try snapshot()
         try access.check(session,book:local.bookID,transport:transport)
+        try await retryOriginalRetirements(access:access,transport:transport)
         guard let key,!recoveredLocalOnly else {throw FinanceError.denied}
         if !(try inboxSnapshot().pendingEntities?[local.bookID] ?? []).isEmpty {
             _ = try await sendEntity(access:access,transport:transport)
@@ -2607,9 +2753,17 @@ actor FinanceService {
         let root: URL
         let scope: FinanceBlob.Scope
         let contentKey: SymmetricKey
+        #if FINANCE_ISOLATED_TESTS
+        var retired:[OriginalRetirement]=[]
+        var device=""
+        #endif
 
         func directory(_ id: String) throws -> URL {
             guard UUID(uuidString: id)?.uuidString.lowercased() == id else { throw FinanceError.invalid }
+            #if FINANCE_ISOLATED_TESTS
+            let marks=retired.filter{$0.blob==id}
+            guard marks.isEmpty || OriginalRetirement.keep(marks,device:device) else {throw FinanceError.denied}
+            #endif
             return root.appendingPathComponent(id, isDirectory: true)
         }
 
@@ -2626,6 +2780,10 @@ actor FinanceService {
         }
 
         func receiver(_ folder: URL, id: String, metadataOnly: Bool = false) throws -> FinanceBlob.Receiver {
+            #if FINANCE_ISOLATED_TESTS
+            let marks=retired.filter{$0.blob==id}
+            guard marks.isEmpty || OriginalRetirement.keep(marks,device:device) else {throw FinanceError.denied}
+            #endif
             guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
                 throw FinanceError.corrupt
             }
@@ -2653,6 +2811,9 @@ actor FinanceService {
             for id in try manager.contentsOfDirectory(atPath: root.path).sorted()
                 where UUID(uuidString: id)?.uuidString.lowercased() == id {
                 try Task.checkCancellation()
+                #if FINANCE_ISOLATED_TESTS
+                if retired.contains(where:{$0.blob==id}) {continue}
+                #endif
                 let folder = try directory(id)
                 let header = try receiver(folder, id: id, metadataOnly: true)
                 if header.matches(bytes, digest: digest) {
@@ -2664,6 +2825,9 @@ actor FinanceService {
         }
 
         func commit(_ package: FinanceBlob.Package, reuse: String?, independent: Bool = false) throws {
+            #if FINANCE_ISOLATED_TESTS
+            guard !retired.contains(where:{$0.blob==package.blobId}) else {throw FinanceError.denied}
+            #endif
             if !independent {
                 var candidate = try FinanceBlob.Receiver(blobId: package.blobId, sealedMetadata: package.sealedMetadata,
                                                          scope: scope, contentKey: contentKey)
@@ -2703,6 +2867,7 @@ actor FinanceService {
     func installBranch(_ documents: [String: Data]) throws {
         let store = try originals()
         for (id, data) in documents {
+            if try !retirementState().forBlob(id).isEmpty {continue}
             let package = try FinanceBlob.seal(data, scope: store.scope, contentKey: store.contentKey, originalID: id)
             try session.authorized(writing: true) { try store.commit(package, reuse: nil, independent: true) }
             guard try readOriginal(id) == data else { throw FinanceError.corrupt }
@@ -2740,7 +2905,11 @@ actor FinanceService {
         let root = file.deletingLastPathComponent().appendingPathComponent("originals-" + name, isDirectory: true)
         if FileManager.default.fileExists(atPath: root.path),
            try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true { throw FinanceError.corrupt }
+        #if FINANCE_ISOLATED_TESTS
+        return OriginalStore(root:root,scope:scope,contentKey:derived,retired:try retirementState().markers,device:session.scope.device)
+        #else
         return OriginalStore(root: root, scope: scope, contentKey: derived)
+        #endif
     }
 
     func cancelOriginal(_ id: String) {
@@ -3003,6 +3172,7 @@ actor FinanceService {
     }
 
     func preparePartTransfer(_ id:String,upload:Bool,activeDeviceKey:Data,access:ImportSendAccess) throws -> PartReview {
+        guard try retirementState().forBlob(id).isEmpty else {throw FinanceError.denied}
         try access.check(session,book:snapshot().bookID)
         guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
         cancelPartReview()
@@ -3049,6 +3219,7 @@ actor FinanceService {
         try access.check(session,book:book)
         let scope=try FinanceBlob.Scope(owner:session.scope.owner,epoch:session.scope.epoch,version:record.envelope.keyVersion)
         var remote=try FinanceBlob.Receiver(remote:record,scope:scope,book:book,content:key)
+        guard try retirementState().forBlob(remote.transferID).isEmpty else {throw FinanceError.denied}
         let folder=try originals().directory(remote.transferID)
         guard !FileManager.default.fileExists(atPath:folder.path) else { throw FinanceError.duplicate }
         let store=try originals()
@@ -3342,7 +3513,11 @@ actor FinanceService {
         cancel()
         try session.authorized(writing: true) {}
         let journal = try snapshot().verifiedReplay()
-        let ids = try includingOriginals ? originalIDs() : nil
+        var ids = try includingOriginals ? originalIDs() : nil
+        #if FINANCE_ISOLATED_TESTS
+        let retired=Set(try retirementState().markers.map(\.blob))
+        ids=ids?.filter{!retired.contains($0)}
+        #endif
         guard (ids?.count ?? 0) <= 4096 else { throw FinanceError.invalid }
         var info = try BackupSummary(journal: journal, sourceAvailable: sourceKey?.bitCount == 256,
                                      epoch: session.scope.epoch, olderEpoch: false, originalIDs: ids)
@@ -3371,10 +3546,20 @@ actor FinanceService {
         #else
         guard try entityEvidence(state.bookID) == draft.frozen else { throw FinanceError.stale }
         #endif
+        #if FINANCE_ISOLATED_TESTS
+        let markers=try retirementState().markers.map {try JSONDecoder().decode([String].self,from:$0.raw)}
+        let payload = try AppleBackup(scope:session.scope,journal:snapshot(),sourceKey:sourceKey,frozen:draft.frozen,retirements:markers)
+        #else
         let payload = try AppleBackup(scope: session.scope, journal: state, sourceKey: sourceKey, frozen: draft.frozen)
+        #endif
         var archive = try BackupContainer.seal(JSONEncoder().encode(payload), material: draft.material)
         if let ids = draft.preview.originalIDs {
+            #if FINANCE_ISOLATED_TESTS
+            let retired=Set(try retirementState().markers.map(\.blob))
+            guard try ids == originalIDs().filter({!retired.contains($0)}) else {throw FinanceError.stale}
+            #else
             guard try ids == originalIDs() else { throw FinanceError.stale }
+            #endif
             let body = try OriginalBundle.encode(archive: archive, ids: ids) { try readOriginal($0) }
             let outer = try BackupContainer.seal(body, material: draft.material)
             guard !archive[8..<20].elementsEqual(outer[8..<20]) else { throw FinanceError.corrupt }

@@ -54,6 +54,7 @@ struct Journal: Codable, Sendable {
     private(set) var initialAccounts: [String: AccountKind]?
     private(set) var accountRequests: [String: String]?
     private(set) var protectedOpenings: Set<String>?
+    var retiredOriginalIDs:Set<String>?
     let schemaVersion: String
     let bookID: String
     var ledger: Ledger
@@ -461,7 +462,7 @@ extension Journal {
                   link.revision > (result[link.document]?[link.transaction]?.revision ?? -1) else { continue }
             result[link.document, default: [:]][link.transaction] = link
         }
-        return result.mapValues { $0.filter { $0.value.attaching } }.filter { !$0.value.isEmpty }
+        return result.mapValues { $0.filter { $0.value.attaching } }.filter { !$0.value.isEmpty && !(retiredOriginalIDs ?? []).contains($0.key) }
     }
 
     func originalChange(_ document: String, transaction: String, attaching: Bool) throws -> OriginalLink {
