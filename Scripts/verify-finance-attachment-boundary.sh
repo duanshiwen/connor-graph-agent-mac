@@ -14,7 +14,7 @@ for text in ["","test","ordinary finance user message","CNFB text","CNFRnot1"] {
     precondition(FinanceAttachmentBoundary.allows(file))
     precondition(FinanceAttachmentBoundary.allows(dir))
 }
-for prefix in ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnfo","cnfp","cnfr","cnfz"] {
+for prefix in ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnft","cnfo","cnfp","cnfr","cnfz"] {
     let name=dir.appendingPathComponent("synthetic."+prefix.uppercased()+".partial")
     precondition(FinanceAttachmentBoundary.reservedName(name))
     for version in ["0001","0002","0003","0004","9999"] {
@@ -23,14 +23,17 @@ for prefix in ["cnfb","cnfc","cnfd","cnfe","cnfk","cnfm","cnfo","cnfp","cnfr","c
         precondition(!FinanceAttachmentBoundary.allows(dir))
     }
 }
-for start in ["["," \n[ \t","\u{feff}["] {
-    try Data((start+"\"CNFM0001\",\"synthetic-only\"]").utf8).write(to:file)
-    precondition(!FinanceAttachmentBoundary.allows(file))
-    precondition(!FinanceAttachmentBoundary.allows(dir))
+for tag in ["CNFM0001","CNFT0001"] {
+    for start in ["["," \n[ \t","\u{feff}["] {
+        try Data((start+"\""+tag+"\",\"synthetic-only\"]").utf8).write(to:file)
+        precondition(!FinanceAttachmentBoundary.allows(file))
+        precondition(!FinanceAttachmentBoundary.allows(dir))
+    }
 }
 try Data(#"["CNF\u004d0001","synthetic-only"]"#.utf8).write(to:file)
 precondition(!FinanceAttachmentBoundary.allows(file))
 precondition(FinanceAttachmentBoundary.reservedName(root.appendingPathComponent("ConnorFinance/a.txt")))
+precondition(FinanceAttachmentBoundary.reservedName(root.appendingPathComponent("ConnorFinanceRetirements/a.txt")))
 try FileManager.default.removeItem(at:file)
 try FileManager.default.createSymbolicLink(at:file,withDestinationURL:dir)
 precondition(!FinanceAttachmentBoundary.allows(dir))
