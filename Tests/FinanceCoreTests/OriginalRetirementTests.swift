@@ -110,6 +110,39 @@ final class OriginalRetirementTests:XCTestCase,@unchecked Sendable {
         XCTAssertEqual(actual,bytes)
     }
 
+    func testPeerRetirementWinsBeforeOrAfterOldManifestAndPageReplay() async throws {
+        for reverse in [false,true] {
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent(financeID())
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer {try? FileManager.default.removeItem(at:folder)}
+            let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+            let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"isolated",epoch:"1",generation:1)
+            let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true)
+            let content=SymmetricKey(size:.bits256),source=SymmetricKey(size:.bits256),peer=financeID()
+            let service=FinanceService(isolated:journal,file:folder.appendingPathComponent("book"),session:session,sourceKey:source)
+            let access=ImportSendAccess(session:session,book:journal.bookID,signingKey:Data(repeating:2,count:32),enabled:true,version:1,keys:["1":content])
+            let blobScope=try FinanceBlob.Scope(owner:"42",epoch:"1",version:"1")
+            let package=try FinanceBlob.seal(Data("synthetic peer raw file".utf8),scope:blobScope,contentKey:source)
+            var receiver=try FinanceBlob.Receiver(blobId:package.blobId,sealedMetadata:package.sealedMetadata,scope:blobScope,contentKey:source)
+            for part in package.parts {try receiver.receive(part)}
+            let old=try receiver.sealManifest(book:journal.bookID,content:content)
+            let marker=OriginalRetirement(owner:"42",epoch:"1",book:journal.bookID,blob:package.blobId,action:"delete",device:peer,command:financeID())
+            let removal=try FinanceRecord.seal(marker.raw,owner:"42",epoch:"1",version:"1",key:content)
+            let packets=reverse ? [removal,old]:[old,removal]
+            let rows=try packets.enumerated().map {index,record -> [String:Any] in
+                ["cursor":String(index+1),"deviceId":peer,"recordId":record.recordId,
+                 "envelope":try JSONSerialization.jsonObject(with:JSONEncoder().encode(record.envelope))]
+            }
+            let page=try JSONSerialization.data(withJSONObject:["records":rows,"nextCursor":"2","highWater":"2","hasMore":false])
+            for _ in 0..<2 {
+                try await service.receivePage(scope:scope,after:"0",data:page)
+                let view=try await service.inspectEntities(access)
+                XCTAssertTrue(view.originalOffers.isEmpty)
+                do {_ = try await service.prepareManifestDownload(old,activeDeviceKey:Data(repeating:2,count:32),access:access);XCTFail("old manifest revived") }catch{}
+            }
+        }
+    }
+
     private final class TestClock:@unchecked Sendable {
         let lock=NSLock()
         var instant=ContinuousClock.now

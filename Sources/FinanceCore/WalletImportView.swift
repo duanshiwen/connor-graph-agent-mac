@@ -533,7 +533,7 @@ struct OriginalLibrary: View {
             catch { status = "暂时无法读取原件目录。" }
         }
         #if FINANCE_ISOLATED_TESTS
-        .onReceive(NotificationCenter.default.publisher(for:.connorOriginalRetired)) {_ in
+        .onReceive(NotificationCenter.default.publisher(for:.connorOriginalRetired).receive(on:DispatchQueue.main)) {_ in
             discard();selected="";previewID="";recognizedDocument="";ids=[]
             Task {await model.refresh();ids=(try? await service.originalIDs()) ?? []}
         }
