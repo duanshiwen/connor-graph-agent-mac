@@ -511,8 +511,8 @@ struct EntityStream: Equatable, Sendable {
             }) else { throw FinanceError.stale }
         }
         for row in edit.body.changes {
-            let group=linked(row[0])
-            guard !group.isEmpty,group.isSubset(of:selected),EntityStream.parents(row)==heads[row[0]] else { throw FinanceError.stale }
+            // The complete component was checked once above.
+            guard selected.contains(row[0]),EntityStream.parents(row)==heads[row[0]] else { throw FinanceError.stale }
             if row[1]=="source" { continue }
             guard options[row[0]]?.values.contains(where:{ $0.kind==row[1] && $0.value==row[3] })==true else { throw FinanceError.stale }
         }
@@ -653,11 +653,7 @@ struct EntityStream: Equatable, Sendable {
     }
 
     static func replay(_ packets: [Data], book: String) throws -> Self {
-        try replayCore(packets,book:book,checkWide:true)
-    }
-
-    private static func replayCore(_ packets: [Data], book: String, checkWide:Bool) throws -> Self {
-        var view = Self(), all = [String:Edit](), commands = [String:Edit]()
+        var all = [String:Edit](), commands = [String:Edit]()
         for raw in packets {
             try Task.checkCancellation()
             let e = try parse(raw, book: book)
@@ -671,11 +667,28 @@ struct EntityStream: Equatable, Sendable {
             }
             commands[e.command_id] = e
         }
+        return try replayCore(all,commands:commands,book:book,checkWide:true)
+    }
+
+    private static func replayCore(_ all:[String:Edit],commands:[String:Edit],book:String,checkWide:Bool) throws -> Self {
+        var view=Self()
         func root(_ id: String) -> String {
             guard let e = all[id] else { return id }
             return commands[e.command_id]!.op_id
         }
         var ops = [String:Edit](), edges = [String:Set<String>]()
+        // Rows follow the strictly increasing IDs checked by parse.
+        func lookup(_ op:String,_ entity:String)->[String]? {
+            guard let edit=ops[op] else { return nil }
+            var low=0,high=edit.affected_ids.count
+            while low<high {
+                let mid=low+(high-low)/2
+                let id=edit.affected_ids[mid]
+                if id==entity { return edit.body.changes[mid] }
+                if id<entity { low=mid+1 } else { high=mid }
+            }
+            return nil
+        }
         for (id,e) in all {
             if root(id) != id { view.aliases[id] = root(id); continue }
             ops[id] = e
@@ -721,7 +734,7 @@ struct EntityStream: Equatable, Sendable {
                     let ps = parents(row).map(root)
                     guard Set(ps).count == ps.count else { throw FinanceError.invalid }
                     for p in ps {
-                        guard ops[p]?.body.changes.contains(where: { $0[0] == row[0] && $0[1] == row[1] }) == true
+                        guard lookup(p,row[0])?[1] == row[1]
                         else { throw FinanceError.invalid }
                     }
                     if row[1]=="proof" {
@@ -810,7 +823,7 @@ struct EntityStream: Equatable, Sendable {
                         let plan = try EntityEntry.readBudget(row[3], id: row[0], book: book)
                         if ops[id]!.kind == "entity.resolve" {
                             guard ps.contains(where: { parent in
-                                ops[parent]?.body.changes.contains { $0[0]==row[0] && $0[3]==row[3] } == true
+                                lookup(parent,row[0])?[3]==row[3]
                             })
                             else { throw FinanceError.invalid }
                         } else {
@@ -860,8 +873,8 @@ struct EntityStream: Equatable, Sendable {
                     while let next=todo.popLast() {
                         if past.insert(next).inserted { todo.append(contentsOf:edges[next] ?? []) }
                     }
-                    let packets=try all.values.filter { past.contains(root($0.op_id)) }.map { try JSONEncoder().encode($0) }
-                    let before=try replayCore(packets,book:book,checkWide:false)
+                    let inputs=all.filter { past.contains(root($0.key)) }
+                    let before=try replayCore(inputs,commands:commands,book:book,checkWide:false)
                     guard before.values.values.contains(where:{ $0.kind=="preference" }),
                           before.linked(vote.affected_ids[0])==Set(vote.affected_ids) else { throw FinanceError.invalid }
                     let rows=vote.body.changes.map { [$0[0],$0[1],parents($0).map(root).sorted().joined(separator:","),$0[3]] }
@@ -879,7 +892,7 @@ struct EntityStream: Equatable, Sendable {
         guard ordered.count == ops.count else { throw FinanceError.corrupt }
         var frozen = Set<String>()
         for (entity,versions) in graph {
-            let kinds = Set(versions.keys.compactMap { id in ops[id]?.body.changes.first(where: { $0[0] == entity })?[1] })
+            let kinds = Set(versions.keys.compactMap { id in lookup(id,entity)?[1] })
             guard kinds.count == 1 else { throw FinanceError.invalid }
             func tips(_ ids: Set<String>) -> [String] {
                 ids.subtracting(ids.flatMap { versions[$0] ?? [] }).sorted()
@@ -915,7 +928,7 @@ struct EntityStream: Equatable, Sendable {
             if leaves.count == 1 { continue }
             view.conflicts.insert(entity)
             for op in leaves {
-                guard let row = ops[op]?.body.changes.first(where: { $0[0] == entity }) else { throw FinanceError.invalid }
+                guard let row = lookup(op,entity) else { throw FinanceError.invalid }
                 view.options[entity, default: [:]][op] = Cell(kind: row[1], value: row[3], operation: op)
             }
             while leaves.count > 1 {
@@ -946,7 +959,7 @@ struct EntityStream: Equatable, Sendable {
             for key in keys {
                 view.components[key] = keys
                 for op in view.heads[key] ?? [] {
-                    guard let row = ops[op]?.body.changes.first(where: { $0[0] == key }) else { throw FinanceError.invalid }
+                    guard let row = lookup(op,key) else { throw FinanceError.invalid }
                     view.options[key, default: [:]][op] = Cell(kind: row[1], value: row[3], operation: op)
                 }
             }
