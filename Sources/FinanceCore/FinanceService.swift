@@ -2728,6 +2728,7 @@ actor FinanceService {
     struct OriginalExport: Sendable {
         let id: String
         let originalID: String
+        let claim: ClaimDocument?
         let material: String
         fileprivate let expires: ContinuousClock.Instant
     }
@@ -2740,13 +2741,28 @@ actor FinanceService {
         return Data("CNFO0001\n\(scope.owner)\n\(scope.epoch)\n\(book)\n".utf8)
     }
 
-    func beginOriginalExport(_ id: String) throws -> OriginalExport {
+    struct ClaimDocument: Sendable, Equatable {
+        let revision, claim, blob: String
+    }
+
+    private func validateClaimDocument(_ item: ClaimDocument?, id: String) throws {
+        guard let item else { return }
+        let journal = try snapshot()
+        guard item.blob == id, journal.claimRevisionID == item.revision,
+              try journal.currentClaims().staleTransactions.isEmpty,
+              journal.history[item.revision]?.command.claims?.claims.contains(where: {
+                  $0.id == item.claim && $0.documents.contains(id)
+              }) == true else { throw FinanceError.stale }
+    }
+
+    func beginOriginalExport(_ id: String, claim: ClaimDocument? = nil) throws -> OriginalExport {
         cancel()
         try session.authorized(writing: true) {}
+        try validateClaimDocument(claim, id: id)
         let header = try originalPrefix()
         let data = try readOriginal(id)
         guard data.count + header.count <= 16 << 20 else { throw FinanceError.invalid }
-        let draft = OriginalExport(id: financeID(), originalID: id, material: BackupContainer.newRecoveryMaterial(),
+        let draft = OriginalExport(id: financeID(), originalID: id, claim: claim, material: BackupContainer.newRecoveryMaterial(),
                                    expires: now().advanced(by: .seconds(300)))
         try session.authorized(writing: true) { originalExport = draft }
         return draft
@@ -2757,6 +2773,7 @@ actor FinanceService {
         guard let draft = originalExport, draft.id == id, draft.expires > now(),
               draft.material == reentered else { throw FinanceError.stale }
         originalExport = nil
+        try validateClaimDocument(draft.claim, id: draft.originalID)
         let payload = try originalPrefix() + readOriginal(draft.originalID)
         let encrypted = try BackupContainer.seal(payload, material: draft.material)
         try session.authorized(writing: true) {

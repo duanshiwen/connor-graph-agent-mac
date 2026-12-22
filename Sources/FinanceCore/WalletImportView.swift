@@ -337,6 +337,7 @@ struct OriginalLibrary: View {
                     Text("支持 PDF、图片、CSV 和 XLSX，每份最多 16 MiB。保存时不解析或入账，不含在当前账本备份中。")
                     if let export {
                         Text("备份单份原件 " + String(export.originalID.prefix(12)) + "。请分开保管文件和恢复码，丢失后无法找回。")
+                        if let item = export.claim { Text("已核对报销单 " + item.claim) }
                         Text(export.material).font(.system(.body, design: .monospaced))
                         SecureField("五分钟内重新输入恢复码", text: $material)
                         Button("确认并选择保存位置") {
@@ -421,6 +422,17 @@ struct OriginalLibrary: View {
                                             + " · " + value + " 两件原件均保留，关联流水需另行确认。"
                                     }
                                 }.frame(minHeight: 48)
+                            }
+                            if let version = journal.claimRevisionID,
+                               let rows = journal.history[version]?.command.claims?.claims {
+                                ForEach(rows.filter { $0.documents.contains(id) }) { row in
+                                    Button("导出报销单 " + row.id + " 的凭证 " + String(id.prefix(12))) {
+                                        run {
+                                            material = ""
+                                            export = try await service.beginOriginalExport(id, claim: .init(revision: version, claim: row.id, blob: id))
+                                        }
+                                    }.frame(minHeight: 48)
+                                }
                             }
                             Button("备份 " + String(id.prefix(12))) {
                                 run {

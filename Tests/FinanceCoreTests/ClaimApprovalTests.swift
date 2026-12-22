@@ -116,6 +116,36 @@ final class ClaimApprovalTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(journal.preferenceHistory.count,3)
     }
 
+    func testClaimOriginalRequiresCurrentMembership() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(financeID())
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let source = try ClaimSample.load()
+        let scope = FinanceSession.Scope(owner: "42", device: "d", session: "s", epoch: "1", generation: 1)
+        let session = try FinanceSession(scope: scope, foreground: true, unlocked: true, writable: true)
+        let service = FinanceService(isolated: try source.journal(3), file: root.appendingPathComponent("ledger"),
+                                     session: session, testKey: SymmetricKey(size: .bits256))
+        let bytes = Data("private voucher".utf8)
+        let doc = try await service.prepareOriginal(bytes)
+        try await service.confirmOriginal(doc.id)
+        var claims = source.plan(3)
+        claims[0].documents = [doc.id]
+        let draft = try await service.prepareClaims(claims)
+        _ = try await service.confirmFromNativeView(draft)
+        let saved = try await service.snapshot()
+        let version = try XCTUnwrap(saved.claimRevisionID)
+        for bad in [FinanceService.ClaimDocument(revision: version, claim: "other", blob: doc.id),
+                    .init(revision: financeID(), claim: claims[0].id, blob: doc.id)] {
+            do { _ = try await service.beginOriginalExport(doc.id, claim: bad); XCTFail() } catch FinanceError.stale {}
+        }
+        let choice = FinanceService.ClaimDocument(revision: version, claim: claims[0].id, blob: doc.id)
+        let item = try await service.beginOriginalExport(doc.id, claim: choice)
+        let archive = try await service.confirmOriginalExport(item.id, reentered: item.material)
+        XCTAssertEqual(try BackupContainer.open(archive, material: item.material).suffix(bytes.count), bytes)
+        do { _ = try await service.confirmOriginalExport(item.id, reentered: item.material); XCTFail() } catch FinanceError.stale {}
+    }
+
     func testMissingOriginalInvalidatesApproval() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(financeID())
