@@ -1,5 +1,6 @@
 #if FINANCE_ISOLATED_TESTS
 import XCTest
+import CryptoKit
 @testable import FinanceCore
 final class PeriodReportTests:XCTestCase,@unchecked Sendable {
     private struct Fixture:Decodable {let currency:Currency;let timezone:String;let accounts:[String:AccountKind];let liquid:Set<String>;let unknown_opening:Set<String>;let transactions:[Posting]}
@@ -24,6 +25,29 @@ final class PeriodReportTests:XCTestCase,@unchecked Sendable {
         XCTAssertNil(unknown.current.netAssets);XCTAssertNil(unknown.opening)
         XCTAssertThrowsError(try PeriodReport.bounds(.week,anchor:"2024-02-30"))
         let first=try PeriodReport.build(ledger,liquid:f.liquid,unknown:[],kind:.month,anchor:"0001-02-01");XCTAssertEqual(first.previousOpening,0)
+    }
+    func testSyncedSourceUsesCurrentHeadAndRejectsChangedFeedEvidence()async throws {
+        struct Sample:Decodable {let book:String;let operations:[EntityStream.Edit]}
+        let url=try XCTUnwrap(Bundle.module.url(forResource:"entity-ledger-v1",withExtension:"json"))
+        let sample=try JSONDecoder().decode(Sample.self,from:Data(contentsOf:url))
+        let journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"card":.liability,"food":.expense,"salary":.income],liquid:["bank"],bookID:sample.book)
+        let scope=FinanceSession.Scope(owner:"42",device:financeID(),session:"sync-period",epoch:"1",generation:1)
+        let session=try FinanceSession(scope:scope,foreground:true,unlocked:true,writable:true,csvExportEnabled:true)
+        let service=FinanceService(isolated:journal,file:FileManager.default.temporaryDirectory.appendingPathComponent(financeID()),session:session,sourceKey:SymmetricKey(size:.bits256),testKey:SymmetricKey(size:.bits256))
+        let content=SymmetricKey(size:.bits256)
+        let access=ImportSendAccess(session:session,book:sample.book,signingKey:Data(repeating:2,count:32),enabled:true,version:1,keys:["1":content])
+        let records=try sample.operations.map{try FinanceRecord.seal(JSONEncoder().encode($0),owner:"42",epoch:"1",version:"1",key:content)}
+        let rows=try records.enumerated().map {index,record -> [String:Any] in ["cursor":String(index+1),"deviceId":scope.device,"recordId":record.recordId,"envelope":try JSONSerialization.jsonObject(with:JSONEncoder().encode(record.envelope))]}
+        try await service.receivePage(scope:scope,after:"0",data:JSONSerialization.data(withJSONObject:["records":rows,"nextCursor":String(rows.count),"highWater":String(rows.count),"hasMore":false]))
+        let report=try await service.preparePeriodReport(kind:.month,anchor:"2024-02-29",access:access)
+        XCTAssertEqual(report.report.rows.count,3);XCTAssertEqual(report.report.current.expense,515)
+        let pending=try await service.previewPeriodCSV(report,columns:[.metric,.current],maskDates:false,maskAmounts:false)
+        let unknown=try FinanceRecord.seal(Data("[\"future-required-event\"]".utf8),owner:"42",epoch:"1",version:"1",key:content)
+        let next:[String:Any] = ["cursor":String(rows.count+1),"deviceId":scope.device,"recordId":unknown.recordId,"envelope":try JSONSerialization.jsonObject(with:JSONEncoder().encode(unknown.envelope))]
+        try await service.receivePage(scope:scope,after:String(rows.count),data:JSONSerialization.data(withJSONObject:["records":[next],"nextCursor":String(rows.count+1),"highWater":String(rows.count+1),"hasMore":false]))
+        let active=await service.periodCurrent(report);XCTAssertFalse(active)
+        do {_ = try await service.periodContribution(report,index:0);XCTFail("old synced evidence survived source change")}catch{}
+        do {try await service.confirmPeriodCSV(pending,target:.memory{_ in XCTFail("old synced report exported")});XCTFail()}catch{}
     }
     private final class Sink:@unchecked Sendable {let lock=NSLock();var data=Data();func write(_ value:Data){lock.withLock{data=value}};func get()->Data{lock.withLock{data}}}
     func testReadOnlySnapshotCSVPermissionsColumnsMasksAndSourceInvalidation()async throws {
