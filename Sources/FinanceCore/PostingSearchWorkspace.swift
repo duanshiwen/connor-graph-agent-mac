@@ -88,6 +88,7 @@ struct PostingSearchWorkspace: View {
                 TextField("最高金额", text: $query.maximum)
                 Toggle("包含当前下级分类",isOn:$query.descendants)
                 TextField("标签（仅当前有效关联）",text:$query.activeLabel)
+                TextField("本机支付渠道（精确匹配）",text:$query.paymentChannel)
                 TextField("本机商户（精确匹配）",text:$query.privateMerchant)
                 TextField("来源强键（精确匹配）", text: $query.strongKey)
                 TextField("退款对应的原交易 ID", text: $query.originalID)
@@ -99,6 +100,7 @@ struct PostingSearchWorkspace: View {
     @ViewBuilder private func details(_ tx: Posting) -> some View {
         if let key = tx.strong_key { LabeledContent("来源强键", value: key) }
         if let original = tx.original_tx_id { LabeledContent("原交易", value: original) }
+        if let channel=tx.paymentChannel { LabeledContent("本机支付渠道",value:channel) }
         if let merchant = tx.privateMerchant { LabeledContent("本机商户",value:merchant) }
         if let note = tx.note { Text(note) }
         ForEach(tx.entries.indices, id: \.self) { i in

@@ -45,6 +45,26 @@ final class JournalCSVTests: XCTestCase, @unchecked Sendable {
         return FinanceService(isolated: journal, file: file, session: session, now: { self.memory.now() })
     }
 
+    func testPrivateColumnsAreLocalAndOptIn() throws {
+        var book=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        let manual=ManualPosting(kind:.expense,funding:"bank",date:"2024-02-29",lines:[.init(account:"food",minor:"10")],
+                                 note:"甲,乙",privateMerchant:"本机商家",paymentChannel:"本机钱包")
+        let command=try manual.command(in:book)
+        _=try book.apply(command,sync:false)
+        var options=JournalCSV(from:"2024-02-01",until:"2024-03-01",mode:.full)
+        func output() throws -> String { String(decoding:try options.generate(in:book).bytes,as:UTF8.self) }
+        XCTAssertFalse(try output().contains("本机"))
+        options.columns=[.merchant,.paymentChannel,.note]
+        XCTAssertTrue(try output().contains(#""本机商家","本机钱包","甲,乙""#))
+        options.mode = .masked
+        XCTAssertFalse(try output().contains("本机"))
+        var unsafe=manual
+        unsafe.paymentChannel="＝1+1"
+        _=try book.apply(unsafe.command(in:book),sync:false)
+        options.mode = .full
+        XCTAssertThrowsError(try output())
+    }
+
     func testFullMaskedAndOrderedBytes() async throws {
         let (book, expected) = try sample()
         let service = try open(book, enabled: true)

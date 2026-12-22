@@ -11,6 +11,7 @@ struct PostingSearch: Sendable {
     var strongKey = "", originalID = ""
     var text = ""
     var privateMerchant = ""
+    var paymentChannel = ""
     var activeLabel = ""
     var descendants = false
 
@@ -80,6 +81,7 @@ struct PostingSearch: Sendable {
                   category.isEmpty || tx.entries.contains(where: { categories.contains($0.account) }),
                   tagged == nil || (!revoked && tagged?.contains(id)==true),
                   strongKey.isEmpty || tx.strong_key == strongKey, originalID.isEmpty || tx.original_tx_id == originalID,
+                  paymentChannel.isEmpty || tx.paymentChannel?.utf8.elementsEqual(paymentChannel.utf8) == true,
                   privateMerchant.isEmpty || tx.privateMerchant?.utf8.elementsEqual(privateMerchant.utf8) == true,
                   text.isEmpty || tx.business_date.contains(text) || tx.entries.contains(where: { $0.account.contains(text) })
             else { continue }

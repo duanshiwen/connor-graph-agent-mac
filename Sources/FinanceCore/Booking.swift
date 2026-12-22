@@ -23,6 +23,7 @@ struct Booking: Sendable {
     var extra: [Extra] = []
     var correction: PostingSearch.Match?
     var labelIDs: [String] = []
+    var paymentChannel = ""
     var merchant = ""
     var privateMerchant = ""
 
@@ -52,7 +53,7 @@ struct Booking: Sendable {
         }
         lines.insert(.init(account: counterparty, minor: String(principal)), at: 0)
         return try ManualPosting(kind: kind, funding: account, date: date, lines: lines, note: note,
-                                 original: original,privateMerchant: privateMerchant,labelIDs:labelIDs).command(in: journal, replacing: correction)
+                                 original: original,privateMerchant: privateMerchant,labelIDs:labelIDs,paymentChannel:paymentChannel).command(in: journal, replacing: correction)
     }
 
     static func edit(_ match: PostingSearch.Match, in journal: Journal) throws -> Booking {
@@ -76,7 +77,7 @@ struct Booking: Sendable {
                        amount: currency.display(abs(first.amount)), date: tx.business_date, note: tx.note ?? "",
                        original: tx.original_tx_id ?? "",
                        extra: lines.dropFirst().map { Extra(account: $0.account, amount: currency.display(abs($0.amount))) },
-                       correction: match,privateMerchant:tx.privateMerchant ?? "")
+                       correction: match,paymentChannel:tx.paymentChannel ?? "",privateMerchant:tx.privateMerchant ?? "")
     }
 }
 
@@ -91,6 +92,7 @@ struct ManualPosting: Sendable {
     var original = ""
     var privateMerchant = ""
     var labelIDs: [String] = []
+    var paymentChannel = ""
 
     func command(in journal: Journal, replacing match: PostingSearch.Match? = nil) throws -> Mutation {
         let ledger = journal.ledger
@@ -128,7 +130,8 @@ struct ManualPosting: Sendable {
                          strong_key: match?.posting.strong_key,
                          note: note.isEmpty ? nil : note.precomposedStringWithCanonicalMapping,
                          privateMerchant:privateMerchant.isEmpty ? nil : privateMerchant,
-                         initialLabelIDs:labelIDs.isEmpty ? nil : labelIDs.sorted())
+                         initialLabelIDs:labelIDs.isEmpty ? nil : labelIDs.sorted(),
+                         paymentChannel:paymentChannel.isEmpty ? nil : paymentChannel)
         let mutation = Mutation(requestID: financeID(), bookID: journal.bookID, currency: ledger.currency,
                                 changes: [Revision(txID: id, parent: match?.versions.last?.id, replacement: tx)])
         var projected = journal

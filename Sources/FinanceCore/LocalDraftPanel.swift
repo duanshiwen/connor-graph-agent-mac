@@ -44,7 +44,7 @@ struct LocalDraftPanel: View {
 
     var body: some View {
         Section("本机草稿") {
-            Text("仅保存类型、日期、资金账户、拆分行和原消费。商户和备注不会保存。")
+            Text("仅保存类型、日期、资金账户、拆分行和原消费。商户、备注、支付渠道和标签不会保存。")
             if model.localDraftVersion != nil {
                 Text("入账后草稿仍保留。请核对已有流水，避免重复入账。")
             }

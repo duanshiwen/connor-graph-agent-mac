@@ -706,7 +706,8 @@ struct FinanceWorkspace: View {
                 }
                 TextField("保存本机商户（可选）", text: $vm.form.privateMerchant)
                 TextField("备注", text: $vm.form.note)
-                Text("本机商户保留在加密账本及完整备份中，普通发送不含该字段。").font(.footnote)
+                TextField("本机支付渠道（可选，不改变账户）",text:$vm.form.paymentChannel)
+                Text("本机商户、支付渠道及标签保留在加密账本及完整备份中，普通发送不含这些字段。").font(.footnote)
                 Button("预览影响") { Task { await model.prepare() } }
                     .buttonStyle(.borderedProminent).frame(minHeight: 48)
             }
@@ -816,6 +817,7 @@ struct FinanceWorkspace: View {
                             if change.parent != nil { Text("更正流水 " + change.txID) }
                             Text(t.business_date + " " + (t.note ?? ""))
                             if t.initialLabelIDs != nil { LabeledContent("本机标签",value:journal.labelNames(for:t).joined(separator:"、")) }
+                            if let channel=t.paymentChannel { LabeledContent("本机支付渠道",value:channel) }
                             if let merchant = t.privateMerchant { LabeledContent("本机商户",value:merchant) }
                             if let source = t.strong_key { Text("来源 " + source) }
                             if let original = t.original_tx_id { Text("原交易 " + original) }

@@ -2,6 +2,7 @@ import Foundation
 
 struct JournalCSV: Decodable, Equatable, Sendable {
     enum Column: String, Decodable, CaseIterable, Sendable {
+        case merchant, note, paymentChannel = "payment_channel"
         case date = "business_date", id = "transaction_id", account, debit = "debit_minor", credit = "credit_minor", currency, category, amount = "amount_minor"
     }
     enum Mode: String, Decodable, Sendable { case masked, full }
@@ -46,6 +47,12 @@ struct JournalCSV: Decodable, Equatable, Sendable {
         return value
     }
 
+    private func privateField(_ value:String?) throws -> String {
+        if mode == .masked { return "***" }
+        guard let value,!value.isEmpty else { return "" }
+        return try identifier(value)
+    }
+
     func generate(in journal: Journal) throws -> (rows: Int, bytes: Data) {
         guard !columns.isEmpty, Set(columns).count == columns.count else { throw FinanceError.invalid }
         let ledger = journal.ledger
@@ -65,7 +72,7 @@ struct JournalCSV: Decodable, Equatable, Sendable {
             let id = try identifier(tx.id)
             for entry in tx.entries {
                 let account = try identifier(entry.account)
-                append(columns.map { column in
+                try append(columns.map { column in
                     switch column {
                     case .date: mode == .masked ? String(tx.business_date.prefix(7)) : tx.business_date
                     case .id: id
@@ -74,6 +81,9 @@ struct JournalCSV: Decodable, Equatable, Sendable {
                     case .category: mode == .masked ? "***" : (ledger.accounts[entry.account] == .expense || ledger.accounts[entry.account] == .income ? account : "")
                     case .debit: entry.amount > 0 ? String(entry.amount) : ""
                     case .credit: entry.amount < 0 ? String(entry.amount.magnitude) : ""
+                    case .merchant: try privateField(tx.privateMerchant)
+                    case .note: try privateField(tx.note)
+                    case .paymentChannel: try privateField(tx.paymentChannel)
                     case .currency: ledger.currency.rawValue
                     }
                 })

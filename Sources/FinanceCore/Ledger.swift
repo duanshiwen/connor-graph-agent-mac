@@ -85,6 +85,7 @@ struct Posting: Codable, Equatable, Identifiable, Sendable {
     var note: String?
     var privateMerchant: String?
     var initialLabelIDs: [String]?
+    var paymentChannel: String?
 
     func validate(_ accounts: [String: AccountKind]) throws {
         guard !id.isEmpty, validDate(business_date), entries.count >= 2,
@@ -92,7 +93,7 @@ struct Posting: Codable, Equatable, Identifiable, Sendable {
         if original_tx_id == nil && entries.contains(where: {
             accounts[$0.account] == .expense && $0.amount < 0
         }) { throw FinanceError.invalid }
-        if let merchant = privateMerchant {
+        for merchant in [privateMerchant,paymentChannel].compactMap({ $0 }) {
             guard (1...80).contains(merchant.unicodeScalars.count),
                   merchant.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
                   !merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw FinanceError.invalid }

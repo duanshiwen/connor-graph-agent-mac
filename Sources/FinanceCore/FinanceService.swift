@@ -3907,6 +3907,7 @@ extension FinanceService {
             let command: Mutation
             if var manual = intent.manual {
                 if let existing = intent.target?.posting {
+                    manual.paymentChannel=existing.paymentChannel ?? ""
                     if manual.privateMerchant.isEmpty { manual.privateMerchant = existing.privateMerchant ?? "" }
                     if manual.note.isEmpty { manual.note = existing.note ?? "" }
                 }

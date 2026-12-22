@@ -60,6 +60,9 @@ struct CSVExportView: View {
                 Text("\(ticket.rows) 行 · " + selected.columns.map(\.rawValue).joined(separator: ", "))
                 Text(selected.mode == .masked ? "日期保留到月，交易 ID 和科目替换为 ***。金额和币种仍是明文。" :
                        "完整明文，包含所选的日期、标识、科目和金额。")
+                if selected.columns.contains(where:{ [.merchant,.note,.paymentChannel].contains($0) }) {
+                    Text(selected.mode == .masked ? "所选商户、备注和支付渠道替换为 ***。" : "所选商户、备注和支付渠道将逐行明文导出。")
+                }
                 Text("CSV 不能用于恢复账本。保存后，其他有文件权限的应用可能读取内容。")
                 if service.session.csvExportEnabled {
                     #if os(macOS)
@@ -100,7 +103,8 @@ struct CSVExportView: View {
         }
         Text("按所选次序输出。关闭再开启可将列移到最后。")
         ForEach(JournalCSV.Column.allCases, id: \.self) { column in
-            Toggle(column.rawValue, isOn: Binding(get: { options.columns.contains(column) }, set: { selected in
+            let labels:[JournalCSV.Column:String]=[.merchant:"本机商户",.note:"本机备注",.paymentChannel:"本机支付渠道"]
+            Toggle(labels[column] ?? column.rawValue, isOn: Binding(get: { options.columns.contains(column) }, set: { selected in
                 options.columns.removeAll { $0 == column }
                 if selected { options.columns.append(column) }
             }))
