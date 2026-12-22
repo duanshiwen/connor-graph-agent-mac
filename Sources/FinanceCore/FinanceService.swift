@@ -233,7 +233,7 @@ actor FinanceService {
     private let file: URL
     // The production account file lock remains authoritative. Also reject a stale
     // in-memory chart after another isolated session or external replacement.
-    private enum FileStamp: Equatable {
+    fileprivate enum FileStamp: Equatable {
         case absent, unavailable
         case present(dev_t, ino_t, off_t, Int, Int)
 
