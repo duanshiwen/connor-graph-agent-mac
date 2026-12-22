@@ -265,7 +265,8 @@ struct SyntheticFinancePull: Sendable {
             body:JSONEncoder().encode(["epoch":scope.epoch]))
         try check()
         guard let fields=try JSONSerialization.jsonObject(with:result) as? [String:Any],
-              Set(fields.keys)==["deleted"],let deleted=fields["deleted"] as? Bool,deleted else {throw FinanceError.corrupt}
+              Set(fields.keys)==["deleted"],let deleted=fields["deleted"] as? NSNumber,
+              CFGetTypeID(deleted)==CFBooleanGetTypeID(),deleted.boolValue else {throw FinanceError.corrupt}
     }
 
     private func signed(_ token: String, method: String, path: String, body: Data, proofEpoch: String? = nil) async throws -> Data {

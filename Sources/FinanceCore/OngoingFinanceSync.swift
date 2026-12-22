@@ -41,6 +41,7 @@ final class OngoingFinanceSync:@unchecked Sendable {
             try self.check()
         },pull:{
             try self.check()
+            try await self.service.bindRetirementAccess(self.access)
             let progress=try await self.service.pullSynthetic(scope:self.source.scope,transport:self.transport,pageBudget:10)
             try self.check()
             guard progress.complete else {throw SyntheticFinancePull.Failure.transient}

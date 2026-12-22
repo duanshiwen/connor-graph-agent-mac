@@ -666,6 +666,9 @@ actor FinanceService {
     func receivePage(scope: FinanceSession.Scope, after: String, data: Data) throws {
         guard scope == session.scope else { throw FinanceError.denied }
         try inboxTransaction(write: true) { try $0.accept(after: after, data: data) }
+        #if FINANCE_ISOLATED_TESTS
+        if let access=retirementAccess {try adoptRetirements(access)}
+        #endif
     }
 
     func recoverPostings(scope: FinanceSession.Scope, seed: Journal, keys: [String: SymmetricKey]) throws {
@@ -1296,6 +1299,13 @@ actor FinanceService {
         return verified
     }
 
+    private weak var retirementAccess:ImportSendAccess?
+    func bindRetirementAccess(_ access:ImportSendAccess) throws {
+        let book=try snapshot().bookID
+        try access.check(session,book:book)
+        retirementAccess=access
+        try adoptRetirements(access)
+    }
     private func retirementStore() throws -> OriginalRetirement.Store {
         guard let state,let sourceKey else {throw FinanceError.denied}
         return try OriginalRetirement.Store(scope:session.scope,book:state.bookID,source:sourceKey)
@@ -1379,6 +1389,8 @@ actor FinanceService {
     }
     private func adoptRetirements(_ access:ImportSendAccess) throws {
         let book=try snapshot().bookID,inbox=try inboxSnapshot()
+        try access.check(session,book:book)
+        retirementAccess=access
         var incoming=[OriginalRetirement]()
         for item in inbox.items.values {
             // Independently authenticated retirement controls take priority even
@@ -1574,6 +1586,7 @@ actor FinanceService {
     private weak var backupAccess: ImportSendAccess?
 
     private func mixedEvidence(_ access: ImportSendAccess) throws -> FrozenEntityEvidence? {
+        try adoptRetirements(access)
         let journal = try snapshot(), book = journal.bookID
         let inbox = try inboxSnapshot()
         let view = try projectEntities(inbox, book: book, access: access,allowIncomplete:true)
@@ -2327,6 +2340,7 @@ actor FinanceService {
                         }
                     }
                     let (received, barrier) = try grant?.authorized(session,accept) ?? accept()
+                    if let access=retirementAccess {try adoptRetirements(access)}
                     if grant != nil || received == barrier { return PullProgress(received: received, highWater: barrier) }
                     break
                 } catch SyntheticFinancePull.Failure.transient where retries < 2 {
@@ -3193,6 +3207,7 @@ actor FinanceService {
     }
 
     func preparePartTransfer(_ id:String,upload:Bool,activeDeviceKey:Data,access:ImportSendAccess) throws -> PartReview {
+        try adoptRetirements(access)
         guard try retirementState().forBlob(id).isEmpty else {throw FinanceError.denied}
         try access.check(session,book:snapshot().bookID)
         guard !recoveredLocalOnly,partTransfer==nil,activeDeviceKey.count==32 else { throw FinanceError.denied }
