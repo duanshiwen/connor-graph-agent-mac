@@ -605,7 +605,13 @@ struct EntityStream: Equatable, Sendable {
                       e.dependencies == (e.kind == "entity.resolve" ? [] : deps.sorted()) else { throw FinanceError.invalid }
             }
             if row[1] == "budget" {
-                guard e.affected_ids.count == 1,
+                let pair=e.body.changes.count==2 && !row[2].isEmpty && e.body.changes.contains {
+                    $0.count==4 && $0[1]=="posting" && !$0[2].isEmpty && $0[3] == #"["void"]"#
+                }
+                let group=e.kind=="entity.resolve" && e.body.changes.allSatisfy {
+                    $0.count==4 && ["budget","posting"].contains($0[1]) && !$0[2].isEmpty
+                }
+                guard e.affected_ids.count == 1 || pair || group,
                       e.kind == "entity.resolve" ? e.dependencies.isEmpty : (1...2).contains(e.dependencies.count)
                 else { throw FinanceError.invalid }
                 _ = try EntityEntry.readBudget(row[3], id: row[0], book: book)
@@ -794,7 +800,9 @@ struct EntityStream: Equatable, Sendable {
                     if row[1] == "budget" {
                         let plan = try EntityEntry.readBudget(row[3], id: row[0], book: book)
                         if ops[id]!.kind == "entity.resolve" {
-                            guard ps.contains(where: { ops[$0]?.body.changes.first?[3] == row[3] })
+                            guard ps.contains(where: { parent in
+                                ops[parent]?.body.changes.contains { $0[0]==row[0] && $0[3]==row[3] } == true
+                            })
                             else { throw FinanceError.invalid }
                         } else {
                             var types = [String]()

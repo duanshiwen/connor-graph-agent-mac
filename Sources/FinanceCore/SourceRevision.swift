@@ -172,7 +172,7 @@ extension FrozenEntityEvidence.Audit {
                 }
                 if edit.body.changes.count>1 {
                     guard !blocked,unresolved.isEmpty,edit.kind=="entity.write",edit.body.changes.count<=64,
-                          edit.body.changes.allSatisfy({ $0[1]=="posting" && !$0[2].isEmpty && $0[2]==current[$0[0]] }),
+                          edit.body.changes.allSatisfy({ ($0[1]=="posting" || $0[1]=="budget") && !$0[2].isEmpty && $0[2]==current[$0[0]] }),
                           edit.dependencies.allSatisfy(operations.contains),
                           operations.insert(edit.op_id).inserted,commands.insert(edit.command_id).inserted
                     else { throw FinanceError.corrupt }
@@ -180,6 +180,14 @@ extension FrozenEntityEvidence.Audit {
                     let prior=try EntityStream.replay(prefix,book:journal.bookID)
                     let result=try EntityStream.replay(prefix + [bytes],book:journal.bookID)
                     let transactions=try EntityLedger(result).ledger.transactions
+                    let expected:EntityStream.Edit
+                    if let plan=edit.body.changes.first(where:{ $0[1]=="budget" }) {
+                        guard edit.body.changes.count==2,
+                              let removal=edit.body.changes.first(where:{ $0[1]=="posting" && $0[3] == #"["void"]"# })
+                        else { throw FinanceError.corrupt }
+                        let fields=try JSONDecoder().decode([String].self,from:Data(plan[3].utf8))
+                        expected=try EntityEntry.revisedBudget(prior,journal:journal,fields:fields,cancel:removal[0])
+                    } else {
                     var updates=[EntityEntry]()
                     for id in edit.affected_ids {
                         if result.values[id]?.value == #"["void"]"#, !transactions.contains(where:{ $0.id==id }) {
@@ -191,7 +199,8 @@ extension FrozenEntityEvidence.Audit {
                         let parts=item.entries.dropLast().map { $0.account+"="+String($0.amount) }.joined(separator:",")
                         updates.append(EntityEntry(kind:.amend,other:parts,minor:String(funding.amount.magnitude),original:id))
                     }
-                    let expected=try EntityEntry.amendTogether(updates,in:prior,journal:journal)
+                    expected=try EntityEntry.amendTogether(updates,in:prior,journal:journal)
+                    }
                     guard expected.dependencies==edit.dependencies,expected.body.changes==edit.body.changes
                     else { throw FinanceError.corrupt }
                     for id in edit.affected_ids { current[id]=edit.op_id }

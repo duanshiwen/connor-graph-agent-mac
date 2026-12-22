@@ -273,6 +273,7 @@ struct BranchEntryPage: View {
         selected.removeAll()
         percent = "80"
         carry = false
+        voidExpense=""
         budgetScope = "*"
         draft = nil
         detail = ""
@@ -302,6 +303,7 @@ struct BranchEntryPage: View {
         }
     }
 
+    @State private var voidExpense=""
     @State private var budgetScope = "*"
     @State private var caps = ""
     @State private var picks = ""
@@ -379,7 +381,7 @@ struct BranchEntryPage: View {
                 draft = next
                 issue = ""
             } else if let budget {
-                let next = try await branches.prepareLocalBudget(budget)
+                let next = try await branches.prepareLocalBudget(budget,cancel:voidExpense)
                 guard current == generation else { await branches.cancelLocal(next.token); return }
                 draft = next
                 issue = ""
@@ -484,6 +486,7 @@ struct BranchEntryPage: View {
                     TextField("阈值百分比", text: $percent)
                     TextField("各月限额（最小单位，英文逗号分隔）", text: $caps)
                     Toggle("仅结转上月正余额", isOn: $carry)
+                    TextField("修订时同时撤销的消费编号（可留空）",text:$voidExpense)
                     Button("预览预算修订") {
                         let fields = [budgetScope,month,carry ? "positive" : "none",percent] + caps.components(separatedBy: ",")
                         Task { await run(budget: fields) }

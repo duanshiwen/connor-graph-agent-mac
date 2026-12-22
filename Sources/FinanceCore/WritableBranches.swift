@@ -334,8 +334,8 @@ actor WritableBranches {
         try await prepareLocalChange(input, fields: nil)
     }
 
-    func prepareLocalBudget(_ fields: [String]) async throws -> LocalPreview {
-        try await prepareLocalChange(EntityEntry(), fields: fields)
+    func prepareLocalBudget(_ fields: [String],cancel:String = "") async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(original:cancel), fields: fields)
     }
 
     struct DecisionList:Sendable {
@@ -484,7 +484,7 @@ actor WritableBranches {
             guard let parent = before.values[input.original]?.operation else { throw FinanceError.invalid }
             edit = try EntityLedger.correct(before, book:book, id:input.original, parent:parent, minor:input.minor)
         } else if let selection { edit = try before.combine(selection, book: book) }
-        else if let fields { edit = try EntityEntry.budget(before, book: book, fields: fields) }
+        else if let fields { edit = try EntityEntry.revisedBudget(before,journal:journal,fields:fields,cancel:input.original) }
         else { edit = try input.edit(before, journal: journal) }
         guard before.waiting.isEmpty, before.conflicts.isEmpty || edit.kind=="entity.resolve" else { throw FinanceError.stale }
         try before.requireReviewedChoice(edit)

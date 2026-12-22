@@ -74,6 +74,25 @@ struct EntityEntry: Sendable {
                      body: .init(changes: [[id,"budget",old?.operation ?? "",value]]))
     }
 
+    static func revisedBudget(_ view:EntityStream,journal:Journal,fields:[String],cancel:String) throws -> EntityStream.Edit {
+        let plan=try budget(view,book:journal.bookID,fields:fields)
+        if cancel.isEmpty { return plan }
+        let ledger=try EntityLedger(view)
+        guard let scope=fields.first,let row=plan.body.changes.first,!row[2].isEmpty,
+              view.heads[row[0]]==[row[2]],let tx=ledger.ledger.transactions.first(where:{ $0.id==cancel }),
+              tx.original_tx_id==nil,tx.entries.count>=2,let last=tx.entries.last,last.amount<0,
+              tx.entries.dropLast().allSatisfy({ $0.amount>0 && ledger.ledger.accounts[$0.account] == .expense }),
+              scope=="*" || tx.entries.dropLast().contains(where:{ $0.account==scope }),
+              tx.entries.allSatisfy({ !ledger.archived.contains($0.account) })
+        else { throw FinanceError.invalid }
+        let removal=try EntityEntry(kind:.void,original:cancel).edit(view,journal:journal)
+        let rows=(plan.body.changes+removal.body.changes).sorted { $0[0]<$1[0] }
+        let parents=Set(plan.parents+removal.parents)
+        return .init(schema_version:"1",rules_version:"1",book_id:journal.bookID,op_id:financeID(),command_id:financeID(),
+                     kind:"entity.write",affected_ids:rows.map { $0[0] },parents:parents.sorted(),
+                     dependencies:Set(plan.dependencies).subtracting(parents).sorted(),body:.init(changes:rows))
+    }
+
     static func repayment(_ view:EntityStream,_ f:[String],correcting:Bool=false) throws -> EntityStream.Edit {
         guard f.count==9,validDate(f[0]+"-01"),validDate(f[1]) else { throw FinanceError.invalid }
         let ledger=try EntityLedger(view)

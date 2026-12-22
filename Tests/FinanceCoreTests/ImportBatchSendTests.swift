@@ -467,8 +467,56 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let saved=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
         let result=try await saved.decisionList()
         XCTAssertEqual(try EntityLedger(result.view).totals.knownAssets,146)
+        let ledger=try EntityLedger(result.view)
+        let selected=try XCTUnwrap(ledger.ledger.transactions.first {
+            $0.business_date=="2024-03-02" && $0.entries.contains(where:{ $0.account=="fees" && $0.amount==9 }) &&
+            $0.entries.contains(where:{ $0.account=="food" && $0.amount==29 })
+        })
+        let change=try await saved.prepareLocalBudget(["food","2024-02","positive","80","181","121"],cancel:selected.id)
+        try await saved.confirmLocal(change.token)
+        let amended=try await saved.decisionList()
+        XCTAssertEqual(try EntityLedger(amended.view).totals.knownAssets,184)
         try await saved.close()
+        try await checkBudgetVoid(local,access:access,rotated:rotated,base:result.view)
         print("Mixed adjustments 187 passed")
+    }
+
+    private func checkBudgetVoid(_ local:FinanceService,access:ImportSendAccess,rotated:SymmetricKey,base:EntityStream) async throws {
+        let basis=try await local.inspectEntities(access)
+        let ledger=try EntityLedger(base)
+        let tx=try XCTUnwrap(ledger.ledger.transactions.first {
+            $0.business_date=="2024-03-02" && $0.entries.contains(where:{ $0.account=="fees" && $0.amount==9 }) &&
+            $0.entries.contains(where:{ $0.account=="food" && $0.amount==29 })
+        })
+        let fields=["food","2024-02","positive","80","181","121"]
+        let peer=try EntityEntry.budget(basis,book:seed.bookID,fields:Array(fields.dropLast())+["122"])
+        let id=try XCTUnwrap(peer.affected_ids.first)
+        let change=try await local.prepareSharedBudget(fields,cancel:tx.id,access:access,displayed:basis)
+        _=try await local.confirmEntity(change.ticket,access:access)
+        let next=try await local.inspectEntities(access)
+        XCTAssertEqual(next.history.count,184)
+        XCTAssertEqual(try EntityLedger(next).totals.knownAssets,184)
+        let record=try FinanceRecord.seal(JSONEncoder().encode(peer),owner:"42",epoch:"1",version:"2",key:rotated)
+        let page=FinanceInbox.Page(records:[.init(cursor:"188",deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)],
+                                   nextCursor:"188",highWater:"188",hasMore:false)
+        try await local.receivePage(scope:local.session.scope,after:"187",data:JSONEncoder().encode(page))
+        let fork=try await local.inspectEntities(access)
+        XCTAssertEqual(fork.history.count,185)
+        XCTAssertEqual(fork.conflicts,[id])
+        XCTAssertEqual(fork.linked(id),[id,tx.id])
+        XCTAssertEqual(fork.values[tx.id]?.value,basis.values[tx.id]?.value)
+        XCTAssertThrowsError(try fork.combine([id:peer.op_id],book:seed.bookID))
+        let chosen=[id:peer.op_id,tx.id:try XCTUnwrap(next.values[tx.id]?.operation)]
+        let pick=try await local.prepareCombined(chosen,displayed:fork,access:access)
+        _=try await local.confirmEntity(pick.ticket,access:access)
+        let settled=try await local.inspectEntities(access)
+        XCTAssertEqual(settled.history.count,186)
+        XCTAssertEqual(settled.values[id]?.value,peer.body.changes.first?[3])
+        XCTAssertEqual(try EntityLedger(settled).totals.knownAssets,184)
+        let records=try settled.history.values.map { try JSONEncoder().encode($0) }
+        let replay=try EntityStream.replay(Array(records.reversed())+records,book:seed.bookID)
+        XCTAssertEqual(replay.values,settled.values)
+        print("Mixed budget and void passed")
     }
 
     private func checkConcurrentVoid(_ local:FinanceService,_ access:ImportSendAccess,original:String,ids:[String],
