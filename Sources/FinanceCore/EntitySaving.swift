@@ -63,7 +63,7 @@ struct EntitySaving: Sendable, Equatable {
         return ledger.ledger.accounts[account] == .asset && !ledger.archived.contains(account)
             && !ledger.receivables.contains(account) && ledger.suspended.isEmpty && ledger.ledger.currency.rawValue==fields[1]
             && !ledger.totals.missingOpenings.contains(account) && ledger.totals.balances[account,default:0]==verified
-            && Self.current(view,account,fields[1])==basis
+            && Self.current(view,account,fields[1])==basis.map({ view.aliases[$0] ?? $0 }).sorted()
     }
     static func preview(_ view:EntityStream,_ fields:[String]) throws -> EntityStream.Edit {
         guard fields.count>=2 else { throw FinanceError.invalid }

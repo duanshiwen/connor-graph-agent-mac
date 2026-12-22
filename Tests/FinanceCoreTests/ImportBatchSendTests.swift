@@ -1420,6 +1420,24 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try blocked.combine(chosen,book:book))
     }
 
+    func testSavingAliasesPreserveReservationOnlyWithoutNewActivity() throws {
+        let book=seed.bookID
+        var packets=[Data]()
+        func read() throws -> EntityStream { try EntityStream.replay(Array(packets.reversed()),book:book) }
+        func add(_ edit:EntityStream.Edit) throws { packets.append(try JSONEncoder().encode(edit)) }
+        try add(EntityEntry(kind:.setup).edit(read(),journal:seed))
+        var income=try EntityEntry(kind:.income,date:"2024-02-29",funding:"bank",other:"salary",minor:"330").edit(read(),journal:seed)
+        income.op_id="ffffffff-ffff-4fff-8fff-ffffffffffff"
+        try add(income)
+        try add(EntitySaving.revise(read(),"bank","330",["reserve","100"]))
+        income.op_id="00000000-0000-4000-8000-000000000001"
+        try add(income)
+        XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,false)
+        try add(EntityEntry(kind:.expense,date:"2024-03-01",funding:"bank",other:"food",minor:"1").edit(read(),journal:seed))
+        try add(EntityEntry(kind:.income,date:"2024-03-01",funding:"bank",other:"salary",minor:"1").edit(read(),journal:seed))
+        XCTAssertEqual(try EntityLedger(read()).savings["bank"]?.suspended,true)
+    }
+
     func testBudgetGroupFreezesBothPlansAndRequiresCompleteChoice() throws {
         let book=seed.bookID
         func encode(_ edit:EntityStream.Edit) throws -> Data { try JSONEncoder().encode(edit) }
