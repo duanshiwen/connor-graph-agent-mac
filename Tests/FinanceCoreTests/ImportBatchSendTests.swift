@@ -3581,7 +3581,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
     }
 
     func testPostingTransportRejectsConflictingReceivedIdentities() async throws {
-        for variant in ["alias","operation","command","entity","import"] {
+        for variant in ["alias","operation","command","entity","import","occupied"] {
             let local=try service(at:root.appendingPathComponent(financeID()))
             let access=grant(local), server=Server()
             let row=try Posting(id:financeID(),business_date:"2024-02-29",entries:[Entry("food",3800),Entry("bank",-3800)])
@@ -3600,6 +3600,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
             let page=FinanceInbox.Page(records:[.init(cursor:"1",deviceId:financeID(),recordId:peer.recordId,envelope:peer.envelope)],
                                        nextCursor:"1",highWater:"1",hasMore:false)
             try await local.receivePage(scope:local.session.scope,after:"0",data:JSONEncoder().encode(page))
+            if variant=="alias" { await server.replaceHistory([peer]) }
             let client=SyntheticFinancePull(scope:local.session.scope,signer:signer) { try await server.transport($0) }
             do {
                 let state=try await local.sendPosting(id,access:access,transport:client)
@@ -3607,7 +3608,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(state,.receipt)
             } catch { XCTAssertNotEqual(variant,"alias") }
             let sent=await server.offered
-            XCTAssertEqual(sent.count,variant=="alias" ? 1:0)
+            XCTAssertEqual(sent.count,["alias","occupied"].contains(variant) ? 1:0)
             await local.lock()
         }
     }
@@ -3641,6 +3642,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let delivery = FinanceInbox.Delivery(cursor: "1", deviceId: device, recordId: record.recordId, envelope: record.envelope)
         let page = FinanceInbox.Page(records: [delivery], nextCursor: "1", highWater: "1", hasMore: false)
         try await next.receivePage(scope: next.session.scope, after: "0", data: JSONEncoder().encode(page))
+        let feed=try await next.inboxSnapshot()
+        XCTAssertThrowsError(try feed.validateReceipt(2,record:record,device:device))
+        XCTAssertThrowsError(try feed.validateReceipt(1,record:record,device:financeID()))
         let verified = try await next.sendPosting(id, access: updated, transport: client)
         XCTAssertEqual(verified, .verified)
         let progress = try await next.syncProgress(scope: next.session.scope, book: seed.bookID)

@@ -1627,6 +1627,7 @@ actor FinanceService {
         }
         if slot.stage == .receipt, let cursor = slot.cursor {
             let inbox = try inboxSnapshot()
+            try inbox.validateReceipt(cursor, record:slot.record, device:scope.device)
             if inbox.received >= cursor {
                 guard let echo = inbox.items[cursor], echo.deviceId == scope.device,
                       echo.record == slot.record else { throw FinanceError.corrupt }
@@ -1649,7 +1650,10 @@ actor FinanceService {
                   FileStamp.read(ledger.appendingPathExtension("inbox"))==feedStamp else { throw FinanceError.stale }
         }
         switch receipt {
-        case .received(let cursor): slot.stage = .receipt; slot.cursor = cursor
+        case .received(let cursor):
+            try inboxSnapshot().validateReceipt(cursor, record:slot.record, device:scope.device)
+            slot.stage = .receipt
+            slot.cursor = cursor
         case .conflict: slot.stage = .conflict
         case .needsRotation where !attempted:
             guard let fresh = access.keys[String(access.version)], fresh != content,
@@ -1796,9 +1800,7 @@ actor FinanceService {
             }
             switch receipt {
             case .received(let cursor):
-                if cursor<=feed.received {
-                    guard feed.items[cursor]?.record==record else { throw FinanceError.corrupt }
-                }
+                try feed.validateReceipt(cursor, record:record, device:scope.device)
                 try queue.acknowledge(cursor)
                 delivered += 1
             case .needsRotation where !probe && version < access.version:

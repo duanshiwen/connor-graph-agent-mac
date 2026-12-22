@@ -70,8 +70,8 @@ struct ImportBatchOutbox: Codable, Equatable, Sendable {
               inbox.items.count==inbox.received,Set(records.map(\.recordId)).count==records.count,
               cursors.count<=records.count else { throw FinanceError.stale }
         let slots=Dictionary(uniqueKeysWithValues:records.enumerated().map { ($1.recordId,$0) })
-        for (i,cursor) in cursors.enumerated() where cursor<=inbox.received {
-            guard inbox.items[cursor]?.record==records[i] else { throw FinanceError.corrupt }
+        for (i,cursor) in cursors.enumerated() {
+            try inbox.validateReceipt(cursor, record:records[i], device:binding.device)
         }
         for (cursor,item) in inbox.items {
             try Task.checkCancellation()

@@ -105,6 +105,16 @@ struct FinanceInbox: Codable, Sendable {
     var hasPostingProjection: Bool { recovery != nil }
     #endif
     private var indices = [String: Int64]()
+    #if FINANCE_ISOLATED_TESTS
+    func validateReceipt(_ cursor: Int64, record: FinanceRecord, device: String) throws {
+        guard cursor > 0 else { throw FinanceError.corrupt }
+        if let known = indices[record.recordId], known != cursor { throw FinanceError.corrupt }
+        if cursor <= received {
+            guard let item = items[cursor], item.deviceId == device, item.record == record,
+                  states[cursor] != .quarantined, states[cursor] != .conflict else { throw FinanceError.corrupt }
+        }
+    }
+    #endif
 
     init(owner: String, epoch: String) {
         self.owner = owner
