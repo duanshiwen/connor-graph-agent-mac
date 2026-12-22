@@ -328,6 +328,9 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let held=try await local.prepareCombined(choices.mapValues { _ in early.op_id },displayed:five,access:access)
         try await receive(181,182)
         do { _=try await local.confirmEntity(held.ticket,access:access);XCTFail() } catch {}
+        if let mixedPath=env["CONNOR_MIXED_ADJUST"] {
+            try await checkMixedEnvelopes(stream,names:names,path:mixedPath,key:key,rotated:rotated)
+        }
         let six=try await local.inspectEntities(access)
         XCTAssertEqual(six.conflicts.count,4)
         let winner=try XCTUnwrap(decisions["windows"])
@@ -367,6 +370,50 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(Set(selected.keys.compactMap { revised.values[$0]?.operation }).count,1)
         try await checkConcurrentVoid(local,access,original:a,ids:[a,b,c,d],before:done,after:revised,key:rotated)
         print("Chain six-way passed")
+    }
+
+    private func checkMixedEnvelopes(_ base:[FinanceInbox.Delivery],names:[String],path:String,
+                                     key:SymmetricKey,rotated:SymmetricKey) async throws {
+        let local=try service(at:root.appendingPathComponent(financeID()))
+        let access=ImportSendAccess(session:local.session,book:seed.bookID,signingKey:signer.publicKey.rawRepresentation,
+                                    enabled:true,version:2,keys:["1":key,"2":rotated])
+        let bytes=try Data(contentsOf:URL(fileURLWithPath:path))
+        let records=try JSONDecoder().decode([FinanceRecord].self,from:bytes)
+        XCTAssertEqual(records.count,5)
+        XCTAssertEqual(base.count,182)
+        var stream=base
+        for (i,record) in records.enumerated() {
+            let index=try XCTUnwrap(names.firstIndex(of:i==2 ? "android":"windows"))
+            stream.append(.init(cursor:String(stream.count+1),deviceId:base[index*26].deviceId,
+                                recordId:record.recordId,envelope:record.envelope))
+        }
+        var at=0
+        for count in [100,182,183,184,185,186,187] {
+            let page=FinanceInbox.Page(records:Array(stream[at..<count]),nextCursor:String(count),
+                                       highWater:String(max(count,182)),hasMore:count<182)
+            try await local.receivePage(scope:local.session.scope,after:String(at),data:JSONEncoder().encode(page))
+            at=count
+            if count<=182 { continue }
+            let view=try await local.inspectEntities(access)
+            XCTAssertEqual(view.history.count,count-4)
+            if count==185 { XCTAssertEqual(view.conflicts.count,1) }
+            else {
+                let expected:[Int: Int64]=[183:70,184:66,186:108,187:146]
+                XCTAssertEqual(try EntityLedger(view).totals.knownAssets,try XCTUnwrap(expected[count]))
+            }
+        }
+        let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
+        let data=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
+        let folder=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let stage=try await lab.prepareGraphs([data],material:backup.material,template:seed)
+        try await lab.confirm(stage.token)
+        try await lab.close()
+        let saved=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let result=try await saved.decisionList()
+        XCTAssertEqual(try EntityLedger(result.view).totals.knownAssets,146)
+        try await saved.close()
+        print("Mixed adjustments 187 passed")
     }
 
     private func checkConcurrentVoid(_ local:FinanceService,_ access:ImportSendAccess,original:String,ids:[String],
