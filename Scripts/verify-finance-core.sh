@@ -60,7 +60,7 @@ if cmp -s Package.swift.next Package.swift; then
 else
     mv -f Package.swift.next Package.swift
 fi
-test_args=(--jobs "$jobs" -Xswiftc -DFINANCE_ISOLATED_TESTS)
+test_args=(--jobs "$jobs" -Xswiftc -DFINANCE_ISOLATED_TESTS --xunit-output "${CONNOR_FINANCE_XUNIT_PATH:-$workspace/finance-results.xml}")
 if [[ "$variant" != debug ]]; then test_args+=(-c release -Xswiftc -enable-testing); fi
 if [[ "$variant" = performance ]]; then
     swift test "${test_args[@]}" -Xswiftc -DFINANCE_PERFORMANCE --filter FinancePerformanceTests
