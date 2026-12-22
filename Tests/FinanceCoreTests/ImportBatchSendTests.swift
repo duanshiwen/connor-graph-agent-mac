@@ -365,7 +365,7 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try EntityLedger(revised).totals.knownAssets,66)
         XCTAssertEqual(try revised.month("2024-03").operations.count,180)
         XCTAssertEqual(Set(selected.keys.compactMap { revised.values[$0]?.operation }).count,1)
-        try await checkConcurrentVoid(local,access,original:a,ids:selected.keys.sorted(),before:done,after:revised,key:rotated)
+        try await checkConcurrentVoid(local,access,original:a,ids:[a,b,c,d],before:done,after:revised,key:rotated)
         print("Chain six-way passed")
     }
 
@@ -403,14 +403,32 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         let restored=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
         let copied=try await restored.decisionList()
         XCTAssertEqual(try EntityLedger(copied.view).totals.knownAssets,108)
+        let change=try fourCorrections(after,ids:ids)[2]
+        let mixed=[change,EntityEntry(kind:.void,original:ids[1])]
+        let bad=[change,EntityEntry(kind:.amend,original:ids[1])]
+        XCTAssertThrowsError(try EntityEntry.amendTogether(bad,in:copied.view,journal:seed))
+        let combined=try await restored.prepareLocalCorrections(mixed,displayed:copied)
+        try await restored.confirmLocal(combined.token)
+        do { _=try await restored.prepareLocalCorrections(mixed,displayed:copied); XCTFail() } catch {}
         try await restored.close()
+        let saved=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let reopened=try await saved.decisionList()
+        XCTAssertEqual(try EntityLedger(reopened.view).totals.knownAssets,146)
+        try await saved.close()
         let draft=try await local.prepareCombined(choices,displayed:blocked,access:access)
         _=try await local.confirmEntity(draft.ticket,access:access)
         let settled=try await local.inspectEntities(access)
         XCTAssertEqual(settled.history.count,182)
         XCTAssertTrue(settled.conflicts.isEmpty)
         XCTAssertEqual(try EntityLedger(settled).totals.knownAssets,108)
-        for snapshot in [blocked,settled] {
+        let next=try await local.prepareSharedCorrections(mixed,access:access,displayed:settled)
+        _=try await local.confirmEntity(next.ticket,access:access)
+        let updated=try await local.inspectEntities(access)
+        XCTAssertEqual(updated.history.count,183)
+        XCTAssertEqual(updated.values[ids[1]]?.operation,updated.values[ids[2]]?.operation)
+        XCTAssertEqual(try EntityLedger(updated).totals.knownAssets,146)
+        do { _=try await local.prepareSharedCorrections(mixed,access:access,displayed:settled); XCTFail() } catch {}
+        for snapshot in [blocked,settled,updated] {
             let records=try snapshot.history.values.map { try JSONEncoder().encode($0) }
             for batch in [records,Array(records.reversed()),records+records] {
                 let replay=try EntityStream.replay(batch,book:seed.bookID)

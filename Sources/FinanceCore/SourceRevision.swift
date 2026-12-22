@@ -182,6 +182,10 @@ extension FrozenEntityEvidence.Audit {
                     let transactions=try EntityLedger(result).ledger.transactions
                     var updates=[EntityEntry]()
                     for id in edit.affected_ids {
+                        if result.values[id]?.value == #"["void"]"#, !transactions.contains(where:{ $0.id==id }) {
+                            updates.append(EntityEntry(kind:.void,original:id))
+                            continue
+                        }
                         guard let item=transactions.first(where:{ $0.id==id }),let funding=item.entries.last,
                               funding.amount<0 else { throw FinanceError.corrupt }
                         let parts=item.entries.dropLast().map { $0.account+"="+String($0.amount) }.joined(separator:",")

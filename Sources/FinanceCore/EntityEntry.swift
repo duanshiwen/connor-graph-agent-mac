@@ -128,7 +128,18 @@ struct EntityEntry: Sendable {
         guard (2...64).contains(changes.count),Set(changes.map { $0.original }).count==changes.count else { throw FinanceError.invalid }
         var rows=[[String]](),parents=Set<String>(),dependencies=Set<String>()
         for part in changes {
-            guard part.kind == .amend,part.other.contains("=") else { throw FinanceError.invalid }
+            if part.kind == .void {
+                let ledger=try EntityLedger(view)
+                guard part.other.isEmpty,part.minor.isEmpty,
+                      let row=ledger.ledger.transactions.first(where:{ $0.id==part.original }),
+                      row.original_tx_id == nil,(3...17).contains(row.entries.count),
+                      let last=row.entries.last,last.amount<0,
+                      row.entries.allSatisfy({ !ledger.archived.contains($0.account) }),
+                      row.entries.dropLast().allSatisfy({ $0.amount>0 && ledger.ledger.accounts[$0.account] == .expense })
+                else { throw FinanceError.invalid }
+            } else {
+                guard part.kind == .amend,part.other.contains("=") else { throw FinanceError.invalid }
+            }
             let edit=try part.edit(view,journal:journal)
             rows.append(edit.body.changes[0])
             parents.formUnion(edit.parents)

@@ -19,12 +19,20 @@ struct SplitCorrectionRows: View {
                     Text(tx.business_date + " · " + tx.id.suffix(8)).tag(tx.id)
                 }
             }.onChange(of:item.original) { _,_ in
+                item.kind = .amend
                 item.other=""
                 item.minor=""
             }
             if let original=graph.values[item.original] { Text(original.value) }
-            TextField("完整新分类和金额",text:$item.other)
-            TextField("新合计（最小单位）",text:$item.minor)
+            Toggle("撤销这笔并保留原记录",isOn:Binding(get:{ item.kind == .void },set:{ remove in
+                item.kind = remove ? .void : .amend
+                item.other=""
+                item.minor=""
+            })).frame(minHeight:48)
+            if item.kind == .amend {
+                TextField("完整新分类和金额",text:$item.other)
+                TextField("新合计（最小单位）",text:$item.minor)
+            }
         }
     }
 
