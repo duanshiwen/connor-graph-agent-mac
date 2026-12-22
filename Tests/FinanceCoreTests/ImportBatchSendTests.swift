@@ -558,7 +558,65 @@ final class ImportBatchSendTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(done.history.count,190)
         XCTAssertTrue(done.conflicts.isEmpty)
         XCTAssertEqual(try EntityLedger(done).totals.knownAssets,184)
+        let recent=Set(edits.map(\.op_id))
+        let previous=try disputed.history.values.filter { !recent.contains($0.op_id) }.map { try JSONEncoder().encode($0) }
+        let basis=try EntityStream.replay(previous,book:seed.bookID)
+        try await checkLateVotes(local,access:access,key:rotated,basis:basis,done:done,ids:ids)
         print("Budget peers six-way passed")
+    }
+
+    private func checkLateVotes(_ local:FinanceService,access:ImportSendAccess,key:SymmetricKey,
+                                basis:EntityStream,done:EntityStream,ids:[String]) async throws {
+        func receive(_ edit:EntityStream.Edit,at index:Int) async throws {
+            let record=try FinanceRecord.seal(JSONEncoder().encode(edit),owner:"42",epoch:"1",version:"2",key:key)
+            let page=FinanceInbox.Page(records:[.init(cursor:String(index),deviceId:financeID(),recordId:record.recordId,envelope:record.envelope)],
+                                       nextCursor:String(index),highWater:String(index),hasMore:false)
+            try await local.receivePage(scope:local.session.scope,after:String(index-1),data:JSONEncoder().encode(page))
+        }
+        let other=try EntityEntry.budget(basis,book:seed.bookID,fields:["food","2024-02","positive","80","181","122"])
+        let plan=try XCTUnwrap(other.affected_ids.first)
+        let posting=try XCTUnwrap(ids.first { $0 != plan })
+        let retained=try XCTUnwrap(done.values[posting]?.operation)
+        try await receive(other,at:194)
+        let one=try await local.inspectEntities(access)
+        XCTAssertEqual(one.history.count,191)
+        XCTAssertEqual(one.conflicts,[plan])
+        XCTAssertEqual(one.linked(plan),Set(ids))
+        XCTAssertThrowsError(try one.combine([plan:other.op_id],book:seed.bookID))
+        let keep=try one.combine([plan:retained,posting:retained],book:seed.bookID)
+        let change=try await local.prepareCombined([plan:other.op_id,posting:retained],displayed:one,access:access)
+        _=try await local.confirmEntity(change.ticket,access:access)
+        let advanced=try await local.inspectEntities(access)
+        XCTAssertEqual(advanced.history.count,192)
+        let accepted=try XCTUnwrap(advanced.values[plan]?.operation)
+        try await receive(keep,at:195)
+        let both=try await local.inspectEntities(access)
+        XCTAssertEqual(both.history.count,193)
+        XCTAssertEqual(both.conflicts,Set(ids))
+        for id in ids { XCTAssertEqual(both.heads[id]?.count,2) }
+        XCTAssertThrowsError(try both.combine([plan:accepted,posting:keep.op_id],book:seed.bookID))
+        let choices=[plan:accepted,posting:accepted]
+        let backup=try await local.beginReviewedBackup(includingOriginals:false,access:access)
+        let bytes=try await local.confirmSharedHistory(id:backup.id,reentered:backup.material,includeFrozen:false)
+        let folder=root.appendingPathComponent(financeID())
+        let lab=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let stage=try await lab.prepareGraphs([bytes],material:backup.material,template:seed)
+        try await lab.confirm(stage.token)
+        let list=try await lab.decisionList()
+        let review=try await lab.prepareLocalDecision(choices,displayed:list)
+        try await lab.confirmLocal(review.token)
+        try await lab.close()
+        let restored=try WritableBranches(session:local.session,root:folder,master:master,book:seed.bookID)
+        let copied=try await restored.decisionList()
+        XCTAssertEqual(copied.view.history.count,194)
+        XCTAssertEqual(try EntityLedger(copied.view).totals.knownAssets,184)
+        try await restored.close()
+        let final=try await local.prepareCombined(choices,displayed:both,access:access)
+        _=try await local.confirmEntity(final.ticket,access:access)
+        let result=try await local.inspectEntities(access)
+        XCTAssertEqual(result.history.count,194)
+        XCTAssertEqual(result.values[plan]?.value,other.body.changes.first?[3])
+        XCTAssertEqual(try EntityLedger(result).totals.knownAssets,184)
     }
 
     private func checkCompetingAmount(_ basis:EntityStream,after:EntityStream,posting:String,budget:String) throws {
