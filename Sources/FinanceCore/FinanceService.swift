@@ -1060,10 +1060,13 @@ actor FinanceService {
         } catch { entityDraft = nil; throw error }
     }
 
-    func prepareSharedBudget(_ fields: [String], cancel:String = "", plans:String?=nil, access: ImportSendAccess, displayed: EntityStream) throws -> EntityPreview {
+    func prepareSharedBudget(_ fields: [String], cancel:String = "", plans:String?=nil, names:String?=nil, access: ImportSendAccess, displayed: EntityStream) throws -> EntityPreview {
         entityDraft = nil
         let edit:EntityStream.Edit
-        if let plans {
+        if let names {
+            guard fields.isEmpty,cancel.isEmpty,plans==nil else { throw FinanceError.invalid }
+            edit=try EntityEntry.rename(displayed,book:snapshot().bookID,text:names)
+        } else if let plans {
             guard fields.isEmpty,cancel.isEmpty else { throw FinanceError.invalid }
             edit=try EntityEntry.reviseBudgets(displayed,book:snapshot().bookID,plans:EntityEntry.plans(plans))
         } else {

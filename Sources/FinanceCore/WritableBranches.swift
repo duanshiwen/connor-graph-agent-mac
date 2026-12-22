@@ -334,6 +334,10 @@ actor WritableBranches {
         try await prepareLocalChange(input, fields: nil)
     }
 
+    func prepareLocalNames(_ text:String) async throws -> LocalPreview {
+        try await prepareLocalChange(EntityEntry(),fields:nil,names:text)
+    }
+
     func prepareLocalBudgets(_ text:String) async throws -> LocalPreview {
         try await prepareLocalChange(EntityEntry(),fields:nil,plans:text)
     }
@@ -446,7 +450,7 @@ actor WritableBranches {
         try await prepareLocalChange(input,fields:nil,repair:true)
     }
 
-    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, plans:String?=nil, selection: [String:String]? = nil, displayed:DecisionList? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil,updates:[EntityEntry]? = nil) async throws -> LocalPreview {
+    private func prepareLocalChange(_ input: EntityEntry, fields: [String]?, plans:String?=nil, names:String?=nil, selection: [String:String]? = nil, displayed:DecisionList? = nil, repair: Bool = false, source:(String,String)? = nil,claim:(String,[String]?)? = nil,due:[String]? = nil,watch:[String]? = nil,scenario:[String]? = nil,position:[String]? = nil,saving:[String]? = nil,repayment:([String],Bool)? = nil,attachment:(String,String?)? = nil,updates:[EntityEntry]? = nil) async throws -> LocalPreview {
         try check()
         draft = nil
         localDraft = nil
@@ -488,6 +492,7 @@ actor WritableBranches {
             guard let parent = before.values[input.original]?.operation else { throw FinanceError.invalid }
             edit = try EntityLedger.correct(before, book:book, id:input.original, parent:parent, minor:input.minor)
         } else if let selection { edit = try before.combine(selection, book: book) }
+        else if let names { edit=try EntityEntry.rename(before,book:journal.bookID,text:names) }
         else if let plans { edit=try EntityEntry.reviseBudgets(before,book:journal.bookID,plans:EntityEntry.plans(plans)) }
         else if let fields { edit = try EntityEntry.revisedBudget(before,journal:journal,fields:fields,cancel:input.original) }
         else { edit = try input.edit(before, journal: journal) }
