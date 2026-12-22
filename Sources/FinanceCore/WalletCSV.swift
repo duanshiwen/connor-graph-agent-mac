@@ -33,6 +33,7 @@ extension StatementCSV {
     }
 
     struct WalletPreview: Sendable {
+        let statusReview:[Int]
         let firstDay, lastDay: String?
         let refunds: [RefundCandidate]
         var totals: String {
@@ -92,6 +93,17 @@ extension StatementCSV {
         var evidence = [BankEvidence]()
         let saved = journal.bankRecords
         var claimed = Set(saved.values.compactMap { $0.target == nil ? nil : $0.wallet })
+        var statuses=[String:String]()
+        var observed=[String:[Int]]()
+        var held=Set<Int>()
+        func track(_ number:String,_ status:String,_ index:Int) {
+            if let previous=statuses[number],previous != status,let lines=observed[number] {
+                if let first=lines.first,!held.contains(first) { held.formUnion(lines) }
+            }
+            if let first=observed[number]?.first,held.contains(first) { held.insert(index) }
+            statuses[number]=status
+            observed[number,default:[]].append(index)
+        }
         var firstDay: String?, lastDay: String?
         var refunds = [String: RefundCandidate]()
         var seenRefunds = Set<String>()
@@ -122,6 +134,13 @@ extension StatementCSV {
             if wallet == .bank {
                 let number = row[1], channel = row[6], order = row[7]
                 if identifier(number) {
+                    track(number,row[8],line)
+                    if row[8] != "成功",let card=channels["银行"] {
+                        let identity=Data("bank:v1:\(sourceAccount):\(card):payment:\(number)".utf8)
+                        let digest=HMAC<SHA256>.authenticationCode(for:identity,using:sourceKey)
+                            .map { String(format:"%02x",$0) }.joined()
+                        if saved[digest] != nil || known[digest] != nil { held.insert(line) }
+                    }
                     if let prior = seenBank[number] {
                         if prior == raw { duplicates.append(line) } else { review.append(line) }
                         continue
@@ -144,11 +163,21 @@ extension StatementCSV {
                     let data = Data("wallet:v1:\(wallet.rawValue):\(sourceAccount):refund:\(order)".utf8)
                     let digest = HMAC<SHA256>.authenticationCode(for: data, using: sourceKey)
                         .map { String(format: "%02x", $0) }.joined()
+                    if known[digest] != nil,!["退款成功","交易成功","已到账"].contains(status) { held.insert(line) }
                     if !seenRefunds.insert(digest).inserted {
                         refunds[digest] = nil
                     } else if row[direction] == "收入", ["退款", "商户退款", "退款到账"].contains(row[1]),
                               ["退款成功", "交易成功", "已到账"].contains(status), known[digest] == nil {
                         refunds[digest] = RefundCandidate(line: line, day: day, amount: amount, key: digest)
+                    }
+                }
+                if row[direction]=="支出",!row[1].contains("退款"),identifier(order) {
+                    track(order,status,line)
+                    if status != success {
+                        let identity=Data("wallet:v1:\(wallet.rawValue):\(sourceAccount):payment:\(order)".utf8)
+                        let digest=HMAC<SHA256>.authenticationCode(for:identity,using:sourceKey)
+                            .map { String(format:"%02x",$0) }.joined()
+                        if known[digest] != nil { held.insert(line) }
                     }
                 }
                 if ["支付失败", "交易失败", "交易关闭", "已关闭"].contains(status) {
@@ -207,10 +236,18 @@ extension StatementCSV {
                 added.append(line)
             }
         }
+        if !held.isEmpty {
+            changes=changes.indices.filter { !held.contains(added[$0]) }.map { changes[$0] }
+            added.removeAll(where:held.contains)
+            duplicates.removeAll(where:held.contains)
+            excluded.removeAll(where:held.contains)
+            evidence.removeAll { held.contains($0.line) }
+            review=Set(review).union(held).sorted()
+        }
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let command = Mutation(requestID: financeID(), bookID: journal.bookID, currency: .CNY, changes: changes)
         let preview = Preview(fileHash: hash, command: command, duplicates: duplicates, invalid: invalid, review: review)
-        return WalletPreview(firstDay: firstDay, lastDay: lastDay, refunds: refunds.values.sorted { $0.line < $1.line },
+        return WalletPreview(statusReview:held.sorted(),firstDay: firstDay, lastDay: lastDay, refunds: refunds.values.sorted { $0.line < $1.line },
                              wallet: wallet, headerLine: header + 1, added: added, excluded: excluded, preview: preview, evidence: evidence)
     }
 }

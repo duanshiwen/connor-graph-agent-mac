@@ -16,6 +16,28 @@ final class WalletTests: XCTestCase {
         try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "csv")))
     }
 
+    func testStatusDisagreementsDoNotConfirmEitherVersion() throws {
+        let header="交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+        func row(_ status:String,_ id:String="x")->String {
+            "2026-01-01 12:00:00,购买,a,b,支出,100,绑定卡,\(status),\(id),m,z\n"
+        }
+        let paid=row("支付成功")
+        var book=sample
+        let initial=try preview(Data((header+paid).utf8),book)
+        _=try book.apply(initial.preview.command,sync:false)
+        for status in ["处理中","交易关闭","支付失败"] {
+            for both in [paid+row(status),row(status)+paid] {
+                let result=try preview(Data((header+both+paid+row("支付成功","other")).utf8),sample)
+                XCTAssertEqual(result.statusReview,[2,3,4])
+                XCTAssertEqual(result.added,[5])
+                XCTAssertEqual(result.total,4)
+            }
+            let changed=try preview(Data((header+row(status)).utf8),book)
+            XCTAssertEqual(changed.statusReview,[2])
+            XCTAssertTrue(changed.preview.command.changes.isEmpty)
+        }
+    }
+
     func testRefundInboxIsSeparateFromExpenses() throws {
         let csv = "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n" +
             "2026-01-03 12:00:00,退款,a,b,收入,30,绑定卡,退款成功,x,m,z\n" +

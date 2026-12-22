@@ -195,6 +195,7 @@ struct WalletReviewView: View {
                 count("异常", rows.preview.invalid)
                 count(rows.wallet == .bank ? "重复或已匹配" : "重复", rows.preview.duplicates)
                 count("待核对", rows.preview.review)
+                if !rows.statusReview.isEmpty { count("状态变化，保留原账待复核",rows.statusReview) }
                 count("跳过", rows.excluded)
                 if let prior = review.previous { Text("此前导入回执 " + prior) }
             }
