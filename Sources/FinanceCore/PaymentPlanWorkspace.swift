@@ -38,6 +38,8 @@ struct PaymentPlanConfirmation: View {
                     if due.id.original != due.due { Text("原定 " + due.id.original) }
                     if let id = due.matched, let tx = journal.ledger.transactions.first(where: { $0.id == id }) {
                         Text(tx.business_date + " · " + (tx.note ?? "") + " · " + id)
+                        if let merchant=tx.privateMerchant { LabeledContent("本机商户",value:merchant) }
+                        if let head=journal.heads[id] { Text("版本 "+head) }
                     }
                 }
             }
@@ -51,6 +53,7 @@ struct PaymentPlanWorkspace: View {
     let device: String
     @State private var funding = ""
     @State private var target = ""
+    @State private var recurringEnd = ""
     @State private var first = ""
     @State private var through = ""
     @State private var amount = ""
@@ -79,6 +82,20 @@ struct PaymentPlanWorkspace: View {
 
     var body: some View {
         List {
+            if let items=try? RecurringExpense.suggestions(in:journal),!items.isEmpty {
+                Section("可能的周期支出") {
+                    Text("核对前三期已有付款和后续日期后再确认。不会另记流水。")
+                    TextField("计划截至 YYYY-MM-DD",text:$recurringEnd)
+                    ForEach(items) { item in
+                        Text(item.merchant+" · "+item.period+" · "+model.money(item.key.minor))
+                        Text(journal.accountLabel(item.key.funding)+" → "+journal.accountLabel(item.key.category))
+                        Button("预览计划 · 下期 "+item.next) {
+                            do { try prepare(item.prepare(in:journal,through:recurringEnd,device:device)) }
+                            catch { model.message="请核对原流水与截止日期，至少覆盖下一期。" }
+                        }.frame(minHeight:48)
+                    }
+                }
+            }
             Section("每月订阅或还款") {
                 Picker("付款账户", selection: $funding) {
                     Text("请选择").tag("")

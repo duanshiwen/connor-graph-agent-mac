@@ -160,6 +160,73 @@ extension FinanceAnalysis {
     }
 }
 
+struct RecurringExpense: Identifiable, Equatable, Sendable {
+    struct Group: Hashable, Sendable {
+        let merchant:Data
+        let funding,category:String
+        let minor:Int64
+    }
+    let key:Group
+    let cadence,next:String
+    let ids,versions:[String]
+    var id:String { ids[0] }
+    var merchant:String { String(decoding:key.merchant,as:UTF8.self) }
+    var period:String { cadence=="weekly" ? "每周" : cadence=="yearly" ? "每年":"每月" }
+
+    static func suggestions(in journal:Journal) throws -> [RecurringExpense] {
+        var blocked=Set(journal.ledger.transactions.compactMap(\.original_tx_id))
+        for plan in (journal.scheduleRequests ?? [:]).keys {
+            guard let previous=try journal.scheduleReview(plan) else { throw FinanceError.corrupt }
+            blocked.formUnion(previous.schedule.occurrences.compactMap(\.matched))
+        }
+        var groups=[Group:[Posting]]()
+        for row in journal.ledger.transactions {
+            guard row.original_tx_id==nil,!blocked.contains(row.id),let merchant=row.privateMerchant,
+                  row.entries.count==2,let expense=row.entries.first(where:{ $0.amount>0 }),
+                  let funding=row.entries.first(where:{ $0.amount<0 }),
+                  journal.ledger.accounts[expense.account] == .expense,journal.ledger.accounts[funding.account] == .asset,
+                  !journal.archived.contains(expense.account),!journal.archived.contains(funding.account) else { continue }
+            let key=Group(merchant:Data(merchant.utf8),funding:funding.account,category:expense.account,minor:expense.amount)
+            groups[key,default:[]].append(row)
+        }
+        var result=[RecurringExpense]()
+        for (key,items) in groups where items.count>=3 {
+            let recent=items.sorted { $0.business_date>$1.business_date }.prefix(4)
+            guard Set(recent.map(\.business_date)).count==recent.count else { continue }
+            let rows=Array(recent.prefix(3).reversed())
+            let start=rows[0].business_date
+            guard let year=Int(start.prefix(4)),year<=9996 else { continue }
+            for cadence in ["weekly","monthly","yearly"] {
+                let through=cadence=="yearly" ? String(year+3)+"-12-31":String(year+1)+"-12-31"
+                let probe=MonthlyPlan(id:"probe",version:"1",anchor:start,through:through,currency:journal.ledger.currency,
+                    minor:key.minor,funding:key.funding,target:key.category,reminderDevice:"local",leadDays:0,recurrence:cadence)
+                let dates=try probe.dates()
+                guard dates.count>=4,Array(dates.prefix(3))==rows.map(\.business_date) else { continue }
+                let versions=rows.compactMap { journal.heads[$0.id] }
+                guard versions.count==3 else { throw FinanceError.corrupt }
+                result.append(Self(key:key,cadence:cadence,next:dates[3],ids:rows.map(\.id),versions:versions))
+                break
+            }
+        }
+        return result.sorted { ($0.next,$0.id)<($1.next,$1.id) }
+    }
+
+    func prepare(in journal:Journal,through:String,device:String) throws -> PaymentSchedule {
+        guard validDate(through),through>=next,try Self.suggestions(in:journal).contains(self),
+              let first=journal.ledger.transactions.first(where:{ $0.id==id }) else { throw FinanceError.stale }
+        let plan=MonthlyPlan(id:financeID(),version:"1",anchor:first.business_date,through:through,
+            currency:journal.ledger.currency,minor:key.minor,funding:key.funding,target:key.category,
+            reminderDevice:device,leadDays:0,recurrence:cadence)
+        var schedule=try PaymentSchedule(plan)
+        guard (4...522).contains(schedule.occurrences.count) else { throw FinanceError.invalid }
+        for (i,tx) in ids.enumerated() {
+            let day=schedule.occurrences[i].id.original
+            try schedule.apply(.match(tx),original:day,in:journal)
+        }
+        return schedule
+    }
+}
+
 struct ScheduledPayment: Codable, Equatable, Sendable {
     let original, operation: String
     let revision: Int

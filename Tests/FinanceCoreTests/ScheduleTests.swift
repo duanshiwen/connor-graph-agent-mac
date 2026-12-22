@@ -42,6 +42,31 @@ struct ScheduleSample: Decodable {
 }
 
 final class ScheduleTests: XCTestCase {
+    func testSeparateMerchantsMatchOnlyConfirmedScheduleVersions() throws {
+        var journal=Journal(currency:.CNY,timezone:"Asia/Shanghai",accounts:["bank":.asset,"food":.expense],liquid:["bank"])
+        for merchant in ["甲","乙"] {
+            for day in ["2024-01-31","2024-02-29","2024-03-31"] {
+                let command=try ManualPosting(kind:.expense,funding:"bank",date:day,
+                    lines:[.init(account:"food",minor:"3800")],privateMerchant:merchant).command(in:journal)
+                _=try journal.apply(command,sync:false)
+            }
+        }
+        let matches=try RecurringExpense.suggestions(in:journal)
+        XCTAssertEqual(matches.count,2)
+        let first=try XCTUnwrap(matches.first { $0.merchant=="甲" })
+        XCTAssertEqual(first.next,"2024-04-30")
+        let schedule=try first.prepare(in:journal,through:"2024-05-31",device:"d")
+        XCTAssertEqual(schedule.occurrences.last?.due,"2024-05-31")
+        XCTAssertEqual(schedule.occurrences.compactMap(\.matched),first.ids)
+        let revision=try journal.scheduleRevision(schedule)
+        XCTAssertEqual(revision.postingHeads.count,3)
+        _=try journal.apply(Mutation(requestID:financeID(),bookID:journal.bookID,currency:.CNY,changes:[],schedule:revision),sync:false)
+        let restored=try journal.verifiedReplay()
+        XCTAssertEqual(try RecurringExpense.suggestions(in:restored).map(\.merchant),["乙"])
+        XCTAssertThrowsError(try first.prepare(in:restored,through:"2024-05-31",device:"d"))
+        XCTAssertEqual(restored.ledger.transactions.count,6)
+    }
+
     func testScheduleAndPaymentShareOneConfirmedVersion() throws {
         let sample = try ScheduleSample.load()
         var journal = Journal(currency: sample.currency, timezone: "Asia/Shanghai",
