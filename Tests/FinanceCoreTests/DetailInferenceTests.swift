@@ -103,7 +103,7 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
         XCTAssertTrue(calls.isEmpty)
     }
     func testReadSendRevocationCancellationLockAndExpiryDiscardLateReplies() async throws {
-        for kind in ["read","send","cancel","lock","expire","cancel-fault","lock-fault"] {
+        for kind in ["read","send","cancel","lock","expire","cancel-fault","lock-fault","task-cancel","task-cancel-fault"] {
             let permission=Permission(),gate=Gate(),clock=Clock()
             let adapter=FinanceService.DetailAdapter(provider:"synthetic provider",isolated:true,permission:{permission.get()},explain:{try await gate.answer($0)})
             let (service,ids)=try make(adapter,clock:clock)
@@ -115,6 +115,7 @@ final class DetailInferenceTests:XCTestCase,@unchecked Sendable {
             case "read","send":permission.revoke(kind)
             case "cancel","cancel-fault":await service.cancelDetailInference(preview)
             case "lock","lock-fault":service.session.revoke();await service.lock()
+            case "task-cancel","task-cancel-fault":work.cancel()
             default:clock.expire()
             }
             await gate.finish(fault:kind.hasSuffix("-fault"))
