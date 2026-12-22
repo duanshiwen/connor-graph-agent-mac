@@ -13,6 +13,7 @@ struct SummaryInferenceView:View {
     @State private var busy=false
     @State private var failed=false
     var body:some View {
+        Group {
         if available {
             Section("汇总隔离推理 · 单独授权") {
                 Text("先授权读取所选区间指标，再预览提供方、临时事实与金额；确认后仅发送一次，不发送流水明细。")
@@ -32,7 +33,7 @@ struct SummaryInferenceView:View {
             .onChange(of:journal.history.count) {_,_ in clear()}
             .onDisappear {clear()}
         }
-        EmptyView().task {available=await service.canExplainSummaries()}
+        }.task {available=await service.canExplainSummaries()}
     }
     private func clear(){generation=UUID();work?.cancel();work=nil;busy=false;failed=false
         if let preview {Task {await service.cancelExplanation(preview)}};preview=nil}
