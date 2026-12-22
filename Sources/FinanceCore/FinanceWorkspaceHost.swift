@@ -45,6 +45,11 @@ package final class FinanceWorkspaceHost {
     }
 
 #if FINANCE_ISOLATED_TESTS
+    private var configureSync:((FinanceService)->FinanceSyncScheduler.Pipeline)?
+    func injectSync(_ factory:@escaping (FinanceService)->FinanceSyncScheduler.Pipeline) {
+        configureSync=factory
+        if let model {model.syncPipeline=factory(model.serviceForIsolatedHost)}
+    }
     func injectBooks(_ loader: @escaping @Sendable (FinanceSession) async throws -> LocalBooks) {
         openBooks = loader
     }
@@ -88,6 +93,9 @@ package final class FinanceWorkspaceHost {
             }
             try attempt.authorized {}
             model = FinanceViewModel(service: service)
+            #if FINANCE_ISOLATED_TESTS
+            model?.syncPipeline=configureSync?(service)
+            #endif
         } catch {
             if session === attempt { revoke() }
             throw error
@@ -124,6 +132,9 @@ package final class FinanceWorkspaceHost {
         }
         try service.session.authorized {}
         model = FinanceViewModel(service: service)
+        #if FINANCE_ISOLATED_TESTS
+        model?.syncPipeline=configureSync?(service)
+        #endif
     }
 
     func backToBooks(_ books: LocalBooks) {

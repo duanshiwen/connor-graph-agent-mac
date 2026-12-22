@@ -1,6 +1,9 @@
 #if canImport(SwiftUI) && canImport(Security)
 import Foundation
 import SwiftUI
+#if FINANCE_ISOLATED_TESTS && canImport(UserNotifications)
+@preconcurrency import UserNotifications
+#endif
 
 @MainActor
 @Observable
@@ -35,6 +38,20 @@ final class FinanceViewModel {
             journal = loaded
             walletEnabled = enabled
             statement = report
+            #if FINANCE_ISOLATED_TESTS && canImport(UserNotifications)
+            // Every successful refresh observes incoming/local plan edits, not
+            // only visits to the plans screen. Revocation never creates alerts.
+            let revision=loaded.history.count
+            if let batch=try? await service.localReminderDates(revision:revision),!locked,!hidden {
+                let center=UNUserNotificationCenter.current()
+                let pending=await center.pendingNotificationRequests()
+                if !locked,!hidden,journal?.history.count==revision {
+                    center.removePendingNotificationRequests(withIdentifiers:pending.map(\.identifier).filter {
+                        $0.hasPrefix(batch.prefix) && batch.requests[$0]==nil
+                    })
+                }
+            }
+            #endif
         } catch { lock() }
     }
 
@@ -358,6 +375,7 @@ final class FinanceViewModel {
     }
     var recoveryBranches: WritableBranches?
     var entityAccess: ImportSendAccess?
+    var serviceForIsolatedHost:FinanceService {service}
     var syncPipeline:FinanceSyncScheduler.Pipeline?
     var syncScheduler:FinanceSyncScheduler?
     func enableScheduledSync(_ enabled:Bool) {
