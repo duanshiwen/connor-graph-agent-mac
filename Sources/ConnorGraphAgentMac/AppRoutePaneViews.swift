@@ -46,8 +46,6 @@ struct CraftListPaneView: View {
                 InteractiveWebListRouteView(model: graph.interactiveWeb)
             case .miniApps:
                 MiniAppListRouteView(model: graph.miniApps)
-            case .finance:
-                CraftSimpleListPane(title: "财务", subtitle: "仅保存在这台 Mac 上", rows: [])
             case .mail:
                 MailListRouteView(model: graph.mail, forwarding: makeListItemForwarding(graph: graph))
             case .knowledgeMarketplace:
@@ -154,8 +152,6 @@ struct CraftDetailPaneView: View {
                     sessions: graph.chat.sessions.allSessions,
                     sessionActions: graph.chatActions.session
                 )
-            case .finance:
-                AppLocalFinanceWorkspace(identity: identityStore)
             case .llmSettings:
                 ConnorSettingsDetailView(graph: graph, identityStore: identityStore)
             }

@@ -23,8 +23,6 @@ let package = Package(
         .package(url: "https://github.com/scinfu/SwiftSoup.git", from: "2.7.5")
     ],
     targets: [
-        .target(name: "FinanceCore"),
-        .testTarget(name: "FinanceCoreTests", dependencies: ["FinanceCore"], resources: [.copy("ledger-v1.json"), .copy("envelope-v1.json"), .copy("scenarios-v1.json"), .copy("operation-digests-v1.json"), .copy("posting-pages-v1.json"), .copy("blob-v1.json"), .copy("original-retirement-v1.json"), .copy("claims-v1.json"), .copy("schedule-v1.json"), .copy("valuation-v1.json"), .copy("receipt-fields-v1.json"), .copy("package-v1.json"), .copy("original-interop-v1.json"), .copy("original-backup-v1.json"), .copy("backup-v1.json"), .copy("workbook-v1.json"), .copy("receipt-pair-v1.json"), .copy("portfolio-fx-v1.json"), .copy("bank-v1.csv"), .copy("wechat-v1.csv"), .copy("alipay-v1.csv"), .copy("interop")]),
         .target(name: "ConnorGraphCore"),
         .target(name: "ConnorGraphMemory", dependencies: ["ConnorGraphCore"]),
         .target(
@@ -43,7 +41,6 @@ let package = Package(
                 "ConnorGraphSearch",
                 "ConnorGraphAgent",
                 "ConnorGraphBase",
-                "FinanceCore",
                 .product(name: "MailCore", package: "MailCoreSPM")
             ],
             resources: [
@@ -60,7 +57,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "ConnorGraphAgentMac",
-            dependencies: ["ConnorGraphAgent", "ConnorGraphStore", "ConnorGraphAppSupport", "FinanceCore"],
+            dependencies: ["ConnorGraphAgent", "ConnorGraphStore", "ConnorGraphAppSupport"],
             exclude: ["Info.plist"],
             resources: [
                 .process("Assets.xcassets"),

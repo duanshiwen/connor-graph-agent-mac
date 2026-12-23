@@ -1,5 +1,0 @@
-{
- "asset":{"id":"80000000-0000-4000-8000-000000000011","kind":"asset","alias":"日常账户","suffix":"0012","day":"2024-02-01","balance":"100000","liquid":true},
- "card":{"id":"80000000-0000-4000-8000-000000000012","kind":"liability","alias":"信用卡","suffix":"1234","day":"2024-02-01","balance":"20000","liquid":false},
- "unknown":{"id":"80000000-0000-4000-8000-000000000013","kind":"asset","alias":"备用金","suffix":"","day":"2024-02-01","balance":null,"liquid":false}
-}

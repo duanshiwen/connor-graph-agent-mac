@@ -815,7 +815,7 @@ public struct AgentToolRegistry: Sendable {
     }
 
     public func execute(_ call: AgentToolCall, context: AgentToolExecutionContext) async throws -> AgentToolResult {
-        guard !call.isReservedFinanceCall else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
+        guard !call.isReservedFinanceCall else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
         guard let tool = registeredTool(named: call.name) else {
             throw AgentToolError.unknownTool(call.name)
         }
@@ -842,7 +842,7 @@ public struct AgentToolRegistry: Sendable {
         }
         var normalizedCall = call
         normalizedCall.argumentsJSON = normalizedJSON
-        guard !normalizedCall.isReservedFinanceCall else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
+        guard !normalizedCall.isReservedFinanceCall else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
         try await tool.preflight(call: normalizedCall, context: context)
         var executionContext = context
         if !context.approvedCapabilities.contains(tool.permission) {
@@ -872,7 +872,7 @@ public struct AgentToolRegistry: Sendable {
         }
         var result = try await tool.execute(arguments: arguments, context: executionContext)
         guard !AgentToolCall.blocksOutput(result.toolName, json: result.contentJSON, text: result.contentText)
-        else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
+        else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
         result.runID = context.runID
         result.sessionID = context.sessionID
         return result

@@ -277,7 +277,6 @@ struct AppRouteViewDependencyTests {
         case .rss: "rss"
         case .interactiveWeb: "interactiveWeb"
         case .miniApps: "miniApps"
-        case .finance: "finance"
         case .knowledgeMarketplace: "knowledgeMarketplace"
         case .llmSettings: "llmSettings"
         }

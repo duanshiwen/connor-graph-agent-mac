@@ -93,7 +93,6 @@ struct CraftPrimarySidebarView: View {
                     }
 
 
-                    SidebarRow(title: "财务", systemImage: "wallet.bifold", count: 0, isSelected: selection == .finance) { select(.finance) }
 
             SidebarRow(title: "知识市场", systemImage: "books.vertical.fill", count: marketplaceCount, isSelected: selection == .knowledgeMarketplace) { select(.knowledgeMarketplace) }
 

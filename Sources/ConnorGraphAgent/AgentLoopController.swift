@@ -1494,7 +1494,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                     yield(.textDelta(AgentTextDeltaEvent(runID: run.id, sessionID: run.sessionID, text: text)), to: continuation, recorder: eventRecorder)
                 case .toolInputDelta(_, let name, _):
                     if AgentToolCall.isFinanceName(name) {
-                        return AgentModelResponse(text: "请在财务工作区处理此请求。", finishReason: .stop)
+                        return AgentModelResponse(text: "财务模块已移除，无法处理此请求。", finishReason: .stop)
                     }
                     sawToolInputDelta = true
                 case .thinkingDelta, .rawProviderEvent:
@@ -1717,7 +1717,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
         continuation: AsyncThrowingStream<AgentEvent, Error>.Continuation
     ) async throws -> [AgentToolBatchResult] {
         guard !calls.contains(where: { $0.isReservedFinanceCall })
-        else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
+        else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
         if canExecuteInParallel(calls) {
             return try await executeToolBatchInParallel(
                 calls: calls,
@@ -1933,7 +1933,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             // Check the result before its error, attachments or callbacks can
             // be projected into ordinary history, including interrupted runs.
             guard !AgentToolCall.blocksOutput(result.toolName, json: result.contentJSON, text: result.contentText)
-            else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
+            else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
             try interactionMailbox(sessionID: run.sessionID)?.record(result)
             try Task.checkCancellation()
             logger.info("Tool completed")
@@ -2078,7 +2078,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             let arguments = try AgentExternalBatchArguments.decode(call.argumentsJSON)
             let calls = arguments.calls
             guard !calls.contains(where: { AgentToolCall.blocksInvocation($0.toolName, json: $0.argumentsJSON) })
-            else { throw AgentToolError.permissionDenied("请在财务工作区处理此请求。") }
+            else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
             let excludedToolNames = Set(arguments.excludedToolNames)
             let conflictingToolNames = Set(calls.map(\.toolName)).intersection(excludedToolNames)
             guard conflictingToolNames.isEmpty else {

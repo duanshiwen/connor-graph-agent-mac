@@ -1,5 +1,4 @@
 import Foundation
-import FinanceCore
 import Observation
 import ConnorGraphCore
 import ConnorGraphAppSupport
@@ -57,14 +56,9 @@ final class MailFeatureModel {
     private(set) var visibleListMessageIDs: Set<MailMessageID> = []
     private(set) var listProjectionRevision: UInt64 = 0
     private(set) var isLoadingNextPage = false
-    @ObservationIgnored private weak var financeSelection: FinanceSelectedMail?
-    var selectedAccountID: MailAccountID? {
-        didSet { if oldValue != selectedAccountID { financeSelection?.revoke() } }
-    }
+    var selectedAccountID: MailAccountID?
     var selectedMailboxID: MailMailboxID?
-    var selectedMessageID: MailMessageID? {
-        didSet { if oldValue != selectedMessageID { financeSelection?.revoke() } }
-    }
+    var selectedMessageID: MailMessageID?
     private(set) var selectedMessageSummary: MailMessageSummary?
     private(set) var navigationTargetID: MailMessageID?
     private(set) var navigationMessage: String?
@@ -242,31 +236,6 @@ final class MailFeatureModel {
             reportFailure("无法更新邮件已读状态：\(error.localizedDescription)")
         }
     }
-    // Called only by an authenticated native host. Never invoke the display
-    // loader here: it can initiate a remote backfill when the body is absent.
-    func selectedLocalFinanceMail(owner: String, epoch: String, sessionID: String) -> FinanceSelectedMail? {
-        financeSelection?.revoke()
-        guard !isShutdown, store != nil, let summary = selectedMessageForDetail(),
-              summary.id == selectedMessageID, summary.accountID == selectedAccountID,
-              let address = presentation.account(id: summary.accountID)?.identities.first?.address.email
-        else { return nil }
-        let selection = FinanceSelectedMail(owner: owner, epoch: epoch, sessionID: sessionID,
-                                            mailbox: address, sender: summary.from.email, date: summary.date) { [weak self] in
-            guard let self, !self.isShutdown, let store = self.store,
-                  self.selectedMessageID == summary.id, self.selectedAccountID == summary.accountID,
-                  let detail = try await store.message(id: summary.id),
-                  !self.isShutdown, self.selectedMessageID == summary.id, self.selectedAccountID == summary.accountID,
-                  detail.id == summary.id, detail.summary == summary,
-                  let body = detail.body, body.omittedReason == nil, let plain = body.plainText,
-                  !plain.wasTruncated, plain.mimeType.lowercased().split(separator: ";").first == "text/plain",
-                  plain.byteCount == plain.text.utf8.count, plain.byteCount <= (1 << 20)
-            else { throw ModelError.storeUnavailable }
-            return plain.text
-        }
-        financeSelection = selection
-        return selection
-    }
-
     func selectedMessageForDetail() -> MailMessageSummary? {
         if let message = listPresentation.message(id: selectedMessageID) { return message }
         return selectedMessageSummary?.id == selectedMessageID ? selectedMessageSummary : nil
@@ -434,7 +403,7 @@ final class MailFeatureModel {
 
     func waitForPendingOperations() async { while !ownedTasks.isEmpty { for task in Array(ownedTasks.values) { await task.value } } }
     func shutdown(notificationCenter: NotificationCenter = .default) {
-        guard !isShutdown else { return }; isShutdown = true; financeSelection?.revoke(); reloadGeneration &+= 1
+        guard !isShutdown else { return }; isShutdown = true; reloadGeneration &+= 1
         if let cacheObserver { notificationCenter.removeObserver(cacheObserver); self.cacheObserver = nil }
         for task in ownedTasks.values { task.cancel() }; ownedTasks.removeAll()
         cacheReloadTask?.cancel()

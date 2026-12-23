@@ -390,7 +390,6 @@ struct AppShellView: View {
                             workspaceEntry(.contacts, "人际关系", "person.2")
                             workspaceEntry(.calendar, "日历", "calendar")
                             workspaceEntry(.rss, "RSS 阅读", "dot.radiowaves.left.and.right")
-                            workspaceEntry(.finance, "财务", "wallet.bifold")
                             workspaceEntry(.knowledgeMarketplace, "知识市场", "books.vertical")
                             workspaceEntry(.scheduledTasks, "定时任务", "clock")
                             workspaceEntry(.interactiveWeb, "互动网页", "globe")
