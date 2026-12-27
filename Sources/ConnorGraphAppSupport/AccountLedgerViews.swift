@@ -57,7 +57,7 @@ private let ledgerOperationHeight: CGFloat = 48
     private var accountList: some View {
         VStack(alignment: .leading,spacing: 8) {
             Button("新增账户") { model.form = "account"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            ForEach(model.accounts.filter { ["asset","liability"].contains(ledgerText($0,"accountType")) },id: \.ledgerID) { account in Button { model.showAccount(ledgerText(account,"id")) } label: { Text(ledgerText(account,"name") + (account["openingKnown"] == .bool(true) ? "" : " · 期初未知")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
+            ForEach(model.accounts.filter { ["asset","liability"].contains(ledgerText($0,"accountType")) },id: \.ledgerID) { account in Button { model.showAccount(ledgerText(account,"id")) } label: { Text(ledgerText(account,"name") + (account["archived"] == .bool(true) ? " · 已归档" : "") + (account["openingKnown"] == .bool(true) ? "" : " · 期初未知")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
         }
     }
     private var conflictList: some View {
@@ -153,7 +153,15 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if case .object(let balances)? = model.summary[known ? "balances" : "unknownOpeningMovements"] { Text((known ? "账面余额：" : "已录入变动：") + ledgerMoney(ledgerText(balances,ledgerText(account,"id")),model.currency) + " " + model.currency).font(.title3) } else { Text("账面余额读取中。") }
             if account["openingKnown"] != .bool(true) { Text("期初未知，已录入变动不代表余额，也不计入已知资产小计。") }
             if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("存在待核对流水，余额覆盖不完整。") }
-            if ledgerText(account,"id") != (model.selectedBookID ?? "") + "_receivable" { Button("核对余额") { model.form = "reconcile"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
+            if ledgerText(account,"id") != (model.selectedBookID ?? "") + "_receivable" {
+                let archived = account["archived"] == .bool(true)
+                if !archived { Button("核对余额") { model.form = "reconcile"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
+                Text("归档保留历史流水与余额，新的记账不能再选择该账户。")
+                Button(archived ? "重新启用账户" : "归档账户") {
+                    let owner = model.dataScope; let book = model.selectedBookID ?? ""; let id = ledgerText(account,"id"); let revision = ledgerText(account,"revisionId"); let request = UUID().uuidString
+                    Task { guard model.runtime.scope == owner, model.selectedBookID == book else { return }; if await model.perform({ service in guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try service.setAccountArchived(bookID: book,accountID: id,archived: !archived,expectedRevision: revision,requestID: request) }), model.selectedBookID == book, model.selectedAccountID == id { model.showAccount(id) } }
+                }.disabled(model.saving).frame(minHeight: ledgerOperationHeight)
+            }
             ForEach(Array(model.reports.filter { ledgerText($0,"kind") == "reconciliation" && ledgerText($0,"accountId") == ledgerText(account,"id") }.sorted { ledgerText($0,"businessDate") + ledgerText($0,"recordedAt") > ledgerText($1,"businessDate") + ledgerText($1,"recordedAt") }.prefix(5)),id: \.ledgerID) { report in Text("核对 " + ledgerText(report,"businessDate") + " · " + ledgerReconciliationStatus(report) + " · 记录 " + ledgerText(report,"id")) }
             Text("来源记录：" + ledgerText(account,"id")).textSelection(.enabled)
         } else { Text("账户已变化，请返回列表重新选择。") }
@@ -199,8 +207,8 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             } else {
                 Picker("类型", selection: $transactionKind) { Text("支出").tag("expense"); Text("收入").tag("income"); Text("转账").tag("transfer"); Text("还款").tag("repayment"); Text("退款").tag("refund") }
                 TextField("金额（" + model.currency + "）", text: $amount); TextField("日期 yyyy-MM-dd", text: $date); TextField("备注", text: $note)
-                Picker("资金来源 / 贷方", selection: $from) { Text("请选择").tag(""); ForEach(model.accounts, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }
-                Picker("资金去向 / 借方", selection: $to) { Text("请选择").tag(""); ForEach(model.accounts, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }
+                Picker("资金来源 / 贷方", selection: $from) { Text("请选择").tag(""); ForEach(model.accounts.filter { $0["archived"] != .bool(true) }, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }
+                Picker("资金去向 / 借方", selection: $to) { Text("请选择").tag(""); ForEach(model.accounts.filter { $0["archived"] != .bool(true) }, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }
                 if transactionKind == "refund" { TextField("原消费记录ID", text: $original) }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }

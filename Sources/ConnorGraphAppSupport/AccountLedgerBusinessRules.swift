@@ -38,7 +38,8 @@ enum AccountLedgerBusinessRules {
         if kind == "opening", let prior, text(prior,"kind") != "opening" { throw AccountLedgerError.invalid("普通流水不能更改为期初。") }
         for entry in try entries(value) {
             let accountID = text(entry,"accountId")
-            guard let account = map[accountID], account["archived"] != .bool(true) else { throw AccountLedgerError.invalid("账户不存在、不属于当前账本或已归档。") }
+            guard let account = map[accountID] else { throw AccountLedgerError.invalid("账户不存在、不属于当前账本或已归档。") }
+            if account["archived"] == .bool(true) { guard voided, let prior, try basis(prior) == basis(value) else { throw AccountLedgerError.invalid("账户已归档。") } }
             let opened = text(account,"openingDate"); guard opened.isEmpty || date >= opened else { throw AccountLedgerError.invalid("流水早于账户开通日期。") }
             let type = text(account,"accountType"); let positive = try AccountLedgerContract.minor(text(entry,"amountMinor")) > 0
             let valid = entryAllowed(kind: kind,type: type,positive: positive,account: accountID,book: book)

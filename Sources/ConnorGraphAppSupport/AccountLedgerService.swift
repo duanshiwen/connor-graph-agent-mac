@@ -33,6 +33,14 @@ public final class AccountLedgerService: @unchecked Sendable {
         var value = AccountLedgerContract.newRecord(id: id, bookID: bookID); value["kind"] = .string(kind); value["businessDate"] = .string(date); value["note"] = .string(note)
         value["entries"] = .array(entries.map { .object(["accountId": .string($0.0), "amountMinor": .string($0.1)]) }); return value
     }
+    @discardableResult public func setAccountArchived(bookID: String, accountID: String, archived: Bool, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        _ = try book(bookID)
+        guard var value = try store.get(collection: "finance_accounts",id: accountID), text(value,"bookId") == bookID, ["asset","liability"].contains(text(value,"accountType")), accountID != bookID + "_receivable" else { throw AccountLedgerError.invalid("只能归档当前账本的资金账户。") }
+        let revision = "rev_account_" + key(requestID)
+        if text(value,"revisionId") == revision { guard text(value,"parentRevisionId") == expectedRevision, flag(value,"archived") == archived else { throw AccountLedgerError.invalid("请求内容已改变。") }; return value }
+        guard text(value,"revisionId") == expectedRevision else { throw AccountLedgerError.invalid("记录已变化，请重新核对。") }
+        value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["archived"] = .bool(archived); try store.save(collection: "finance_accounts",value: value,requestID: requestID); return value
+    }
     @discardableResult public func createAccount(bookID: String, name: String, type: String, openingMinor: String?, date: String, requestID: String) throws -> [String: ConnorJSONValue] {
         _ = try book(bookID); guard ["asset", "liability"].contains(type) else { throw AccountLedgerError.invalid("资金账户类型无效。") }
         let id = "account_" + key(requestID)

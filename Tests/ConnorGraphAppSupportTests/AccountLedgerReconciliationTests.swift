@@ -4,6 +4,24 @@ import Testing
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func archivedAccountKeepsTotalsAndCanVoidExistingPostings() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-archive-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AccountLedgerStore(url: root.appendingPathComponent("ledger.sqlite"),owner: { "test" }); let s = AccountLedgerService(store: store)
+        let b = AccountLedgerContract.text(try s.createBook(name: "个人",currency: "CNY",timeZone: "Asia/Shanghai",requestID: "book"),"id")
+        let a = try s.createAccount(bookID: b,name: "银行",type: "asset",openingMinor: "100000",date: "2026-01-01",requestID: "bank"); let id = AccountLedgerContract.text(a,"id"); let revision = AccountLedgerContract.text(a,"revisionId")
+        let expense = try s.record(bookID: b,kind: "expense",amount: "10",from: id,to: b + "_expense",date: "2026-01-02",note: "消费",requestID: "expense")
+        let archived = try s.setAccountArchived(bookID: b,accountID: id,archived: true,expectedRevision: revision,requestID: "archive")
+        #expect(try s.setAccountArchived(bookID: b,accountID: id,archived: true,expectedRevision: revision,requestID: "archive") == archived)
+        let summary = try s.summary(bookID: b,from: "2026-01-01",toExclusive: "2026-02-01"); #expect(summary["netAssetsMinor"] == .string("99000")); #expect(summary["expenseMinor"] == .string("1000")); #expect(summary["pendingTransactionCount"] == .number(0))
+        #expect(throws: AccountLedgerError.self) { try s.record(bookID: b,kind: "expense",amount: "1",from: id,to: b + "_expense",date: "2026-01-03",note: "新消费",requestID: "new") }
+        try s.void(id: AccountLedgerContract.text(expense,"id"),expectedRevision: AccountLedgerContract.text(expense,"revisionId"),requestID: "void")
+        #expect(try s.summary(bookID: b,from: "2026-01-01",toExclusive: "2026-02-01")["netAssetsMinor"] == .string("100000"))
+        #expect(throws: AccountLedgerError.self) { try s.setAccountArchived(bookID: b,accountID: id,archived: false,expectedRevision: revision,requestID: "stale") }
+        try s.setAccountArchived(bookID: b,accountID: id,archived: false,expectedRevision: AccountLedgerContract.text(archived,"revisionId"),requestID: "unarchive")
+        try s.record(bookID: b,kind: "income",amount: "1",from: b + "_income",to: id,date: "2026-01-04",note: "收入",requestID: "income")
+        #expect(try s.summary(bookID: b,from: "2026-01-01",toExclusive: "2026-02-01")["netAssetsMinor"] == .string("100100"))
+    }
     @Test func canonicalDigestMatchesOtherClients() throws {
         let book: [String: ConnorJSONValue] = ["id": .string("book"),"revisionId": .string("book_revision")]
         let bank: [String: ConnorJSONValue] = ["id": .string("bank"),"bookId": .string("book"),"revisionId": .string("account_revision"),"accountType": .string("asset"),"openingKnown": .bool(true)]
