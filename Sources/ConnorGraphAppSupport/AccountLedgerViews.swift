@@ -112,15 +112,16 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         }.padding(24).frame(maxWidth: 960,alignment: .leading).frame(maxWidth: .infinity,alignment: .topLeading) }
         .onChange(of: model.selectedBookID) { _, _ in pendingVoid = nil; pendingResolution = nil }
         .onChange(of: model.dataScope) { _, _ in pendingVoid = nil; pendingResolution = nil }
-        .confirmationDialog("撤销这笔流水？",isPresented: Binding(get: { pendingVoid != nil },set: { if !$0 { pendingVoid = nil } })) {
+        .confirmationDialog(ledgerText(pendingVoid,"kind") == "opening" ? "撤销未采用的期初候选？" : "撤销这笔流水？",isPresented: Binding(get: { pendingVoid != nil },set: { if !$0 { pendingVoid = nil } })) {
             if let tx = pendingVoid {
-                Button("撤销流水",role: .destructive) {
+                Button(ledgerText(tx,"kind") == "opening" ? "撤销候选" : "撤销流水",role: .destructive) {
+                    let opening = ledgerText(tx,"kind") == "opening"
                     let id = ledgerText(tx,"id"); let revision = ledgerText(tx,"revisionId"); let request = UUID().uuidString; let owner = pendingVoidScope; let book = pendingVoidBook
-                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.void(id: id,expectedRevision: revision,requestID: request) }) { model.back() }; pendingVoid = nil }
+                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; if opening { try $0.discardOpeningCandidate(bookID: book ?? "",id: id,expectedRevision: revision,requestID: request) } else { try $0.void(id: id,expectedRevision: revision,requestID: request) } }) { model.back() }; pendingVoid = nil }
                 }
             }
             Button("保留",role: .cancel) { pendingVoid = nil }
-        } message: { Text("撤销后不再计入汇总，变更历史仍然保留。") }
+        } message: { Text(ledgerText(pendingVoid,"kind") == "opening" ? "保留候选原记录和修订历史，不改动账户已采用的期初。" : "撤销后不再计入汇总，变更历史仍然保留。") }
         .confirmationDialog("采用已核对的版本？",isPresented: Binding(get: { pendingResolution != nil },set: { if !$0 { pendingResolution = nil } })) {
             if let choice = pendingResolution, case .number(let version)? = choice.conflict["version"], let expected = Int64(exactly: version) {
                 Button(choice.keepLocal ? "保留本机版本" : "采用云端版本") {
@@ -151,7 +152,10 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note"))
             if case .array(let entries)? = tx["entries"] { ForEach(Array(entries.enumerated()),id: \.offset) { _, value in if case .object(let entry) = value { Text(ledgerText(model.accounts.first { ledgerText($0,"id") == ledgerText(entry,"accountId") },"name") + "  " + ledgerMoney(ledgerText(entry,"amountMinor"),model.currency)) } } }
             Text("来源记录：" + ledgerText(tx,"id")).textSelection(.enabled)
-            Button("撤销流水",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight).disabled(tx["voided"] == .bool(true))
+            if ledgerText(tx,"kind") == "opening" {
+                if model.canDiscardOpeningCandidate(tx) { Button("撤销未采用的期初候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
+                else { Text("已采用的期初保留不改写；未采用候选须先完成账户版本核对。") }
+            } else { Button("撤销流水",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight).disabled(tx["voided"] == .bool(true)) }
         } else { Text("流水已变更或删除，请返回列表重新选择。") }
     }
     @ViewBuilder private var accountContent: some View {

@@ -1,6 +1,20 @@
 import Foundation
 
 enum AccountLedgerBusinessRules {
+    static func canDiscardOpening(_ value: [String: ConnorJSONValue], accounts: [[String: ConnorJSONValue]], includeVoided: Bool = false) -> Bool {
+        let book = text(value,"bookId"); let id = text(value,"id")
+        guard text(value,"kind") == "opening", includeVoided || value["voided"] != .bool(true), let entries = try? entries(value), entries.count == 2, !accounts.contains(where: { text($0,"openingTransactionId") == id }) else { return false }
+        let funding = entries.filter { text($0,"accountId") != book + "_opening" }; guard funding.count == 1 else { return false }
+        return accounts.contains { text($0,"id") == book + "_opening" && text($0,"bookId") == book && text($0,"accountType") == "equity" } && accounts.contains { text($0,"id") == text(funding[0],"accountId") && text($0,"bookId") == book && ["asset","liability"].contains(text($0,"accountType")) && text($0,"id") != book + "_receivable" && $0["openingKnown"] == .bool(true) }
+    }
+    static func validateOpeningDiscardContext(_ value: [String: ConnorJSONValue], conflicts: [[String: ConnorJSONValue]]) throws {
+        if text(value,"kind") == "opening", value["voided"] == .bool(true), conflicts.contains(where: { ["finance_books","finance_accounts"].contains(text($0,"collection")) }) { throw AccountLedgerError.invalid("请先核对账本和账户版本，再处置期初候选。") }
+    }
+    private static func unchangedOpening(_ value: [String: ConnorJSONValue], _ prior: [String: ConnorJSONValue]) -> Bool {
+        var before = prior; var after = value
+        for key in ["revisionId","parentRevisionId","voided"] { before.removeValue(forKey: key); after.removeValue(forKey: key) }
+        return before == after
+    }
     private static func text(_ value: [String: ConnorJSONValue], _ key: String) -> String { AccountLedgerContract.text(value,key) }
     static func validateAccount(_ value: [String: ConnorJSONValue], old: [String: ConnorJSONValue], transactions: [[String: ConnorJSONValue]]) throws {
         guard text(value,"bookId") == text(old,"bookId"), text(value,"accountType") == text(old,"accountType") else { throw AccountLedgerError.invalid("不能更换账户所属账本或类型。") }
@@ -48,6 +62,7 @@ enum AccountLedgerBusinessRules {
         let linked = transactions.contains { text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }
         let voided = value["voided"] == .bool(true)
         if linked && (voided || prior == nil || ["kind","businessDate","entries"].contains(where: { prior?[$0] != value[$0] })) { throw AccountLedgerError.invalid("请先撤销关联退款，再更正原消费金额、日期或账户。") }
+        if voided, let prior, canDiscardOpening(prior,accounts: accounts,includeVoided: true), unchangedOpening(value,prior) { return }
         if let prior, text(prior,"kind") == "opening", prior != value { throw AccountLedgerError.invalid("期初须通过账户核对调整。") }
         if kind == "opening", let prior, text(prior,"kind") != "opening" { throw AccountLedgerError.invalid("普通流水不能更改为期初。") }
         if kind == "opening" {

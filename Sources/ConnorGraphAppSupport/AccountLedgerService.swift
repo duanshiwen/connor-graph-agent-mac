@@ -2,6 +2,25 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    public func canDiscardOpeningCandidate(bookID: String, id: String) throws -> Bool {
+        return try store.inContext {
+            guard let value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { return false }
+            let accounts = try store.list(collection: "finance_accounts",bookID: bookID); let conflicts = try store.conflicts(bookID: bookID)
+            return AccountLedgerBusinessRules.canDiscardOpening(value,accounts: accounts) && !conflicts.contains { ["finance_books","finance_accounts"].contains(text($0,"collection")) || text($0,"id") == id }
+        }
+    }
+    @discardableResult public func discardOpeningCandidate(bookID: String, id: String, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        return try store.inContext {
+            return try store.transaction {
+                guard var value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { throw AccountLedgerError.invalid("找不到当前账本的期初候选。") }
+                let revision = "rev_discard_opening_" + key(requestID)
+                if text(value,"revisionId") == revision, text(value,"parentRevisionId") == expectedRevision, value["voided"] == .bool(true) { return value }
+                guard text(value,"revisionId") == expectedRevision, try canDiscardOpeningCandidate(bookID: bookID,id: id) else { throw AccountLedgerError.invalid("期初已采用、依赖未齐备或版本待核对，请重新核对账户。") }
+                value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["voided"] = .bool(true)
+                try store.save(collection: "finance_transactions",value: value,requestID: requestID); return value
+            }
+        }
+    }
     public let store: AccountLedgerStore
     public init(store: AccountLedgerStore) { self.store = store }
     private func text(_ value: [String: ConnorJSONValue], _ key: String) -> String { AccountLedgerContract.text(value, key) }

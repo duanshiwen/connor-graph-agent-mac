@@ -14,6 +14,34 @@ private final class LedgerTestIdentity: @unchecked Sendable {
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func competingOpeningCanBeDiscardedAfterAccountReview() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-candidate-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = AccountLedgerService(store: try AccountLedgerStore(url: root.appendingPathComponent("a.sqlite"),owner: { "alice" }))
+        let b = AccountLedgerService(store: try AccountLedgerStore(url: root.appendingPathComponent("b.sqlite"),owner: { "alice" }))
+        let book = AccountLedgerContract.text(try a.createBook(name: "个人",currency: "CNY",timeZone: "Asia/Shanghai",requestID: "book"),"id")
+        for row in try a.store.syncRecords() {
+            try b.store.applyRemote(collection: row.collection,id: row.id,value: row.value,deleted: row.deleted,version: 1)
+            try a.store.acknowledge(collection: row.collection,id: row.id,revisionID: row.revisionID)
+        }
+        let account = book + "_cash"; let old = try #require(a.store.get(collection: "finance_accounts",id: account)); let revision = AccountLedgerContract.text(old,"revisionId")
+        let adopted = try a.completeOpening(bookID: book,accountID: account,openingMinor: "100000",date: "2026-01-02",expectedRevision: revision,requestID: "opening-a")
+        let remote = try b.completeOpening(bookID: book,accountID: account,openingMinor: "200000",date: "2026-01-01",expectedRevision: revision,requestID: "opening-b")
+        let candidateID = AccountLedgerContract.text(remote,"openingTransactionId"); let candidate = try #require(b.store.get(collection: "finance_transactions",id: candidateID))
+        try a.store.applyRemote(collection: "finance_transactions",id: candidateID,value: candidate,deleted: false,version: 2)
+        try a.store.applyRemote(collection: "finance_accounts",id: account,value: remote,deleted: false,version: 2)
+        #expect(try !a.canDiscardOpeningCandidate(bookID: book,id: candidateID))
+        try a.store.resolve(collection: "finance_accounts",id: account,expectedVersion: 2,keepLocal: true,requestID: "choose-a")
+        #expect(try a.canDiscardOpeningCandidate(bookID: book,id: candidateID))
+        #expect(try !a.canDiscardOpeningCandidate(bookID: book,id: AccountLedgerContract.text(adopted,"openingTransactionId")))
+        var forged = candidate; forged["revisionId"] = .string("forged"); forged["parentRevisionId"] = candidate["revisionId"]; forged["voided"] = .bool(true); forged["note"] = .string("改写原件")
+        #expect(throws: AccountLedgerError.self) { try a.store.save(collection: "finance_transactions",value: forged,requestID: "forged") }
+        let discarded = try a.discardOpeningCandidate(bookID: book,id: candidateID,expectedRevision: AccountLedgerContract.text(candidate,"revisionId"),requestID: "discard")
+        #expect(try a.discardOpeningCandidate(bookID: book,id: candidateID,expectedRevision: AccountLedgerContract.text(candidate,"revisionId"),requestID: "discard") == discarded)
+        let summary = try a.summary(bookID: book,from: "2026-01-01",toExclusive: "2026-02-01")
+        #expect(summary["netAssetsMinor"] == .string("100000")); #expect(summary["pendingTransactionIds"] == .array([]))
+        #expect(try a.store.history(collection: "finance_transactions",id: candidateID).count == 2)
+    }
     @Test func ordinaryToolsRequireTheOriginalRuntimeContext() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-run-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
