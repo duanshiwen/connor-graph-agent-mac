@@ -1,0 +1,187 @@
+{
+  "book": {
+    "schemaVersion": 2,
+    "id": "book",
+    "bookId": "book",
+    "revisionId": "book_revision",
+    "name": "个人",
+    "currency": "CNY",
+    "timeZone": "Asia/Shanghai"
+  },
+  "draft": {
+    "schemaVersion": 2,
+    "id": "import_draft_111111111111111111111111",
+    "bookId": "book",
+    "revisionId": "draft_revision",
+    "kind": "csv_draft",
+    "state": "draft",
+    "sourceType": "delimited_text",
+    "sourceName": "核对.csv",
+    "textSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "delimiter": ",",
+    "headers": [
+      "日期",
+      "金额",
+      "备注"
+    ],
+    "rowCount": 6,
+    "originalAvailability": "not_saved"
+  },
+  "sources": [
+    {
+      "schemaVersion": 2,
+      "id": "import_row_111111111111111111111111_1",
+      "bookId": "book",
+      "revisionId": "row_revision_1",
+      "kind": "csv_row",
+      "batchId": "import_draft_111111111111111111111111",
+      "rowIndex": 1,
+      "startLine": 2,
+      "cells": [
+        "2026-01-01",
+        " 38.00 ",
+        " =1+1 "
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_row_111111111111111111111111_2",
+      "bookId": "book",
+      "revisionId": "row_revision_2",
+      "kind": "csv_row",
+      "batchId": "import_draft_111111111111111111111111",
+      "rowIndex": 2,
+      "startLine": 3,
+      "cells": [
+        "2026-01-02",
+        "10",
+        "第一杯"
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_row_111111111111111111111111_3",
+      "bookId": "book",
+      "revisionId": "row_revision_3",
+      "kind": "csv_row",
+      "batchId": "import_draft_111111111111111111111111",
+      "rowIndex": 3,
+      "startLine": 4,
+      "cells": [
+        "2026-01-02",
+        "10",
+        "第二杯"
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_row_111111111111111111111111_4",
+      "bookId": "book",
+      "revisionId": "row_revision_4",
+      "kind": "csv_row",
+      "batchId": "import_draft_111111111111111111111111",
+      "rowIndex": 4,
+      "startLine": 5,
+      "cells": [
+        "2026-02-30",
+        "3",
+        "错日期"
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_row_111111111111111111111111_5",
+      "bookId": "book",
+      "revisionId": "row_revision_5",
+      "kind": "csv_row",
+      "batchId": "import_draft_111111111111111111111111",
+      "rowIndex": 5,
+      "startLine": 6,
+      "cells": [
+        "2026-01-03",
+        "0.01",
+        "é和é"
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_row_111111111111111111111111_6",
+      "bookId": "book",
+      "revisionId": "row_revision_6",
+      "kind": "csv_row",
+      "batchId": "import_draft_111111111111111111111111",
+      "rowIndex": 6,
+      "startLine": 7,
+      "cells": [
+        ""
+      ],
+      "parseError": "column_count"
+    }
+  ],
+  "accounts": [
+    {
+      "schemaVersion": 2,
+      "id": "cash",
+      "bookId": "book",
+      "revisionId": "cash_revision",
+      "name": "现金",
+      "accountType": "asset",
+      "openingKnown": false
+    },
+    {
+      "schemaVersion": 2,
+      "id": "expense",
+      "bookId": "book",
+      "revisionId": "expense_revision",
+      "name": "餐饮",
+      "accountType": "expense",
+      "openingKnown": true
+    }
+  ],
+  "transactions": [
+    {
+      "schemaVersion": 2,
+      "id": "tx",
+      "bookId": "book",
+      "revisionId": "tx_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-01",
+      "note": "原消费",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "3800"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-3800"
+        }
+      ]
+    }
+  ],
+  "conflicts": [],
+  "mapping": {
+    "dateColumn": 0,
+    "amountColumn": 1,
+    "noteColumn": 2,
+    "kind": "expense",
+    "fromAccountId": "cash",
+    "toAccountId": "expense"
+  },
+  "expectedBasis": "644c6f1d993f4799fa19fe5eeb969835c3bcd7e8a6a5601d4486118ce35953cf",
+  "expectedStatuses": [
+    "review",
+    "review",
+    "review",
+    "error",
+    "new",
+    "error"
+  ],
+  "expectedCounts": {
+    "new": 1,
+    "linked": 0,
+    "skip": 0,
+    "review": 3,
+    "error": 2
+  }
+}

@@ -2,6 +2,14 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    public func previewCSVMapping(bookID: String, id: String, mapping: [String: ConnorJSONValue], offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
+        try store.inContext {
+            try store.transaction {
+                let book = try self.book(bookID); let raw = try importDraftPreview(bookID: bookID,id: id)
+                return try AccountLedgerCSVMapping.preview(book: book,raw: raw,sources: store.list(collection: "finance_sources",bookID: bookID),accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID),mapping: mapping,offset: offset,limit: limit)
+            }
+        }
+    }
     @discardableResult public func stageCSVDraft(bookID: String, sourceName: String, content: String, delimiter: String, requestID: String) throws -> [String: ConnorJSONValue] {
         try store.inContext {
             _ = try book(bookID); guard delimiter.utf8.count == 1, let separator = delimiter.utf8.first else { throw AccountLedgerError.invalid("请选择一种分隔符。") }
