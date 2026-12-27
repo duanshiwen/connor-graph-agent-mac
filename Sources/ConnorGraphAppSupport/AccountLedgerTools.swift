@@ -1,0 +1,59 @@
+import Foundation
+import CryptoKit
+import ConnorGraphAgent
+
+public struct AccountLedgerQueryTool: AgentTool {
+    public let name = "ledger_query"
+    public let description = "查询财务账本、账户、流水、修订历史或精确收支汇总。普通会话直接可用，金额为最小单位字符串。先列账本和账户获取ID；列表最多返回200条。"
+    public let permission: AgentPermissionCapability = .readGraph
+    public let inputSchema = AgentToolInputSchema.closedObject(properties: [
+        "action": .stringEnumeration(values: ["list", "get", "history", "summary"], description: "查询动作"),
+        "collection": .string(description: "finance_books/accounts/transactions 等新版集合"), "bookId": .string(description: "账本ID"), "id": .string(description: "对象ID"),
+        "from": .string(description: "含起日 yyyy-MM-dd"), "toExclusive": .string(description: "不含止日 yyyy-MM-dd")
+    ], required: ["action"])
+    private let service: AccountLedgerService
+    public init(service: AccountLedgerService) { self.service = service }
+    public func execute(arguments: AgentToolArguments, context: AgentToolExecutionContext) async throws -> AgentToolResult {
+        let collection = arguments.string("collection") ?? "finance_books"; let id = arguments.string("id") ?? ""; let bookID = arguments.string("bookId").flatMap { $0.isEmpty ? nil : $0 }
+        guard AccountLedgerContract.collections.contains(collection) else { throw AgentToolError.invalidArguments("未知账务集合。") }
+        let value: ConnorJSONValue
+        switch arguments.string("action") {
+        case "list": value = .array(try service.store.list(collection: collection, bookID: bookID).prefix(200).map(ConnorJSONValue.object))
+        case "get": value = try service.store.get(collection: collection, id: id).map(ConnorJSONValue.object) ?? .null
+        case "history": value = .array(try service.store.history(collection: collection, id: id).map(ConnorJSONValue.object))
+        case "summary": value = .object(try service.summary(bookID: bookID ?? "", from: arguments.string("from") ?? "", toExclusive: arguments.string("toExclusive") ?? ""))
+        default: throw AgentToolError.invalidArguments("未知财务查询动作。")
+        }
+        let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        return AgentToolResult(toolCallID: context.toolCallID, toolName: name, contentText: json, contentJSON: json)
+    }
+}
+public struct AccountLedgerWriteTool: AgentTool {
+    public let name = "ledger_write"
+    public let description = "按用户明确指令创建财务账本、账户，记录支出/收入/转账/退款/还款，更正或撤销流水。无需先进入财务页面。缺字段先补问；requestId稳定且重试复用。fromAccountId贷方、toAccountId借方；微信渠道不是资金账户。"
+    public let permission: AgentPermissionCapability = .mutateSessionStatus
+    public let inputSchema = AgentToolInputSchema.closedObject(properties: [
+        "action": .stringEnumeration(values: ["create_book", "create_account", "record", "amend", "void"], description: "财务操作"), "requestId": .string(description: "稳定请求ID"), "bookId": .string(description: "账本ID"), "name": .string(description: "名称"), "currency": .string(description: "CNY/USD/HKD/EUR/JPY"), "timeZone": .string(description: "IANA账本时区"), "accountType": .string(description: "asset/liability"), "openingMinor": .nullable(.string(description: "最小单位期初，null为未知")), "kind": .string(description: "expense/income/transfer/refund/repayment/claim"), "amount": .string(description: "十进制金额"), "fromAccountId": .string(description: "贷方账户"), "toAccountId": .string(description: "借方账户"), "date": .string(description: "yyyy-MM-dd"), "note": .string(description: "备注"), "originalTransactionId": .string(description: "退款原消费ID"), "id": .string(description: "流水ID"), "expectedRevisionId": .string(description: "所核对版本"), "transaction": .object(properties: [:], required: [])
+    ], required: ["action", "requestId"])
+    private let service: AccountLedgerService
+    public init(service: AccountLedgerService) { self.service = service }
+    public func execute(arguments: AgentToolArguments, context: AgentToolExecutionContext) async throws -> AgentToolResult {
+        func text(_ key: String, _ fallback: String = "") -> String { arguments.string(key) ?? fallback }
+        let request = text("requestId"); guard !request.isEmpty else { throw AgentToolError.invalidArguments("缺少请求ID。") }
+        let value: [String: ConnorJSONValue]
+        switch text("action") {
+        case "create_book": value = try service.createBook(name: text("name"), currency: text("currency", "CNY"), timeZone: text("timeZone", "Asia/Shanghai"), requestID: request)
+        case "create_account": value = try service.createAccount(bookID: text("bookId"), name: text("name"), type: text("accountType"), openingMinor: arguments.string("openingMinor"), date: text("date"), requestID: request)
+        case "record": value = try service.record(bookID: text("bookId"), kind: text("kind"), amount: text("amount"), from: text("fromAccountId"), to: text("toAccountId"), date: text("date"), note: text("note"), requestID: request, originalID: arguments.string("originalTransactionId"))
+        case "amend":
+            let root = try JSONDecoder().decode([String: ConnorJSONValue].self, from: JSONEncoder().encode(arguments.values))
+            guard case var .object(transaction)? = root["transaction"], let prior = try service.store.get(collection: "finance_transactions", id: AccountLedgerContract.text(transaction, "id")), AccountLedgerContract.text(prior, "bookId") == AccountLedgerContract.text(transaction, "bookId"), AccountLedgerContract.text(prior, "kind") != "opening" else { throw AgentToolError.invalidArguments("找不到可更正的流水。") }
+            transaction["parentRevisionId"] = .string(text("expectedRevisionId")); transaction["revisionId"] = .string("rev_" + SHA256.hash(data: Data(request.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())
+            try service.submit(transaction, requestID: request); value = transaction
+        case "void": try service.void(id: text("id"), expectedRevision: text("expectedRevisionId"), requestID: request); value = ["id": .string(text("id")), "status": .string("voided")]
+        default: throw AgentToolError.invalidArguments("未知财务操作。")
+        }
+        let json = String(decoding: try JSONEncoder().encode(ConnorJSONValue.object(["status": .string("saved"), "result": .object(value), "storage": .string("ordinary_account_data")])), as: UTF8.self)
+        return AgentToolResult(toolCallID: context.toolCallID, toolName: name, contentText: json, contentJSON: json)
+    }
+}

@@ -24,6 +24,7 @@ final class AppCompositionRoot: ObservableObject {
     private var runtime: AppRuntimeLifecycle
     private var coreOutcome: CoreOutcome?
     private var imIdentityCancellable: AnyCancellable?
+    private var ledgerIdentityCancellable: AnyCancellable?
 
     private init(
         runtime: AppRuntimeLifecycle,
@@ -125,6 +126,10 @@ final class AppCompositionRoot: ObservableObject {
                 }
                 self.bindCommandRouting(to: runtime)
                 runtime.prepareInteractive(snapshot: interactiveSnapshot)
+                if case .loaded(let snapshot) = coreOutcome {
+                    do { try self.bindLedgerIdentity(paths: snapshot.paths) }
+                    catch { runtime.graph.errors.message = error.localizedDescription }
+                }
                 let noteImportModel = runtime.makeNoteImportModel()
                 guard self.startupCoordinator.acceptsResults(for: generation) else {
                     runtime.shutdown()
@@ -190,6 +195,16 @@ final class AppCompositionRoot: ObservableObject {
     /// box, forward-to-AI closures bridged onto the chat actions, then installs
     /// the feature model on the runtime's graph. Mirrors the Android container
     /// wiring for `ImMessageCenter`.
+    private func bindLedgerIdentity(paths: AppStoragePaths) throws {
+        let ledger = try AccountLedgerRuntime.shared(paths: paths)
+        ledgerIdentityCancellable = identityStore.$authenticationState.sink { [weak self] state in
+            guard let self else { return }
+            if case .signedIn(let user) = state {
+                ledger.setScope(AccountSyncScope.key(server: self.identityStore.accountSyncOrigin, userID: String(user.id)))
+            } else { ledger.setScope("local") }
+        }
+    }
+
     private func installImFeature(
         imStore: SQLiteImStore,
         applicationSupportDirectory: URL,

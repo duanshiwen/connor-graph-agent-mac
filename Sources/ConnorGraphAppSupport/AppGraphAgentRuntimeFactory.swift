@@ -243,6 +243,10 @@ public struct AppGraphAgentRuntimeFactory: @unchecked Sendable {
         let sessionRepository = AppChatSessionRepository(store: store, storagePaths: storagePaths)
         registry.registerSessionTools(repository: sessionRepository)
         registry.registerNoteReadTools(repository: AppNoteRepository(store: store))
+        if let storagePaths, let ledger = try? AccountLedgerRuntime.shared(paths: storagePaths) {
+            registry.register(AccountLedgerQueryTool(service: ledger.service))
+            registry.register(AccountLedgerWriteTool(service: ledger.service))
+        }
         registry.register(NoteCreateTool(repository: sessionRepository, noteRepository: AppNoteRepository(store: store)))
         registry.register(NoteEditTool(repository: sessionRepository, noteRepository: AppNoteRepository(store: store)))
         if let personalityRuntime {
