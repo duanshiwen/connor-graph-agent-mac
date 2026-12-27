@@ -452,6 +452,7 @@ public actor AppAccountDataSyncCoordinator {
     /// 个人资料 settings|profile 不进同步状态机，拉取时不记录、不应用，
     /// 历史残留也不会再触发 tombstone。
     private func isSyncableRecord(_ collection: String, _ recordId: String) -> Bool {
+        if AccountLedgerContract.collections.contains(collection) { return true }
         switch collection {
         case "base_apps": return true
         case SyncCollection.sessions, "notes": return true
@@ -549,6 +550,15 @@ public actor AppAccountDataSyncCoordinator {
     private let rss: (any RSSSourceRepository)?
     private let mail: (any MailSourceRepository)?
     private let llm: AppLLMSettingsRepository?
+    private var ledgerStores: [String: AccountLedgerStore] = [:]
+    private func ledgerStore(account: String) throws -> AccountLedgerStore {
+        if let value = ledgerStores[account] { return value }
+        let url = settings.configDirectory.deletingLastPathComponent().appendingPathComponent("graph/account-ledger-v2.sqlite")
+        let value = try AccountLedgerStore(url: url, owner: { account })
+        value.onChanged = { NotificationCenter.default.post(name: AccountLedgerRuntime.didChange, object: nil) }
+        ledgerStores[account] = value
+        return value
+    }
     private let miniAppDirectory: URL
     private let identity: AppUserIdentityStore
     private let onReceived: (@Sendable (AppAccountDataSyncResult) async -> Void)?
@@ -610,10 +620,19 @@ public actor AppAccountDataSyncCoordinator {
                 }
             }
             let tombstoneCollections: Set<String> = ["base_apps", "sessions", "notes", "memory_l0", "memory_l0_spans", "memory_l1", "memory_l2", "memory_l2_nodes", "memory_l3", "memory_l4_entities", "memory_l4_relations", "governance_labels", "rss_subscriptions"]
-            guard !change.deleted || tombstoneCollections.contains(change.collection) else { continue }
+            guard !change.deleted || tombstoneCollections.contains(change.collection) || AccountLedgerContract.collections.contains(change.collection) else { continue }
             do {
                 var clear = try decrypted(change, using: cipher)
                 let transport = clear.change.payload
+                if AccountLedgerContract.collections.contains(change.collection) {
+                    guard let active = await identity.currentUser, String(active.id) == userID, await identity.accountSyncOrigin == server else { throw CancellationError() }
+                    guard case .object(let payload) = clear.change.payload else { throw ConnorBackendAPIError.invalidResponse }
+                    let ledger = try ledgerStore(account: account)
+                    try ledger.applyRemote(collection: change.collection, id: change.recordId, value: payload, deleted: change.deleted, version: change.version ?? 0)
+                    state.records[key] = RecordState(version: change.version ?? 0, hash: try payloadHash(clear.change.payload), deleted: change.deleted, encrypted: clear.encrypted)
+                    state.pending.removeValue(forKey: key); state.dirtyKeys.remove(key); appliedKeys.append(key)
+                    continue
+                }
                 if change.collection == "base_apps" {
                     guard let active = await identity.currentUser, String(active.id) == userID,await identity.accountSyncOrigin == server else { throw CancellationError() }
                     if change.deleted && BaseAccountTransport.isPartID(change.recordId) {
@@ -914,6 +933,11 @@ public actor AppAccountDataSyncCoordinator {
         // 删除时间取标记时间而不是当前时间。本地列表被清空/文件丢失时不产生标记，
         // 因此不会把“我这边空了”当成“全都删了”传播到其它设备。
 
+        for record in try ledgerStore(account: accountScope).syncRecords() where includeDeletions && record.deleted {
+            let key = recordKey(record.collection, record.id)
+            guard state.pending[key] == nil, state.records[key]?.deleted != true else { continue }
+            mutations.append(try ConnorSyncChange(collection: record.collection, recordId: record.id, baseVersion: state.records[key]?.version ?? 0, payload: cipher.encrypt(.object(record.value), collection: record.collection, recordID: record.id), deleted: true))
+        }
         let baseApps = try BaseLibraryStore(directory:miniAppDirectory);defer{baseApps.close()}
         for (id,deletedAt) in try baseApps.pendingAccountDeletions(accountScope) where includeDeletions {
             let key = recordKey("base_apps",id)
@@ -1021,6 +1045,9 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                 state.records[key] = RecordState(version: pushResult.version ?? (mutation.baseVersion ?? 0) + 1, hash: try projectedHashes[key] ?? payloadHash(clear.payload), deleted: mutation.deleted, encrypted: true)
                 state.dirtyKeys.remove(key)
                 state.recordRepairs.remove(key)
+                if AccountLedgerContract.collections.contains(mutation.collection), case .object(let payload) = clear.payload {
+                    try ledgerStore(account: accountScope).acknowledge(collection: mutation.collection, id: mutation.recordId, revisionID: AccountLedgerContract.text(payload, "revisionId"))
+                }
                 if mutation.collection == "base_apps",!BaseAccountTransport.isPartID(mutation.recordId) {try baseApps.acknowledgeAccountIntent(mutation.recordId,account:accountScope)}
                 if mutation.deleted {
                     try AccountSyncLocalDeletions(directory: settings.configDirectory).clear(key)
@@ -1305,6 +1332,9 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
     private func projections(memorySnapshot: SQLiteMemoryOSStore.AccountSyncSnapshot?, mailSnapshot: MailSyncSnapshot, baseAccount: String, sessionIDs: [String], includeControls: Bool = true) async throws -> [String: ConnorJSONValue] {
         var values: [String: ConnorJSONValue] = [:]
         if includeControls {
+        for record in try ledgerStore(account: baseAccount).syncRecords() where !record.deleted {
+            values[recordKey(record.collection, record.id)] = .object(record.value)
+        }
         let apps = try BaseLibraryStore(directory:miniAppDirectory);defer{apps.close()}
         for (appID,snapshot) in try apps.accountSnapshots(account:baseAccount) {
             for (id,data) in try BaseAccountTransport.project(appID:appID,snapshot:JSONSerialization.data(withJSONObject:snapshot,options:[.sortedKeys,.withoutEscapingSlashes])) {

@@ -28,7 +28,10 @@ public final class AccountLedgerRuntime: @unchecked Sendable {
         let owner = self.owner
         let store = try AccountLedgerStore(url: paths.graphDirectory.appendingPathComponent("account-ledger-v2.sqlite"), owner: { owner.get() })
         service = AccountLedgerService(store: store)
-        store.onChanged = { [weak self] in NotificationCenter.default.post(name: Self.didChange, object: self) }
+        store.onChanged = { [weak self] in
+            NotificationCenter.default.post(name: Self.didChange, object: self)
+            AppAccountSyncSignal.postLocalDataDidChange()
+        }
     }
     public func setScope(_ value: String) {
         if owner.set(value) { NotificationCenter.default.post(name: Self.didChange, object: self) }
