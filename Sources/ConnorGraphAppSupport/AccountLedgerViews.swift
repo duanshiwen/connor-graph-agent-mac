@@ -9,7 +9,7 @@ private func ledgerMoney(_ value: String, _ currency: String) -> String {
     let split = padded.index(padded.endIndex, offsetBy: -2)
     return (n < 0 ? "−" : "") + String(padded[..<split]) + "." + String(padded[split...])
 }
-private func ledgerToday() -> String { let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"; return formatter.string(from: Date()) }
+private func ledgerToday(zone: String) -> String { let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(identifier: zone) ?? .gmt; formatter.dateFormat = "yyyy-MM-dd"; return formatter.string(from: Date()) }
 private func ledgerJSON(_ value: ConnorJSONValue?) -> String { guard let value, let data = try? JSONEncoder().encode(value) else { return "无" }; return String(decoding: data,as: UTF8.self) }
 private struct LedgerResolutionChoice { let scope: String; let conflict: [String: ConnorJSONValue]; let keepLocal: Bool }
 #if os(macOS)
@@ -142,13 +142,13 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue { var
     @State private var accountType = "asset"
     @State private var transactionKind = "expense"
     @State private var amount = ""
-    @State private var date = ledgerToday()
+    @State private var date = ""
     @State private var note = ""
     @State private var from = ""
     @State private var to = ""
     @State private var original = ""
     @State private var request = UUID().uuidString
-    init(model: AccountLedgerFeatureModel, kind: String) { self.model = model; self.kind = kind; _name = State(initialValue: kind == "book" ? "个人账本" : "") }
+    init(model: AccountLedgerFeatureModel, kind: String) { self.model = model; self.kind = kind; _name = State(initialValue: kind == "book" ? "个人账本" : ""); _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone").isEmpty ? "Asia/Shanghai" : ledgerText(model.selectedBook,"timeZone"))) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(kind == "book" ? "给这本账起个名字" : kind == "account" ? "新增资金账户" : "记一笔").font(.title2)
