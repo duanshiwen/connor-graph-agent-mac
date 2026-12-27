@@ -106,6 +106,9 @@ public final class AccountLedgerStore: @unchecked Sendable {
             guard try rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", [account, collection, id]).isEmpty else { throw AccountLedgerError.invalid("存在版本冲突，请先核对。") }
             let prior = try rows("SELECT revision_id,deleted FROM records WHERE owner=? AND collection=? AND id=?", [account, collection, id]).first
             guard prior?["deleted"] != "1", (prior?["revision_id"] ?? "") == AccountLedgerContract.text(value, "parentRevisionId") else { throw AccountLedgerError.invalid("记录已变化或删除，请重新核对。") }
+            let bookID = AccountLedgerContract.text(value,"bookId")
+            if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
+            if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID)) }
             try checkRevision(collection: collection, value: value)
             try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
             try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])
