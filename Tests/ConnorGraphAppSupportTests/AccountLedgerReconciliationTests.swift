@@ -4,6 +4,13 @@ import Testing
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func zeroAndSignedBalancesPreservePostingConstraints() throws {
+        for zero in ["0","0.0","0.00","-0","-0.00"] { #expect(try AccountLedgerContract.parseBalance(zero,currency: "CNY") == "0") }
+        #expect(try AccountLedgerContract.parseBalance("-38",currency: "CNY") == "-3800"); #expect(try AccountLedgerContract.parseBalance("-38",currency: "JPY") == "-38")
+        #expect(try AccountLedgerContract.parseBalance("92233720368547758.07",currency: "CNY") == "9223372036854775807"); #expect(try AccountLedgerContract.parseBalance("-92233720368547758.07",currency: "CNY") == "-9223372036854775807")
+        for bad in ["01","1e2","+1","--1","1.234","92233720368547758.08"] { #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseBalance(bad,currency: "CNY") } }
+        #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseBalance("0.00",currency: "JPY") }; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseAmount("0.00",currency: "CNY") }; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseAmount("-38",currency: "CNY") }
+    }
     @Test func archivedAccountKeepsTotalsAndCanVoidExistingPostings() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-archive-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

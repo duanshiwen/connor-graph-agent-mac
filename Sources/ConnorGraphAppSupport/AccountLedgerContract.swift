@@ -32,6 +32,11 @@ public enum AccountLedgerContract {
     public static func newRecord(id: String, bookID: String) -> [String: ConnorJSONValue] {
         ["schemaVersion": .number(2), "id": .string(id), "bookId": .string(bookID), "revisionId": .string(UUID().uuidString.lowercased())]
     }
+    public static func parseBalance(_ value: String, currency: String) throws -> String {
+        let negative = value.hasPrefix("-"); let absolute = negative ? String(value.dropFirst()) : value
+        if absolute == "0" || currency != "JPY" && ["0.0","0.00"].contains(absolute) { return "0" }
+        let n = try parseAmount(absolute,currency: currency); return negative ? "-" + n : n
+    }
     public static func validate(collection: String, value: [String: ConnorJSONValue]) throws {
         func validID(_ id: String) -> Bool { id.range(of: #"^[a-zA-Z0-9_-]{1,128}$"#, options: .regularExpression) != nil }
         guard collections.contains(collection), value["schemaVersion"] == .number(2),

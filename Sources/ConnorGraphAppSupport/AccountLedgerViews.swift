@@ -203,7 +203,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if kind == "book" {
                 Picker("记账币种", selection: $currency) { ForEach(["CNY", "USD", "HKD", "EUR", "JPY"], id: \.self) { Text($0) } }; TextField("账本时区", text: $zone)
             } else if kind == "account" {
-                Picker("类型", selection: $accountType) { Text("资产").tag("asset"); Text("负债").tag("liability") }; TextField("期初余额（留空表示未知）", text: $amount); TextField("开通日期 yyyy-MM-dd", text: $date)
+                Picker("类型", selection: $accountType) { Text("资产").tag("asset"); Text("负债").tag("liability") }; TextField("期初余额（留空表示未知；负债欠款填正数）", text: $amount); TextField("开通日期 yyyy-MM-dd", text: $date)
             } else {
                 Picker("类型", selection: $transactionKind) { Text("支出").tag("expense"); Text("收入").tag("income"); Text("转账").tag("transfer"); Text("还款").tag("repayment"); Text("退款").tag("refund") }
                 TextField("金额（" + model.currency + "）", text: $amount); TextField("日期 yyyy-MM-dd", text: $date); TextField("备注", text: $note)
@@ -224,7 +224,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             }
             let success = await model.perform { service in
                 guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }
-                if kind == "account" { let opening: String?; if amount.isEmpty { opening = nil } else if amount == "0" { opening = "0" } else { opening = try AccountLedgerContract.parseAmount(amount, currency: bookCurrency) }; try service.createAccount(bookID: bookID, name: name, type: type, openingMinor: opening, date: date, requestID: request) }
+                if kind == "account" { let opening: String?; if amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { opening = nil } else { opening = try AccountLedgerContract.parseBalance(amount.trimmingCharacters(in: .whitespacesAndNewlines), currency: bookCurrency) }; try service.createAccount(bookID: bookID, name: name, type: type, openingMinor: opening, date: date, requestID: request) }
                 else { try service.record(bookID: bookID, kind: transactionKind, amount: amount, from: from, to: to, date: date, note: note, requestID: request, originalID: original.isEmpty ? nil : original) }
             }
             if success { model.open(kind == "account" ? "账户" : "流水") }
@@ -268,8 +268,7 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
             do {
                 let result = try await Task.detached { () -> [String: ConnorJSONValue] in
                     guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }
-                    let observed: String
-                    if amount == "0" { observed = "0" } else { let negative = amount.hasPrefix("-"); let n = try AccountLedgerContract.parseAmount(negative ? String(amount.dropFirst()) : amount,currency: currency); observed = negative ? "-" + n : n }
+                    let observed = try AccountLedgerContract.parseBalance(amount,currency: currency)
                     if save { return try service.reconcile(bookID: bookID,accountID: accountID,date: date,observedMinor: observed,expectedBasis: basis,note: note,requestID: request) }
                     return try service.reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observed)
                 }.value
