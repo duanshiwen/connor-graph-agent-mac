@@ -143,6 +143,9 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 let bookID = AccountLedgerContract.text(value,"bookId")
                 if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
                 let rawBatch = collection == "finance_sources" ? try get(collection: "finance_batches",id: AccountLedgerContract.text(value,"batchId")) : nil
+                let reviewRoot = collection == "finance_sources" ? try get(collection: "finance_batches",id: AccountLedgerContract.text(value,"reviewId")) : nil
+                let reviewSource = collection == "finance_sources" ? try get(collection: "finance_sources",id: AccountLedgerContract.text(value,"sourceId")) : nil
+                try AccountLedgerCSVReview.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,root: reviewRoot,source: reviewSource)
                 try AccountLedgerImportDraft.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,batch: rawBatch)
                 if ["finance_accounts","finance_transactions"].contains(collection), let book = try get(collection: "finance_books",id: bookID) {
                     try AccountLedgerAdjustment.validateWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))

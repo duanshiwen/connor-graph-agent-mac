@@ -6,11 +6,11 @@ enum AccountLedgerCSVMapping {
     typealias Record = [String: ConnorJSONValue]
     private static func text(_ v: Record, _ key: String) -> String { AccountLedgerContract.text(v,key) }
     private static func number(_ n: Int) -> ConnorJSONValue { .number(Double(n)) }
-    private static func validDate(_ value: String) -> Bool {
+    static func validDate(_ value: String) -> Bool {
         let bytes = Array(value.utf8); guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45, bytes.enumerated().allSatisfy({ $0.offset == 4 || $0.offset == 7 || (48...57).contains($0.element) }), let year = Int(value.prefix(4)), year > 0, let month = Int(value.dropFirst(5).prefix(2)), (1...12).contains(month), let day = Int(value.suffix(2)) else { return false }
         let days = [31,year % 400 == 0 || year % 4 == 0 && year % 100 != 0 ? 29 : 28,31,30,31,30,31,31,30,31,30,31]; return day > 0 && day <= days[month - 1]
     }
-    static func preview(book: Record, raw: Record, sources: [Record], accounts: [Record], transactions: [Record], conflicts: [Record], mapping: Record, offset: Int, limit: Int) throws -> Record {
+    static func preview(book: Record, raw: Record, sources: [Record], accounts: [Record], transactions: [Record], conflicts: [Record], mapping: Record, offset: Int, limit: Int, allRows: Bool = false) throws -> Record {
         guard (0...100000).contains(offset), (1...200).contains(limit), case let .object(draft)? = raw["draft"] else { throw AccountLedgerError.invalid("预览范围或草稿无效。") }
         let bookID = text(book,"id"); let draftID = text(draft,"id"); let headers = try AccountLedgerImportDraft.strings(draft,"headers")
         guard mapping.keys.allSatisfy({ ["dateColumn","amountColumn","noteColumn","kind","fromAccountId","toAccountId"].contains($0) }) else { throw AccountLedgerError.invalid("存在不支持的映射字段。") }
@@ -62,7 +62,7 @@ enum AccountLedgerCSVMapping {
                 else if !ids.isEmpty || siblings.count > 1 { status = "review"; reason = "same_day_amount" }
             } else { status = "review"; reason = "source_missing" }
             row["status"] = .string(status); if !reason.isEmpty { row["reason"] = .string(reason) }; counts[status,default: 0] += 1
-            if index > offset && index <= offset + limit { page.append(.object(row)) }
+            if allRows || index > offset && index <= offset + limit { page.append(.object(row)) }
         }
         var stamp = ["book:" + bookID + ":" + text(book,"revisionId"),"draft:" + draftID + ":" + text(draft,"revisionId")]
         for (prefix,values) in [("account",accounts),("transaction",transactions),("source",sourceRows)] { stamp += values.map { prefix + ":" + text($0,"id") + ":" + text($0,"revisionId") } }

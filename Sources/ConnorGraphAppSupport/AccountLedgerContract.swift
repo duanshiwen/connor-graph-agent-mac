@@ -42,6 +42,7 @@ public enum AccountLedgerContract {
         guard collections.contains(collection), value["schemaVersion"] == .number(2),
               ["id", "bookId", "revisionId"].allSatisfy({ validID(text(value, $0)) }) else { throw AccountLedgerError.invalid("账务版本或标识无效。") }
         guard text(value,"revisionId") != text(value,"parentRevisionId") else { throw AccountLedgerError.invalid("修订不能引用自身。") }
+        try AccountLedgerCSVReview.validate(collection: collection,value: value)
         try AccountLedgerImportDraft.validate(collection: collection,value: value)
         if !text(value, "parentRevisionId").isEmpty && !validID(text(value, "parentRevisionId")) { throw AccountLedgerError.invalid("父版本无效。") }
         if collection == "finance_books" {

@@ -1,0 +1,41 @@
+{
+  "decisions": [
+    {
+      "rowIndex": 1,
+      "action": "link",
+      "note": "与已有消费同笔",
+      "transactionId": "tx",
+      "expectedRevisionId": "tx_revision"
+    },
+    {
+      "rowIndex": 2,
+      "action": "include",
+      "note": "核对为不同的一杯",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    },
+    {
+      "rowIndex": 3,
+      "action": "skip",
+      "note": "本次不导入",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    },
+    {
+      "rowIndex": 4,
+      "action": "skip",
+      "note": "日期无效，保留原文后补核对",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    }
+  ],
+  "expectedRequestDigest": "146d57defe45610b42b2408e2fbd3c2d6595f590ccb20cbd26b7647ea8cfeda9",
+  "expectedReviewDigest": "49b589f38519f622726c04fa1424b5804defde5be74ed4573a2dd1be72107935",
+  "expectedCounts": {
+    "new": 2,
+    "linked": 1,
+    "skip": 2,
+    "review": 0,
+    "error": 1
+  }
+}
