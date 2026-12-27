@@ -764,7 +764,7 @@ public final class AppUserIdentityStore: ObservableObject {
     private var syncPassRequested = false
     private var sessionRestoreTask: Task<Void, Never>?
     private var isRestoringSession = false
-    private var authenticationGeneration = 0
+    @Published public private(set) var authenticationGeneration = 0
     private let deviceID: String
     public var onDeviceSyncPass: (@MainActor () async throws -> Void)?
     /// IM frames from `/ws/device` (chat_* / group_* / friend_* and bare typeless acks).

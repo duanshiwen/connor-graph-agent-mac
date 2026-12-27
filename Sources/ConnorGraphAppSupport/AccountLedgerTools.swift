@@ -15,22 +15,24 @@ public struct AccountLedgerQueryTool: AgentTool {
     private let service: AccountLedgerService
     public init(service: AccountLedgerService) { self.service = service }
     public func execute(arguments: AgentToolArguments, context: AgentToolExecutionContext) async throws -> AgentToolResult {
-        let owner = service.store.scope
-        let collection = arguments.string("collection") ?? "finance_books"; let id = arguments.string("id") ?? ""; let bookID = arguments.string("bookId").flatMap { $0.isEmpty ? nil : $0 }
-        guard AccountLedgerContract.collections.contains(collection) else { throw AgentToolError.invalidArguments("未知账务集合。") }
-        let value: ConnorJSONValue
-        switch arguments.string("action") {
-        case "list": value = .array(try service.store.list(collection: collection, bookID: bookID).prefix(200).map(ConnorJSONValue.object))
-        case "get": value = try service.store.get(collection: collection, id: id).map(ConnorJSONValue.object) ?? .null
-        case "conflicts": value = .array(try service.store.conflicts(bookID: bookID).map(ConnorJSONValue.object))
-        case "history": value = .array(try service.store.history(collection: collection, id: id).map(ConnorJSONValue.object))
-        case "reconciliation": value = .object(try service.reconciliationPreview(bookID: bookID ?? "",accountID: arguments.string("accountId") ?? "",date: arguments.string("date") ?? "",observedMinor: arguments.string("observedMinor") ?? ""))
-        case "summary": value = .object(try service.summary(bookID: bookID ?? "", from: arguments.string("from") ?? "", toExclusive: arguments.string("toExclusive") ?? ""))
-        default: throw AgentToolError.invalidArguments("未知财务查询动作。")
+        let owner = service.store.contextStamp
+        return try service.store.inContext(expected: owner) {
+            let collection = arguments.string("collection") ?? "finance_books"; let id = arguments.string("id") ?? ""; let bookID = arguments.string("bookId").flatMap { $0.isEmpty ? nil : $0 }
+            guard AccountLedgerContract.collections.contains(collection) else { throw AgentToolError.invalidArguments("未知账务集合。") }
+            let value: ConnorJSONValue
+            switch arguments.string("action") {
+            case "list": value = .array(try service.store.list(collection: collection, bookID: bookID).prefix(200).map(ConnorJSONValue.object))
+            case "get": value = try service.store.get(collection: collection, id: id).map(ConnorJSONValue.object) ?? .null
+            case "conflicts": value = .array(try service.store.conflicts(bookID: bookID).map(ConnorJSONValue.object))
+            case "history": value = .array(try service.store.history(collection: collection, id: id).map(ConnorJSONValue.object))
+            case "reconciliation": value = .object(try service.reconciliationPreview(bookID: bookID ?? "",accountID: arguments.string("accountId") ?? "",date: arguments.string("date") ?? "",observedMinor: arguments.string("observedMinor") ?? ""))
+            case "summary": value = .object(try service.summary(bookID: bookID ?? "", from: arguments.string("from") ?? "", toExclusive: arguments.string("toExclusive") ?? ""))
+            default: throw AgentToolError.invalidArguments("未知财务查询动作。")
+            }
+            guard service.store.contextStamp == owner else { throw AgentToolError.invalidArguments("账号已切换，已忽略旧结果。") }
+            let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+            return AgentToolResult(toolCallID: context.toolCallID, toolName: name, contentText: json, contentJSON: json)
         }
-        guard service.store.scope == owner else { throw AgentToolError.invalidArguments("账号已切换，已忽略旧结果。") }
-        let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
-        return AgentToolResult(toolCallID: context.toolCallID, toolName: name, contentText: json, contentJSON: json)
     }
 }
 public struct AccountLedgerWriteTool: AgentTool {
@@ -44,30 +46,32 @@ public struct AccountLedgerWriteTool: AgentTool {
     public init(service: AccountLedgerService) { self.service = service }
     public func execute(arguments: AgentToolArguments, context: AgentToolExecutionContext) async throws -> AgentToolResult {
         func text(_ key: String, _ fallback: String = "") -> String { arguments.string(key) ?? fallback }
-        let owner = service.store.scope
-        let request = text("requestId"); guard !request.isEmpty else { throw AgentToolError.invalidArguments("缺少请求ID。") }
-        let value: [String: ConnorJSONValue]
-        switch text("action") {
-        case "create_book": value = try service.createBook(name: text("name"), currency: text("currency", "CNY"), timeZone: text("timeZone", "Asia/Shanghai"), requestID: request)
-        case "create_account": value = try service.createAccount(bookID: text("bookId"), name: text("name"), type: text("accountType"), openingMinor: arguments.string("openingMinor"), date: text("date"), requestID: request)
-        case "reconcile": value = try service.reconcile(bookID: text("bookId"),accountID: text("accountId"),date: text("date"),observedMinor: text("observedMinor"),expectedBasis: text("expectedBasis"),note: text("note"),requestID: request)
-        case "complete_opening": value = try service.completeOpening(bookID: text("bookId"),accountID: text("id"),openingMinor: text("openingMinor"),date: text("date"),expectedRevision: text("expectedRevisionId"),requestID: request)
-        case "set_account_archived":
-            guard let archived = arguments.bool("archived") else { throw AgentToolError.invalidArguments("缺少归档状态。") }; value = try service.setAccountArchived(bookID: text("bookId"),accountID: text("id"),archived: archived,expectedRevision: text("expectedRevisionId"),requestID: request)
-        case "record": value = try service.record(bookID: text("bookId"), kind: text("kind"), amount: text("amount"), from: text("fromAccountId"), to: text("toAccountId"), date: text("date"), note: text("note"), requestID: request, originalID: arguments.string("originalTransactionId"))
-        case "amend":
-            let root = try JSONDecoder().decode([String: ConnorJSONValue].self, from: JSONEncoder().encode(arguments.values))
-            guard case var .object(transaction)? = root["transaction"], let prior = try service.store.get(collection: "finance_transactions", id: AccountLedgerContract.text(transaction, "id")), AccountLedgerContract.text(prior, "bookId") == AccountLedgerContract.text(transaction, "bookId"), AccountLedgerContract.text(prior, "kind") != "opening" else { throw AgentToolError.invalidArguments("找不到可更正的流水。") }
-            transaction["parentRevisionId"] = .string(text("expectedRevisionId")); transaction["revisionId"] = .string("rev_" + SHA256.hash(data: Data(request.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())
-            try service.submit(transaction, requestID: request); value = transaction
-        case "resolve":
-            guard let expected = Int64(text("expectedVersion")), let keep = arguments.bool("keepLocal") else { throw AgentToolError.invalidArguments("缺少版本或版本选择。") }
-            try service.store.resolve(collection: text("collection"),id: text("id"),expectedVersion: expected,keepLocal: keep,requestID: request); value = ["id": .string(text("id")),"status": .string("resolved")]
-        case "void": try service.void(id: text("id"), expectedRevision: text("expectedRevisionId"), requestID: request); value = ["id": .string(text("id")), "status": .string("voided")]
-        default: throw AgentToolError.invalidArguments("未知财务操作。")
+        let owner = service.store.contextStamp
+        return try service.store.inContext(expected: owner) {
+            let request = text("requestId"); guard !request.isEmpty else { throw AgentToolError.invalidArguments("缺少请求ID。") }
+            let value: [String: ConnorJSONValue]
+            switch text("action") {
+            case "create_book": value = try service.createBook(name: text("name"), currency: text("currency", "CNY"), timeZone: text("timeZone", "Asia/Shanghai"), requestID: request)
+            case "create_account": value = try service.createAccount(bookID: text("bookId"), name: text("name"), type: text("accountType"), openingMinor: arguments.string("openingMinor"), date: text("date"), requestID: request)
+            case "reconcile": value = try service.reconcile(bookID: text("bookId"),accountID: text("accountId"),date: text("date"),observedMinor: text("observedMinor"),expectedBasis: text("expectedBasis"),note: text("note"),requestID: request)
+            case "complete_opening": value = try service.completeOpening(bookID: text("bookId"),accountID: text("id"),openingMinor: text("openingMinor"),date: text("date"),expectedRevision: text("expectedRevisionId"),requestID: request)
+            case "set_account_archived":
+                guard let archived = arguments.bool("archived") else { throw AgentToolError.invalidArguments("缺少归档状态。") }; value = try service.setAccountArchived(bookID: text("bookId"),accountID: text("id"),archived: archived,expectedRevision: text("expectedRevisionId"),requestID: request)
+            case "record": value = try service.record(bookID: text("bookId"), kind: text("kind"), amount: text("amount"), from: text("fromAccountId"), to: text("toAccountId"), date: text("date"), note: text("note"), requestID: request, originalID: arguments.string("originalTransactionId"))
+            case "amend":
+                let root = try JSONDecoder().decode([String: ConnorJSONValue].self, from: JSONEncoder().encode(arguments.values))
+                guard case var .object(transaction)? = root["transaction"], let prior = try service.store.get(collection: "finance_transactions", id: AccountLedgerContract.text(transaction, "id")), AccountLedgerContract.text(prior, "bookId") == AccountLedgerContract.text(transaction, "bookId"), AccountLedgerContract.text(prior, "kind") != "opening" else { throw AgentToolError.invalidArguments("找不到可更正的流水。") }
+                transaction["parentRevisionId"] = .string(text("expectedRevisionId")); transaction["revisionId"] = .string("rev_" + SHA256.hash(data: Data(request.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())
+                try service.submit(transaction, requestID: request); value = transaction
+            case "resolve":
+                guard let expected = Int64(text("expectedVersion")), let keep = arguments.bool("keepLocal") else { throw AgentToolError.invalidArguments("缺少版本或版本选择。") }
+                try service.store.resolve(collection: text("collection"),id: text("id"),expectedVersion: expected,keepLocal: keep,requestID: request); value = ["id": .string(text("id")),"status": .string("resolved")]
+            case "void": try service.void(id: text("id"), expectedRevision: text("expectedRevisionId"), requestID: request); value = ["id": .string(text("id")), "status": .string("voided")]
+            default: throw AgentToolError.invalidArguments("未知财务操作。")
+            }
+            guard service.store.contextStamp == owner else { throw AgentToolError.invalidArguments("账号已切换，已忽略旧结果。") }
+            let json = String(decoding: try JSONEncoder().encode(ConnorJSONValue.object(["status": .string("saved"), "result": .object(value), "storage": .string("ordinary_account_data")])), as: UTF8.self)
+            return AgentToolResult(toolCallID: context.toolCallID, toolName: name, contentText: json, contentJSON: json)
         }
-        guard service.store.scope == owner else { throw AgentToolError.invalidArguments("账号已切换，已忽略旧结果。") }
-        let json = String(decoding: try JSONEncoder().encode(ConnorJSONValue.object(["status": .string("saved"), "result": .object(value), "storage": .string("ordinary_account_data")])), as: UTF8.self)
-        return AgentToolResult(toolCallID: context.toolCallID, toolName: name, contentText: json, contentJSON: json)
     }
 }

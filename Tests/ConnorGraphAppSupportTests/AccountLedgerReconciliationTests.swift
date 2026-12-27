@@ -2,8 +2,39 @@ import Foundation
 import Testing
 @testable import ConnorGraphAppSupport
 
+private final class LedgerTestIdentity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = "alice"
+    private var generation = 0
+    func owner() -> String { lock.lock(); defer { lock.unlock() }; return value }
+    func stamp() -> String { lock.lock(); defer { lock.unlock() }; return value + "|" + String(generation) }
+    func switchTo(_ next: String) { lock.lock(); defer { lock.unlock() }; value = next; generation += 1 }
+}
+
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func sessionChangesExpireOldWorkAndRollbackSQLite() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-context-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("ledger.sqlite"); let identity = LedgerTestIdentity()
+        let store = try AccountLedgerStore(url: url, owner: { identity.owner() }, context: { identity.stamp() })
+        let service = AccountLedgerService(store: store); let opened = store.contextStamp
+        identity.switchTo("bob"); identity.switchTo("alice")
+        #expect(throws: AccountLedgerError.self) { try store.inContext(expected: opened) { try service.createBook(name: "过期", currency: "CNY", timeZone: "Asia/Shanghai", requestID: "expired") } }
+        #expect(throws: AccountLedgerError.self) {
+            try store.transaction {
+                try service.createBook(name: "回滚", currency: "CNY", timeZone: "Asia/Shanghai", requestID: "rollback")
+                identity.switchTo("bob")
+                #expect(throws: AccountLedgerError.self) { try store.list(collection: "finance_books") }
+            }
+        }
+        let alice = try AccountLedgerStore(url: url, owner: { "alice" })
+        #expect(try alice.list(collection: "finance_books").isEmpty)
+        #expect(try alice.syncRecords().isEmpty)
+        identity.switchTo("alice")
+        try service.createBook(name: "重新打开", currency: "CNY", timeZone: "Asia/Shanghai", requestID: "fresh")
+        #expect(try alice.list(collection: "finance_books").count == 1)
+    }
     @Test func unknownCashOpeningCanBeConfirmedOnce() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-fill-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

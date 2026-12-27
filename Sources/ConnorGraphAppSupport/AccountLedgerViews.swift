@@ -92,13 +92,13 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
     public var body: some View {
         ScrollView { VStack(alignment: .leading,spacing: 16) {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
-            else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.scope) }
+            else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.contextStamp) }
             else if model.form == "opening" {
-                if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerOpeningView(model: model,account: account).id(model.runtime.scope + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(account,"id")) }
+                if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerOpeningView(model: model,account: account).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(account,"id")) }
                 else { Text("账户读取中，请稍后重试。") }
             }
-            else if model.form == "reconcile", let accountID = model.selectedAccountID { AccountLedgerReconciliationView(model: model,accountID: accountID).id(model.runtime.scope + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
-            else if !model.form.isEmpty { AccountLedgerFormView(model: model,kind: model.form).id(model.form + "|" + model.runtime.scope + "|" + (model.selectedBookID ?? "")) }
+            else if model.form == "reconcile", let accountID = model.selectedAccountID { AccountLedgerReconciliationView(model: model,accountID: accountID).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
+            else if !model.form.isEmpty { AccountLedgerFormView(model: model,kind: model.form).id(model.form + "|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
             else {
                 Text(ledgerText(model.selectedBook,"name") + " · " + model.section).font(.title2)
                 if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
@@ -116,7 +116,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if let tx = pendingVoid {
                 Button("撤销流水",role: .destructive) {
                     let id = ledgerText(tx,"id"); let revision = ledgerText(tx,"revisionId"); let request = UUID().uuidString; let owner = pendingVoidScope; let book = pendingVoidBook
-                    Task { guard model.runtime.scope == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.void(id: id,expectedRevision: revision,requestID: request) }) { model.back() }; pendingVoid = nil }
+                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.void(id: id,expectedRevision: revision,requestID: request) }) { model.back() }; pendingVoid = nil }
                 }
             }
             Button("保留",role: .cancel) { pendingVoid = nil }
@@ -125,7 +125,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if let choice = pendingResolution, case .number(let version)? = choice.conflict["version"], let expected = Int64(exactly: version) {
                 Button(choice.keepLocal ? "保留本机版本" : "采用云端版本") {
                     let collection = ledgerText(choice.conflict,"collection"); let id = ledgerText(choice.conflict,"id"); let keep = choice.keepLocal; let request = UUID().uuidString
-                    Task { guard model.runtime.scope == choice.scope, model.selectedBookID == choice.bookID else { pendingResolution = nil; return }; if await model.perform({ guard $0.store.scope == choice.scope else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.store.resolve(collection: collection,id: id,expectedVersion: expected,keepLocal: keep,requestID: request) }) { model.back() }; pendingResolution = nil }
+                    Task { guard model.runtime.contextStamp == choice.scope, model.selectedBookID == choice.bookID else { pendingResolution = nil; return }; if await model.perform({ guard $0.store.scope == choice.scope else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.store.resolve(collection: collection,id: id,expectedVersion: expected,keepLocal: keep,requestID: request) }) { model.back() }; pendingResolution = nil }
                 }
             }
             Button("取消",role: .cancel) { pendingResolution = nil }
@@ -171,7 +171,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 Text("归档保留历史流水与余额，新的记账不能再选择该账户。")
                 Button(archived ? "重新启用账户" : "归档账户") {
                     let owner = model.dataScope; let book = model.selectedBookID ?? ""; let id = ledgerText(account,"id"); let revision = ledgerText(account,"revisionId"); let request = UUID().uuidString
-                    Task { guard model.runtime.scope == owner, model.selectedBookID == book else { return }; if await model.perform({ service in guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try service.setAccountArchived(bookID: book,accountID: id,archived: !archived,expectedRevision: revision,requestID: request) }), model.selectedBookID == book, model.selectedAccountID == id { model.showAccount(id) } }
+                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { return }; if await model.perform({ service in guard service.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try service.setAccountArchived(bookID: book,accountID: id,archived: !archived,expectedRevision: revision,requestID: request) }), model.selectedBookID == book, model.selectedAccountID == id { model.showAccount(id) } }
                 }.disabled(model.saving).frame(minHeight: ledgerOperationHeight)
             }
             ForEach(Array(model.reports.filter { ledgerText($0,"kind") == "reconciliation" && ledgerText($0,"accountId") == ledgerText(account,"id") }.sorted { ledgerText($0,"businessDate") + ledgerText($0,"recordedAt") > ledgerText($1,"businessDate") + ledgerText($1,"recordedAt") }.prefix(5)),id: \.ledgerID) { report in Text("核对 " + ledgerText(report,"businessDate") + " · " + ledgerReconciliationStatus(report) + " · 记录 " + ledgerText(report,"id")) }
@@ -206,7 +206,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
     @State private var to = ""
     @State private var original = ""
     @State private var request = UUID().uuidString
-    init(model: AccountLedgerFeatureModel, kind: String) { self.model = model; self.kind = kind; self.owner = model.runtime.scope; _name = State(initialValue: kind == "book" ? "个人账本" : ""); _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone").isEmpty ? "Asia/Shanghai" : ledgerText(model.selectedBook,"timeZone"))) }
+    init(model: AccountLedgerFeatureModel, kind: String) { self.model = model; self.kind = kind; self.owner = model.runtime.contextStamp; _name = State(initialValue: kind == "book" ? "个人账本" : ""); _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone").isEmpty ? "Asia/Shanghai" : ledgerText(model.selectedBook,"timeZone"))) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(kind == "book" ? "给这本账起个名字" : kind == "account" ? "新增资金账户" : "记一笔").font(.title2)
@@ -230,12 +230,12 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
     private func save() {
         let name = name; let currency = currency; let zone = zone; let request = request; let type = accountType; let date = date; let amount = amount; let bookID = model.selectedBookID ?? ""; let bookCurrency = model.currency; let transactionKind = transactionKind; let from = from; let to = to; let note = note; let original = original; let kind = kind; let owner = owner
         Task {
-            guard model.runtime.scope == owner, (model.selectedBookID ?? "") == bookID else { model.errorMessage = "账号或账本已变化，请重新打开表单核对。"; return }
+            guard model.runtime.contextStamp == owner, (model.selectedBookID ?? "") == bookID else { model.errorMessage = "账号或账本已变化，请重新打开表单核对。"; return }
             if kind == "book" {
                 if await model.createBook(name: name, currency: currency, zone: zone, request: request) { model.open("总览") }; return
             }
             let success = await model.perform { service in
-                guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }
+                guard service.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }
                 if kind == "account" { let opening: String?; if amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { opening = nil } else { opening = try AccountLedgerContract.parseBalance(amount.trimmingCharacters(in: .whitespacesAndNewlines), currency: bookCurrency) }; try service.createAccount(bookID: bookID, name: name, type: type, openingMinor: opening, date: date, requestID: request) }
                 else { try service.record(bookID: bookID, kind: transactionKind, amount: amount, from: from, to: to, date: date, note: note, requestID: request, originalID: original.isEmpty ? nil : original) }
             }
@@ -258,7 +258,7 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
     @State private var preview: [String: ConnorJSONValue] = [:]
     @State private var busy = false
     @State private var request = UUID().uuidString
-    init(model: AccountLedgerFeatureModel, accountID: String) { self.model = model; self.accountID = accountID; self.owner = model.runtime.scope; self.bookID = model.selectedBookID ?? ""; _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone"))) }
+    init(model: AccountLedgerFeatureModel, accountID: String) { self.model = model; self.accountID = accountID; self.owner = model.runtime.contextStamp; self.bookID = model.selectedBookID ?? ""; _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone"))) }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
             Text("核对余额").font(.title2)
@@ -274,19 +274,21 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
     private func run(save: Bool) {
         let date = date; let amount = amount.trimmingCharacters(in: .whitespacesAndNewlines); let note = note; let basis = ledgerText(preview,"basis"); let currency = model.currency; let request = request
         let service = model.runtime.service; let owner = owner; let bookID = bookID; let accountID = accountID
-        guard !busy, model.runtime.scope == owner, model.selectedBookID == bookID else { return }; busy = true
+        guard !busy, model.runtime.contextStamp == owner, model.selectedBookID == bookID else { return }; busy = true
         Task {
             defer { busy = false }
             do {
                 let result = try await Task.detached { () -> [String: ConnorJSONValue] in
-                    guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }
-                    let observed = try AccountLedgerContract.parseBalance(amount,currency: currency)
-                    if save { return try service.reconcile(bookID: bookID,accountID: accountID,date: date,observedMinor: observed,expectedBasis: basis,note: note,requestID: request) }
-                    return try service.reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observed)
+                    return try service.store.inContext(expected: owner) {
+                        guard service.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }
+                        let observed = try AccountLedgerContract.parseBalance(amount,currency: currency)
+                        if save { return try service.reconcile(bookID: bookID,accountID: accountID,date: date,observedMinor: observed,expectedBasis: basis,note: note,requestID: request) }
+                        return try service.reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observed)
+                }
                 }.value
-                guard model.runtime.scope == owner, model.selectedBookID == bookID, model.selectedAccountID == accountID, model.form == "reconcile" else { return }
+                guard model.runtime.contextStamp == owner, model.selectedBookID == bookID, model.selectedAccountID == accountID, model.form == "reconcile" else { return }
                 if save { model.form = ""; model.showAccount(accountID) } else if self.date == date, self.amount.trimmingCharacters(in: .whitespacesAndNewlines) == amount { preview = result; model.errorMessage = nil }
-            } catch { if model.runtime.scope == owner, model.selectedBookID == bookID { model.errorMessage = error.localizedDescription } }
+            } catch { if model.runtime.contextStamp == owner, model.selectedBookID == bookID { model.errorMessage = error.localizedDescription } }
         }
     }
 }
@@ -302,7 +304,7 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
     @State private var date: String
     @State private var request = UUID().uuidString
     init(model: AccountLedgerFeatureModel, account: [String: ConnorJSONValue]) {
-        self.model = model; self.accountID = ledgerText(account,"id"); self.accountName = ledgerText(account,"name"); self.bookID = model.selectedBookID ?? ""; self.owner = model.runtime.scope; _expectedRevision = State(initialValue: ledgerText(account,"revisionId"))
+        self.model = model; self.accountID = ledgerText(account,"id"); self.accountName = ledgerText(account,"name"); self.bookID = model.selectedBookID ?? ""; self.owner = model.runtime.contextStamp; _expectedRevision = State(initialValue: ledgerText(account,"revisionId"))
         let oldDate = ledgerText(account,"openingDate"); _date = State(initialValue: oldDate.isEmpty ? ledgerToday(zone: ledgerText(model.selectedBook,"timeZone")) : oldDate)
     }
     var body: some View {
@@ -318,8 +320,8 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
     private func save() {
         let amount = amount.trimmingCharacters(in: .whitespacesAndNewlines); let date = date; let revision = expectedRevision; let request = request; let owner = owner; let bookID = bookID; let id = accountID; let currency = model.currency
         Task {
-            guard model.runtime.scope == owner, model.selectedBookID == bookID, model.selectedAccountID == id else { return }
-            if await model.perform({ service in guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; let n = try AccountLedgerContract.parseBalance(amount,currency: currency); try service.completeOpening(bookID: bookID,accountID: id,openingMinor: n,date: date,expectedRevision: revision,requestID: request) }), model.selectedBookID == bookID, model.selectedAccountID == id { model.form = ""; model.showAccount(id) }
+            guard model.runtime.contextStamp == owner, model.selectedBookID == bookID, model.selectedAccountID == id else { return }
+            if await model.perform({ service in guard service.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; let n = try AccountLedgerContract.parseBalance(amount,currency: currency); try service.completeOpening(bookID: bookID,accountID: id,openingMinor: n,date: date,expectedRevision: revision,requestID: request) }), model.selectedBookID == bookID, model.selectedAccountID == id { model.form = ""; model.showAccount(id) }
         }
     }
 }

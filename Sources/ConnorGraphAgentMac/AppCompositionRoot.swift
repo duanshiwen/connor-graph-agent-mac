@@ -198,11 +198,11 @@ final class AppCompositionRoot: ObservableObject {
     private func bindLedgerIdentity(paths: AppStoragePaths, graph: AppFeatureGraph) throws {
         let ledger = try AccountLedgerRuntime.shared(paths: paths)
         graph.ledger = AccountLedgerFeatureModel(runtime: ledger)
-        ledgerIdentityCancellable = identityStore.$authenticationState.sink { [weak self] state in
+        ledgerIdentityCancellable = Publishers.CombineLatest3(identityStore.$authenticationState, identityStore.$authenticationGeneration, identityStore.$isDeletingAccount).sink { [weak self] state, generation, deleting in
             guard let self else { return }
             if case .signedIn(let user) = state {
-                ledger.setScope(AccountSyncScope.key(server: self.identityStore.accountSyncOrigin, userID: String(user.id)))
-            } else { ledger.setScope("local") }
+                ledger.setScope(AccountSyncScope.key(server: self.identityStore.accountSyncOrigin, userID: String(user.id)), sessionStamp: String(generation), available: !deleting)
+            } else { ledger.setScope("local", sessionStamp: String(generation), available: !deleting && state != .restoring) }
         }
     }
 

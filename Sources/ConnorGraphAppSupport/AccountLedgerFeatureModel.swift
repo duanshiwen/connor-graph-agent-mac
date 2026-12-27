@@ -56,48 +56,50 @@ private struct AccountLedgerSnapshot: Sendable {
     public var selectedBook: [String: ConnorJSONValue]? { books.first { AccountLedgerContract.text($0, "id") == selectedBookID } }
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
-        generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let service = runtime.service
+        generation += 1; let expectedGeneration = generation; let scope = runtime.contextStamp; let service = runtime.service
         if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
         let selectedID = selectedBookID; let section = self.section
         Task { [weak self] in
             do {
                 let data = try await Task.detached(priority: .userInitiated) { () -> AccountLedgerSnapshot in
-                    let books = try service.store.list(collection: "finance_books")
-                    let selected = books.first { AccountLedgerContract.text($0, "id") == selectedID } ?? books.first
-                    guard let selected else { return AccountLedgerSnapshot(books: books, accounts: [], transactions: [], summary: [:]) }
-                    let id = AccountLedgerContract.text(selected, "id"); var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: AccountLedgerContract.text(selected, "timeZone")) ?? .current
-                    let start = calendar.date(from: calendar.dateComponents([.year, .month], from: Date()))!; let end = calendar.date(byAdding: .month, value: 1, to: start)!
-                    let formatter = DateFormatter(); formatter.calendar = calendar; formatter.timeZone = calendar.timeZone; formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"
-                    let conflicts = try service.store.conflicts(bookID: id).map { conflict in
-                        var result = conflict
-                        result["local"] = .object(try service.store.get(collection: AccountLedgerContract.text(conflict,"collection"),id: AccountLedgerContract.text(conflict,"id")) ?? [:])
-                        return result
-                    }
-                    let tomorrow = calendar.date(byAdding: .day,value: 1,to: Date())!
-                    let from = section == "待核对" || section == "账户" ? "0001-01-01" : formatter.string(from: start)
-                    let to = section == "待核对" ? "9999-12-31" : section == "账户" ? formatter.string(from: tomorrow) : formatter.string(from: end)
-                    let summary: [String: ConnorJSONValue] = section == "流水" ? [:] : (try? service.summary(bookID: id,from: from,toExclusive: to)) ?? [:]
-                    return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,reports: section == "账户" ? try service.store.list(collection: "finance_reports",bookID: id) : [],conflicts: conflicts)
+                    return try service.store.inContext(expected: scope) {
+                        let books = try service.store.list(collection: "finance_books")
+                        let selected = books.first { AccountLedgerContract.text($0, "id") == selectedID } ?? books.first
+                        guard let selected else { return AccountLedgerSnapshot(books: books, accounts: [], transactions: [], summary: [:]) }
+                        let id = AccountLedgerContract.text(selected, "id"); var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: AccountLedgerContract.text(selected, "timeZone")) ?? .current
+                        let start = calendar.date(from: calendar.dateComponents([.year, .month], from: Date()))!; let end = calendar.date(byAdding: .month, value: 1, to: start)!
+                        let formatter = DateFormatter(); formatter.calendar = calendar; formatter.timeZone = calendar.timeZone; formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"
+                        let conflicts = try service.store.conflicts(bookID: id).map { conflict in
+                            var result = conflict
+                            result["local"] = .object(try service.store.get(collection: AccountLedgerContract.text(conflict,"collection"),id: AccountLedgerContract.text(conflict,"id")) ?? [:])
+                            return result
+                        }
+                        let tomorrow = calendar.date(byAdding: .day,value: 1,to: Date())!
+                        let from = section == "待核对" || section == "账户" ? "0001-01-01" : formatter.string(from: start)
+                        let to = section == "待核对" ? "9999-12-31" : section == "账户" ? formatter.string(from: tomorrow) : formatter.string(from: end)
+                        let summary: [String: ConnorJSONValue] = section == "流水" ? [:] : (try? service.summary(bookID: id,from: from,toExclusive: to)) ?? [:]
+                        return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,reports: section == "账户" ? try service.store.list(collection: "finance_reports",bookID: id) : [],conflicts: conflicts)
+                }
                 }.value
-                guard let self, self.generation == expectedGeneration, self.runtime.scope == scope else { return }
+                guard let self, self.generation == expectedGeneration, self.runtime.contextStamp == scope else { return }
                 self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.reports = data.reports; self.errorMessage = nil
-            } catch { if let self, self.generation == expectedGeneration, self.runtime.scope == scope { self.errorMessage = error.localizedDescription } }
+            } catch { if let self, self.generation == expectedGeneration, self.runtime.contextStamp == scope { self.errorMessage = error.localizedDescription } }
         }
     }
     @discardableResult public func perform(_ action: @escaping @Sendable (AccountLedgerService) throws -> Void) async -> Bool {
         guard !saving else { return false }; saving = true; defer { saving = false }
-        let service = runtime.service; let scope = runtime.scope
+        let service = runtime.service; let scope = runtime.contextStamp; let bookID = selectedBookID
         do {
-            try await Task.detached(priority: .userInitiated) { guard service.store.scope == scope else { throw AccountLedgerError.invalid("账号已切换。") }; try action(service) }.value
-            guard runtime.scope == scope else { return false }; reload(); return true
-        } catch { if runtime.scope == scope { errorMessage = error.localizedDescription }; return false }
+            try await Task.detached(priority: .userInitiated) { try service.store.inContext(expected: scope) { try action(service) } }.value
+            guard runtime.contextStamp == scope, selectedBookID == bookID else { return false }; reload(); return true
+        } catch { if runtime.contextStamp == scope { errorMessage = error.localizedDescription }; return false }
     }
     public func createBook(name: String, currency: String, zone: String, request: String) async -> Bool {
         guard !saving else { return false }; saving = true; defer { saving = false }
-        let service = runtime.service; let scope = runtime.scope
+        let service = runtime.service; let scope = runtime.contextStamp
         do {
-            let created = try await Task.detached { guard service.store.scope == scope else { throw AccountLedgerError.invalid("账号已切换。") }; return try service.createBook(name: name, currency: currency, timeZone: zone, requestID: request) }.value
-            guard runtime.scope == scope else { return false }; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
-        } catch { if runtime.scope == scope { errorMessage = error.localizedDescription }; return false }
+            let created = try await Task.detached { try service.store.inContext(expected: scope) { try service.createBook(name: name, currency: currency, timeZone: zone, requestID: request) } }.value
+            guard runtime.contextStamp == scope else { return false }; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
+        } catch { if runtime.contextStamp == scope { errorMessage = error.localizedDescription }; return false }
     }
 }

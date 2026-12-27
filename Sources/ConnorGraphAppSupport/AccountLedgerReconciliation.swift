@@ -42,18 +42,24 @@ enum AccountLedgerReconciliation {
 
 extension AccountLedgerService {
     public func reconciliationPreview(bookID: String, accountID: String, date: String, observedMinor: String) throws -> [String: ConnorJSONValue] {
-        guard let book = try store.get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("找不到账本。") }
-        return try AccountLedgerReconciliation.preview(book: book,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID),accountID: accountID,date: date,observed: observedMinor)
+        return try store.inContext {
+            guard let book = try store.get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("找不到账本。") }
+            return try AccountLedgerReconciliation.preview(book: book,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID),accountID: accountID,date: date,observed: observedMinor)
+
+        }
     }
     @discardableResult public func reconcile(bookID: String, accountID: String, date: String, observedMinor: String, expectedBasis: String, note: String, requestID: String) throws -> [String: ConnorJSONValue] {
-        let suffix = SHA256.hash(data: Data(requestID.utf8)).prefix(12).map { String(format: "%02x",$0) }.joined(); let id = "reconciliation_" + suffix
-        if let prior = try store.get(collection: "finance_reports",id: id) {
-            let expected = ["bookId": bookID,"accountId": accountID,"businessDate": date,"observedMinor": observedMinor,"basis": expectedBasis,"note": note]
-            guard expected.allSatisfy({ AccountLedgerContract.text(prior,$0.key) == $0.value }) else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
+        return try store.inContext {
+            let suffix = SHA256.hash(data: Data(requestID.utf8)).prefix(12).map { String(format: "%02x",$0) }.joined(); let id = "reconciliation_" + suffix
+            if let prior = try store.get(collection: "finance_reports",id: id) {
+                let expected = ["bookId": bookID,"accountId": accountID,"businessDate": date,"observedMinor": observedMinor,"basis": expectedBasis,"note": note]
+                guard expected.allSatisfy({ AccountLedgerContract.text(prior,$0.key) == $0.value }) else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
+            }
+            var value = try reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observedMinor)
+            guard AccountLedgerContract.text(value,"basis") == expectedBasis else { throw AccountLedgerError.invalid("账务或核对内容已变化，请重新预览。") }
+            value["schemaVersion"] = .number(2); value["id"] = .string(id); value["revisionId"] = .string("rev_reconciliation_" + suffix); value["note"] = .string(note); value["recordedAt"] = .string(ISO8601DateFormatter().string(from: Date()))
+            try store.save(collection: "finance_reports",value: value,requestID: requestID); return value
+
         }
-        var value = try reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observedMinor)
-        guard AccountLedgerContract.text(value,"basis") == expectedBasis else { throw AccountLedgerError.invalid("账务或核对内容已变化，请重新预览。") }
-        value["schemaVersion"] = .number(2); value["id"] = .string(id); value["revisionId"] = .string("rev_reconciliation_" + suffix); value["note"] = .string(note); value["recordedAt"] = .string(ISO8601DateFormatter().string(from: Date()))
-        try store.save(collection: "finance_reports",value: value,requestID: requestID); return value
     }
 }

@@ -4,7 +4,15 @@ private final class AccountLedgerOwnerBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value = "local"
     func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
-    func set(_ next: String) -> Bool { lock.lock(); defer { lock.unlock() }; if value == next { return false }; value = next; return true }
+    private var session = ""
+    private var generation: UInt64 = 0
+    private var available = true
+    func stamp() -> String { lock.lock(); defer { lock.unlock() }; return available ? value + "|" + String(generation) : "" }
+    func set(_ next: String, session: String, available: Bool) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard value != next || self.session != session || self.available != available else { return false }
+        value = next; self.session = session; self.available = available; generation &+= 1; return true
+    }
 }
 private final class AccountLedgerRuntimeCache: @unchecked Sendable {
     private let lock = NSLock()
@@ -23,17 +31,18 @@ public final class AccountLedgerRuntime: @unchecked Sendable {
     private let owner = AccountLedgerOwnerBox()
     public let service: AccountLedgerService
     public var scope: String { owner.get() }
+    public var contextStamp: String { owner.stamp() }
     public static func shared(paths: AppStoragePaths) throws -> AccountLedgerRuntime { try cache.get(paths: paths) }
     fileprivate init(paths: AppStoragePaths) throws {
         let owner = self.owner
-        let store = try AccountLedgerStore(url: paths.graphDirectory.appendingPathComponent("account-ledger-v2.sqlite"), owner: { owner.get() })
+        let store = try AccountLedgerStore(url: paths.graphDirectory.appendingPathComponent("account-ledger-v2.sqlite"), owner: { owner.get() }, context: { owner.stamp() })
         service = AccountLedgerService(store: store)
         store.onChanged = { [weak self] in
             NotificationCenter.default.post(name: Self.didChange, object: self)
             AppAccountSyncSignal.postLocalDataDidChange()
         }
     }
-    public func setScope(_ value: String) {
-        if owner.set(value) { NotificationCenter.default.post(name: Self.didChange, object: self) }
+    public func setScope(_ value: String, sessionStamp: String = "", available: Bool = true) {
+        if owner.set(value, session: sessionStamp, available: available) { NotificationCenter.default.post(name: Self.didChange, object: self) }
     }
 }

@@ -6,16 +6,36 @@ import SQLite3
 public final class AccountLedgerStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
-    private let owner: @Sendable () -> String
+    private let currentOwner: @Sendable () -> String
+    private let currentContext: @Sendable () -> String
+    private var binding: (owner: String, stamp: String)?
     private var depth = 0
     private var changed = false
     public var onChanged: (@Sendable () -> Void)?
     private let encoder: JSONEncoder = { let result = JSONEncoder(); result.outputFormatting = [.sortedKeys]; return result }()
     private let decoder = JSONDecoder()
-    public var scope: String { owner() }
+    public var scope: String { lock.lock(); defer { lock.unlock() }; return owner() }
+    public var contextStamp: String { lock.lock(); defer { lock.unlock() }; return currentContext() }
+    private func owner() -> String { binding?.owner ?? currentOwner() }
+    private func validateBinding() throws {
+        if let binding { guard binding.owner == currentOwner(), binding.stamp == currentContext() else { throw AccountLedgerError.invalid("账号会话已变化，请重新打开财务操作。") } }
+    }
+    public func inContext<T>(expected: String? = nil, _ body: () throws -> T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        let prior = binding
+        if let prior {
+            guard expected == nil || expected == prior.stamp else { throw AccountLedgerError.invalid("账号会话已变化。") }
+            try validateBinding(); let result = try body(); try validateBinding(); return result
+        }
+        let stamp = currentContext(); let account = currentOwner()
+        guard !stamp.isEmpty, currentContext() == stamp, currentOwner() == account, expected == nil || expected == stamp else { throw AccountLedgerError.invalid("账号会话正在变化，请重新打开财务操作。") }
+        binding = (account, stamp); defer { binding = prior }
+        let result = try body(); try validateBinding(); return result
+    }
 
-    public init(url: URL, owner: @escaping @Sendable () -> String) throws {
-        self.owner = owner
+    public init(url: URL, owner: @escaping @Sendable () -> String, context: (@Sendable () -> String)? = nil) throws {
+        self.currentOwner = owner
+        self.currentContext = context ?? owner
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             if let db { sqlite3_close(db) }; db = nil
@@ -34,6 +54,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
     }
     deinit { sqlite3_close(db) }
     private func statement(_ sql: String, _ arguments: [String]) throws -> OpaquePointer {
+        try validateBinding()
         var result: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &result, nil) == SQLITE_OK, let result else { throw AccountLedgerError.invalid("账本数据库语句无效。") }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -67,28 +88,40 @@ public final class AccountLedgerStore: @unchecked Sendable {
     }
     private func json(_ value: [String: ConnorJSONValue]) throws -> String { String(decoding: try encoder.encode(value), as: UTF8.self) }
     public func transaction<T>(_ body: () throws -> T) throws -> T {
-        lock.lock(); defer { lock.unlock() }
-        let outer = depth == 0; let originalOwner = owner()
-        if outer { try execute("BEGIN IMMEDIATE") }
-        depth += 1; defer { depth -= 1 }
-        do {
-            let result = try body()
-            guard originalOwner == owner() else { throw AccountLedgerError.invalid("账号已切换，请重试。") }
-            if outer { try execute("COMMIT"); if changed { changed = false; onChanged?() } }
-            return result
-        } catch { if outer { try? execute("ROLLBACK"); changed = false }; throw error }
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            let outer = depth == 0; let originalOwner = owner()
+            if outer { try execute("BEGIN IMMEDIATE") }
+            depth += 1; defer { depth -= 1 }
+            do {
+                let result = try body()
+                guard originalOwner == owner() else { throw AccountLedgerError.invalid("账号已切换，请重试。") }
+                if outer { try execute("COMMIT"); if changed { changed = false; onChanged?() } }
+                return result
+            } catch { if outer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); changed = false }; throw error }
+
+        }
     }
     public func get(collection: String, id: String) throws -> [String: ConnorJSONValue]? {
-        lock.lock(); defer { lock.unlock() }
-        return try rows("SELECT payload FROM records WHERE owner=? AND collection=? AND id=? AND deleted=0", [owner(), collection, id]).first.map(decode)
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            return try rows("SELECT payload FROM records WHERE owner=? AND collection=? AND id=? AND deleted=0", [owner(), collection, id]).first.map(decode)
+
+        }
     }
     public func list(collection: String, bookID: String? = nil) throws -> [[String: ConnorJSONValue]] {
-        lock.lock(); defer { lock.unlock() }
-        return try rows("SELECT payload FROM records WHERE owner=? AND collection=? AND deleted=0" + (bookID == nil ? " ORDER BY id" : " AND book_id=? ORDER BY id"), [owner(), collection] + (bookID.map { [$0] } ?? [])).map(decode)
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            return try rows("SELECT payload FROM records WHERE owner=? AND collection=? AND deleted=0" + (bookID == nil ? " ORDER BY id" : " AND book_id=? ORDER BY id"), [owner(), collection] + (bookID.map { [$0] } ?? [])).map(decode)
+
+        }
     }
     public func history(collection: String, id: String) throws -> [[String: ConnorJSONValue]] {
-        lock.lock(); defer { lock.unlock() }
-        return try rows("SELECT payload FROM revisions WHERE owner=? AND collection=? AND id=? ORDER BY rowid", [owner(), collection, id]).map(decode)
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            return try rows("SELECT payload FROM revisions WHERE owner=? AND collection=? AND id=? ORDER BY rowid", [owner(), collection, id]).map(decode)
+
+        }
     }
     private func checkRevision(collection: String, value: [String: ConnorJSONValue]) throws {
         if let prior = try rows("SELECT collection,id,payload FROM revisions WHERE owner=? AND revision_id=?", [owner(),AccountLedgerContract.text(value,"revisionId")]).first {
@@ -96,30 +129,33 @@ public final class AccountLedgerStore: @unchecked Sendable {
         }
     }
     public func save(collection: String, value: [String: ConnorJSONValue], requestID: String, deleted: Bool = false) throws {
-        try AccountLedgerContract.validate(collection: collection, value: value)
-        guard !requestID.isEmpty, requestID.utf8.count <= 128 else { throw AccountLedgerError.invalid("请求标识无效。") }
-        try transaction {
-            let account = owner(); let id = AccountLedgerContract.text(value, "id"); let revision = AccountLedgerContract.text(value, "revisionId"); let payload = try json(value)
-            if let prior = try rows("SELECT collection,id,payload FROM requests WHERE owner=? AND request_id=?", [account, requestID]).first {
-                guard prior["collection"] == collection, prior["id"] == id, try decode(prior) == value else { throw AccountLedgerError.invalid("同一请求不能改变内容。") }; return
+        return try inContext {
+            try AccountLedgerContract.validate(collection: collection, value: value)
+            guard !requestID.isEmpty, requestID.utf8.count <= 128 else { throw AccountLedgerError.invalid("请求标识无效。") }
+            try transaction {
+                let account = owner(); let id = AccountLedgerContract.text(value, "id"); let revision = AccountLedgerContract.text(value, "revisionId"); let payload = try json(value)
+                if let prior = try rows("SELECT collection,id,payload FROM requests WHERE owner=? AND request_id=?", [account, requestID]).first {
+                    guard prior["collection"] == collection, prior["id"] == id, try decode(prior) == value else { throw AccountLedgerError.invalid("同一请求不能改变内容。") }; return
+                }
+                guard try rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", [account, collection, id]).isEmpty else { throw AccountLedgerError.invalid("存在版本冲突，请先核对。") }
+                let prior = try rows("SELECT revision_id,deleted FROM records WHERE owner=? AND collection=? AND id=?", [account, collection, id]).first
+                guard prior?["deleted"] != "1", (prior?["revision_id"] ?? "") == AccountLedgerContract.text(value, "parentRevisionId") else { throw AccountLedgerError.invalid("记录已变化或删除，请重新核对。") }
+                let bookID = AccountLedgerContract.text(value,"bookId")
+                if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
+                if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID)) }
+                if collection == "finance_accounts", let old = try get(collection: collection,id: id) { try AccountLedgerBusinessRules.validateAccount(value,old: old,transactions: list(collection: "finance_transactions",bookID: bookID)) }
+                if collection == "finance_reports", AccountLedgerContract.text(value,"kind") == "reconciliation" {
+                    guard prior == nil, !deleted, let book = try get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("核对记录作为历史保留，请新建一次核对。") }
+                    try AccountLedgerReconciliation.check(value,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
+                }
+                try checkRevision(collection: collection, value: value)
+                try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
+                try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])
+                try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, requestID, collection, id, payload])
+                try execute("INSERT OR REPLACE INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,?,?,?,?,?)", [account, collection, id, revision, requestID, deleted ? "1" : "0"])
+                changed = true
             }
-            guard try rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", [account, collection, id]).isEmpty else { throw AccountLedgerError.invalid("存在版本冲突，请先核对。") }
-            let prior = try rows("SELECT revision_id,deleted FROM records WHERE owner=? AND collection=? AND id=?", [account, collection, id]).first
-            guard prior?["deleted"] != "1", (prior?["revision_id"] ?? "") == AccountLedgerContract.text(value, "parentRevisionId") else { throw AccountLedgerError.invalid("记录已变化或删除，请重新核对。") }
-            let bookID = AccountLedgerContract.text(value,"bookId")
-            if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
-            if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID)) }
-            if collection == "finance_accounts", let old = try get(collection: collection,id: id) { try AccountLedgerBusinessRules.validateAccount(value,old: old,transactions: list(collection: "finance_transactions",bookID: bookID)) }
-            if collection == "finance_reports", AccountLedgerContract.text(value,"kind") == "reconciliation" {
-                guard prior == nil, !deleted, let book = try get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("核对记录作为历史保留，请新建一次核对。") }
-                try AccountLedgerReconciliation.check(value,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
-            }
-            try checkRevision(collection: collection, value: value)
-            try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
-            try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])
-            try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, requestID, collection, id, payload])
-            try execute("INSERT OR REPLACE INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,?,?,?,?,?)", [account, collection, id, revision, requestID, deleted ? "1" : "0"])
-            changed = true
+
         }
     }
 }
@@ -133,20 +169,29 @@ extension AccountLedgerStore {
         public let revisionID: String
     }
     public func syncRecords() throws -> [SyncRecord] {
-        lock.lock(); defer { lock.unlock() }
-        return try rows("SELECT r.* FROM records r WHERE owner=? AND NOT EXISTS(SELECT 1 FROM conflicts c WHERE c.owner=r.owner AND c.collection=r.collection AND c.id=r.id)", [owner()]).map {
-            SyncRecord(collection: $0["collection"]!, id: $0["id"]!, value: try decode($0), deleted: $0["deleted"] == "1", revisionID: $0["revision_id"]!)
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            return try rows("SELECT r.* FROM records r WHERE owner=? AND NOT EXISTS(SELECT 1 FROM conflicts c WHERE c.owner=r.owner AND c.collection=r.collection AND c.id=r.id)", [owner()]).map {
+                SyncRecord(collection: $0["collection"]!, id: $0["id"]!, value: try decode($0), deleted: $0["deleted"] == "1", revisionID: $0["revision_id"]!)
+            }
+
         }
     }
     public func conflicts(bookID: String? = nil) throws -> [[String: ConnorJSONValue]] {
-        lock.lock(); defer { lock.unlock() }
-        return try rows("SELECT c.* FROM conflicts c JOIN records r ON c.owner=r.owner AND c.collection=r.collection AND c.id=r.id WHERE c.owner=?" + (bookID == nil ? "" : " AND r.book_id=?"), [owner()] + (bookID.map { [$0] } ?? [])).map {
-            ["collection": .string($0["collection"]!), "id": .string($0["id"]!), "version": .number(Double($0["version"]!)!), "deleted": .bool($0["deleted"] == "1"), "remote": .object(try decode($0))]
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            return try rows("SELECT c.* FROM conflicts c JOIN records r ON c.owner=r.owner AND c.collection=r.collection AND c.id=r.id WHERE c.owner=?" + (bookID == nil ? "" : " AND r.book_id=?"), [owner()] + (bookID.map { [$0] } ?? [])).map {
+                ["collection": .string($0["collection"]!), "id": .string($0["id"]!), "version": .number(Double($0["version"]!)!), "deleted": .bool($0["deleted"] == "1"), "remote": .object(try decode($0))]
+            }
+
         }
     }
     public func acknowledge(collection: String, id: String, revisionID: String) throws {
-        lock.lock(); defer { lock.unlock() }
-        try execute("DELETE FROM outbox WHERE owner=? AND collection=? AND id=? AND revision_id=?", [owner(), collection, id, revisionID])
+        return try inContext {
+            lock.lock(); defer { lock.unlock() }
+            try execute("DELETE FROM outbox WHERE owner=? AND collection=? AND id=? AND revision_id=?", [owner(), collection, id, revisionID])
+
+        }
     }
     private func writeRemote(collection: String, value: [String: ConnorJSONValue], deleted: Bool) throws {
         let account = owner(); let id = AccountLedgerContract.text(value, "id"); let revision = AccountLedgerContract.text(value, "revisionId"); let payload = try json(value)
@@ -155,52 +200,58 @@ extension AccountLedgerStore {
         try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])
     }
     @discardableResult public func applyRemote(collection: String, id: String, value: [String: ConnorJSONValue], deleted: Bool, version: Int64) throws -> Bool {
-        try AccountLedgerContract.validate(collection: collection, value: value)
-        guard AccountLedgerContract.text(value, "id") == id else { throw AccountLedgerError.invalid("同步标识与账务内容不一致。") }
-        return try transaction {
-            let account = owner()
-            let arguments = [account, collection, id]
-            let local = try rows("SELECT payload,deleted FROM records WHERE owner=? AND collection=? AND id=?", arguments).first
-            let dirty = try !rows("SELECT 1 FROM outbox WHERE owner=? AND collection=? AND id=?", arguments).isEmpty
-            let conflict = try !rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments).isEmpty
-            if dirty, let local, try decode(local) != value || (local["deleted"] == "1") != deleted {
-                let localValue = try decode(local)
-                if !deleted, AccountLedgerContract.text(localValue, "parentRevisionId") == AccountLedgerContract.text(value, "revisionId") { return false }
-                try execute("INSERT OR REPLACE INTO conflicts(owner,collection,id,version,payload,deleted) VALUES(?,?,?,?,?,?)", arguments + [String(version), try json(value), deleted ? "1" : "0"])
-                changed = true; return false
+        return try inContext {
+            try AccountLedgerContract.validate(collection: collection, value: value)
+            guard AccountLedgerContract.text(value, "id") == id else { throw AccountLedgerError.invalid("同步标识与账务内容不一致。") }
+            return try transaction {
+                let account = owner()
+                let arguments = [account, collection, id]
+                let local = try rows("SELECT payload,deleted FROM records WHERE owner=? AND collection=? AND id=?", arguments).first
+                let dirty = try !rows("SELECT 1 FROM outbox WHERE owner=? AND collection=? AND id=?", arguments).isEmpty
+                let conflict = try !rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments).isEmpty
+                if dirty, let local, try decode(local) != value || (local["deleted"] == "1") != deleted {
+                    let localValue = try decode(local)
+                    if !deleted, AccountLedgerContract.text(localValue, "parentRevisionId") == AccountLedgerContract.text(value, "revisionId") { return false }
+                    try execute("INSERT OR REPLACE INTO conflicts(owner,collection,id,version,payload,deleted) VALUES(?,?,?,?,?,?)", arguments + [String(version), try json(value), deleted ? "1" : "0"])
+                    changed = true; return false
+                }
+                if conflict {
+                    try execute("UPDATE conflicts SET version=?,payload=?,deleted=? WHERE owner=? AND collection=? AND id=?", [String(version), try json(value), deleted ? "1" : "0"] + arguments)
+                    changed = true; return false
+                }
+                try writeRemote(collection: collection, value: value, deleted: deleted)
+                try acknowledge(collection: collection, id: id, revisionID: AccountLedgerContract.text(value, "revisionId"))
+                changed = true; return true
             }
-            if conflict {
-                try execute("UPDATE conflicts SET version=?,payload=?,deleted=? WHERE owner=? AND collection=? AND id=?", [String(version), try json(value), deleted ? "1" : "0"] + arguments)
-                changed = true; return false
-            }
-            try writeRemote(collection: collection, value: value, deleted: deleted)
-            try acknowledge(collection: collection, id: id, revisionID: AccountLedgerContract.text(value, "revisionId"))
-            changed = true; return true
+
         }
     }
     public func resolve(collection: String, id: String, expectedVersion: Int64, keepLocal: Bool, requestID: String) throws {
-        guard !requestID.isEmpty, requestID.utf8.count <= 128 else { throw AccountLedgerError.invalid("请求标识无效。") }
-        try transaction {
-            let arguments = [owner(), collection, id]
-            guard let conflict = try rows("SELECT * FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments).first,
-                  conflict["version"] == String(expectedVersion) else { throw AccountLedgerError.invalid("远端版本已变化，请重新核对。") }
-            let deleted = conflict["deleted"] == "1"
-            guard !keepLocal || !deleted else { throw AccountLedgerError.invalid("远端已删除，请保留删除并新建记录。") }
-            let remote = try decode(conflict)
-            var value = remote
-            if keepLocal {
-                guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
-                value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
+        return try inContext {
+            guard !requestID.isEmpty, requestID.utf8.count <= 128 else { throw AccountLedgerError.invalid("请求标识无效。") }
+            try transaction {
+                let arguments = [owner(), collection, id]
+                guard let conflict = try rows("SELECT * FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments).first,
+                      conflict["version"] == String(expectedVersion) else { throw AccountLedgerError.invalid("远端版本已变化，请重新核对。") }
+                let deleted = conflict["deleted"] == "1"
+                guard !keepLocal || !deleted else { throw AccountLedgerError.invalid("远端已删除，请保留删除并新建记录。") }
+                let remote = try decode(conflict)
+                var value = remote
+                if keepLocal {
+                    guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
+                    value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
+                }
+                try AccountLedgerContract.validate(collection: collection, value: value)
+                if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: AccountLedgerContract.text(value,"bookId")),transactions: list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId"))) }
+                if deleted, collection == "finance_transactions", try list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId")).contains(where: { AccountLedgerContract.text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }) { throw AccountLedgerError.invalid("请先撤销关联退款，再采用删除版本。") }
+                if keepLocal { try writeRemote(collection: collection,value: remote,deleted: deleted) }
+                try writeRemote(collection: collection, value: value, deleted: !keepLocal && deleted)
+                try execute("DELETE FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments)
+                try execute("DELETE FROM outbox WHERE owner=? AND collection=? AND id=?", arguments)
+                if keepLocal { try execute("INSERT INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,?,?,?,?,0)", arguments + [AccountLedgerContract.text(value, "revisionId"), requestID]) }
+                changed = true
             }
-            try AccountLedgerContract.validate(collection: collection, value: value)
-            if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: AccountLedgerContract.text(value,"bookId")),transactions: list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId"))) }
-            if deleted, collection == "finance_transactions", try list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId")).contains(where: { AccountLedgerContract.text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }) { throw AccountLedgerError.invalid("请先撤销关联退款，再采用删除版本。") }
-            if keepLocal { try writeRemote(collection: collection,value: remote,deleted: deleted) }
-            try writeRemote(collection: collection, value: value, deleted: !keepLocal && deleted)
-            try execute("DELETE FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments)
-            try execute("DELETE FROM outbox WHERE owner=? AND collection=? AND id=?", arguments)
-            if keepLocal { try execute("INSERT INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,?,?,?,?,0)", arguments + [AccountLedgerContract.text(value, "revisionId"), requestID]) }
-            changed = true
+
         }
     }
 }

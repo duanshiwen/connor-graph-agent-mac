@@ -11,62 +11,77 @@ public final class AccountLedgerService: @unchecked Sendable {
         guard let result = try store.get(collection: "finance_books", id: id) else { throw AccountLedgerError.invalid("找不到账本。") }; return result
     }
     public func account(bookID: String, id: String) throws -> [String: ConnorJSONValue] {
-        guard let result = try store.get(collection: "finance_accounts", id: id), text(result, "bookId") == bookID, !flag(result, "archived") else { throw AccountLedgerError.invalid("账户不存在、不属于当前账本或已归档。") }; return result
+        return try store.inContext {
+            guard let result = try store.get(collection: "finance_accounts", id: id), text(result, "bookId") == bookID, !flag(result, "archived") else { throw AccountLedgerError.invalid("账户不存在、不属于当前账本或已归档。") }; return result
+
+        }
     }
     @discardableResult public func createBook(name: String, currency: String, timeZone: String, requestID: String) throws -> [String: ConnorJSONValue] {
-        let id = "book_" + key(requestID)
-        if let prior = try store.get(collection: "finance_books", id: id) {
-            guard text(prior, "name") == name.trimmingCharacters(in: .whitespacesAndNewlines), text(prior, "currency") == currency, text(prior, "timeZone") == timeZone else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
-        }
-        var value = AccountLedgerContract.newRecord(id: id, bookID: id)
-        value["name"] = .string(name.trimmingCharacters(in: .whitespacesAndNewlines)); value["currency"] = .string(currency); value["timeZone"] = .string(timeZone)
-        try store.transaction {
-            try store.save(collection: "finance_books", value: value, requestID: requestID)
-            for (code, name, type) in [("cash", "现金", "asset"), ("expense", "其他支出", "expense"), ("income", "其他收入", "income"), ("opening", "期初权益", "equity"), ("adjustment", "余额调整", "equity"), ("receivable", "报销应收", "asset")] {
-                var a = AccountLedgerContract.newRecord(id: id + "_" + code, bookID: id); a["name"] = .string(name); a["accountType"] = .string(type); a["openingKnown"] = .bool(code != "cash")
-                try store.save(collection: "finance_accounts", value: a, requestID: requestID + "_" + code)
+        return try store.inContext {
+            let id = "book_" + key(requestID)
+            if let prior = try store.get(collection: "finance_books", id: id) {
+                guard text(prior, "name") == name.trimmingCharacters(in: .whitespacesAndNewlines), text(prior, "currency") == currency, text(prior, "timeZone") == timeZone else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
             }
+            var value = AccountLedgerContract.newRecord(id: id, bookID: id)
+            value["name"] = .string(name.trimmingCharacters(in: .whitespacesAndNewlines)); value["currency"] = .string(currency); value["timeZone"] = .string(timeZone)
+            try store.transaction {
+                try store.save(collection: "finance_books", value: value, requestID: requestID)
+                for (code, name, type) in [("cash", "现金", "asset"), ("expense", "其他支出", "expense"), ("income", "其他收入", "income"), ("opening", "期初权益", "equity"), ("adjustment", "余额调整", "equity"), ("receivable", "报销应收", "asset")] {
+                    var a = AccountLedgerContract.newRecord(id: id + "_" + code, bookID: id); a["name"] = .string(name); a["accountType"] = .string(type); a["openingKnown"] = .bool(code != "cash")
+                    try store.save(collection: "finance_accounts", value: a, requestID: requestID + "_" + code)
+                }
+            }
+            return value
+
         }
-        return value
     }
     public func transaction(id: String, bookID: String, kind: String, date: String, note: String, entries: [(String, String)]) -> [String: ConnorJSONValue] {
         var value = AccountLedgerContract.newRecord(id: id, bookID: bookID); value["kind"] = .string(kind); value["businessDate"] = .string(date); value["note"] = .string(note)
         value["entries"] = .array(entries.map { .object(["accountId": .string($0.0), "amountMinor": .string($0.1)]) }); return value
     }
     @discardableResult public func completeOpening(bookID: String, accountID: String, openingMinor: String, date: String, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
-        _ = try book(bookID); guard AccountLedgerReconciliation.validDate(date) else { throw AccountLedgerError.invalid("账户开通日期无效。") }; let n = try AccountLedgerContract.minor(openingMinor)
-        guard var value = try store.get(collection: "finance_accounts",id: accountID), text(value,"bookId") == bookID, ["asset","liability"].contains(text(value,"accountType")), accountID != bookID + "_receivable", !flag(value,"archived") else { throw AccountLedgerError.invalid("请选择当前账本未归档的资金账户。") }
-        let revision = "rev_opening_account_" + key(requestID)
-        if text(value,"revisionId") == revision { guard text(value,"parentRevisionId") == expectedRevision, text(value,"openingDate") == date, text(value,"openingMinor") == openingMinor else { throw AccountLedgerError.invalid("请求内容已改变。") }; return value }
-        guard text(value,"revisionId") == expectedRevision else { throw AccountLedgerError.invalid("账户已变化，请重新核对。") }; guard !flag(value,"openingKnown") else { throw AccountLedgerError.invalid("期初已经确认，请通过余额调整处理。") }
-        value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["openingKnown"] = .bool(true); value["openingDate"] = .string(date); value["openingMinor"] = .string(openingMinor)
-        let openingID = "opening_" + key(requestID); if n != 0 { value["openingTransactionId"] = .string(openingID) }
-        try store.transaction { try store.save(collection: "finance_accounts",value: value,requestID: requestID); if n != 0 { let signed = text(value,"accountType") == "liability" ? -n : n; try submit(transaction(id: openingID,bookID: bookID,kind: "opening",date: date,note: "补录账户期初",entries: [(accountID,NSDecimalNumber(decimal: signed).stringValue),(bookID + "_opening",NSDecimalNumber(decimal: -signed).stringValue)]),requestID: requestID + "_opening") } }; return value
+        return try store.inContext {
+            _ = try book(bookID); guard AccountLedgerReconciliation.validDate(date) else { throw AccountLedgerError.invalid("账户开通日期无效。") }; let n = try AccountLedgerContract.minor(openingMinor)
+            guard var value = try store.get(collection: "finance_accounts",id: accountID), text(value,"bookId") == bookID, ["asset","liability"].contains(text(value,"accountType")), accountID != bookID + "_receivable", !flag(value,"archived") else { throw AccountLedgerError.invalid("请选择当前账本未归档的资金账户。") }
+            let revision = "rev_opening_account_" + key(requestID)
+            if text(value,"revisionId") == revision { guard text(value,"parentRevisionId") == expectedRevision, text(value,"openingDate") == date, text(value,"openingMinor") == openingMinor else { throw AccountLedgerError.invalid("请求内容已改变。") }; return value }
+            guard text(value,"revisionId") == expectedRevision else { throw AccountLedgerError.invalid("账户已变化，请重新核对。") }; guard !flag(value,"openingKnown") else { throw AccountLedgerError.invalid("期初已经确认，请通过余额调整处理。") }
+            value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["openingKnown"] = .bool(true); value["openingDate"] = .string(date); value["openingMinor"] = .string(openingMinor)
+            let openingID = "opening_" + key(requestID); if n != 0 { value["openingTransactionId"] = .string(openingID) }
+            try store.transaction { try store.save(collection: "finance_accounts",value: value,requestID: requestID); if n != 0 { let signed = text(value,"accountType") == "liability" ? -n : n; try submit(transaction(id: openingID,bookID: bookID,kind: "opening",date: date,note: "补录账户期初",entries: [(accountID,NSDecimalNumber(decimal: signed).stringValue),(bookID + "_opening",NSDecimalNumber(decimal: -signed).stringValue)]),requestID: requestID + "_opening") } }; return value
+
+        }
     }
     @discardableResult public func setAccountArchived(bookID: String, accountID: String, archived: Bool, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
-        _ = try book(bookID)
-        guard var value = try store.get(collection: "finance_accounts",id: accountID), text(value,"bookId") == bookID, ["asset","liability"].contains(text(value,"accountType")), accountID != bookID + "_receivable" else { throw AccountLedgerError.invalid("只能归档当前账本的资金账户。") }
-        let revision = "rev_account_" + key(requestID)
-        if text(value,"revisionId") == revision { guard text(value,"parentRevisionId") == expectedRevision, flag(value,"archived") == archived else { throw AccountLedgerError.invalid("请求内容已改变。") }; return value }
-        guard text(value,"revisionId") == expectedRevision else { throw AccountLedgerError.invalid("记录已变化，请重新核对。") }
-        value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["archived"] = .bool(archived); try store.save(collection: "finance_accounts",value: value,requestID: requestID); return value
+        return try store.inContext {
+            _ = try book(bookID)
+            guard var value = try store.get(collection: "finance_accounts",id: accountID), text(value,"bookId") == bookID, ["asset","liability"].contains(text(value,"accountType")), accountID != bookID + "_receivable" else { throw AccountLedgerError.invalid("只能归档当前账本的资金账户。") }
+            let revision = "rev_account_" + key(requestID)
+            if text(value,"revisionId") == revision { guard text(value,"parentRevisionId") == expectedRevision, flag(value,"archived") == archived else { throw AccountLedgerError.invalid("请求内容已改变。") }; return value }
+            guard text(value,"revisionId") == expectedRevision else { throw AccountLedgerError.invalid("记录已变化，请重新核对。") }
+            value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["archived"] = .bool(archived); try store.save(collection: "finance_accounts",value: value,requestID: requestID); return value
+
+        }
     }
     @discardableResult public func createAccount(bookID: String, name: String, type: String, openingMinor: String?, date: String, requestID: String) throws -> [String: ConnorJSONValue] {
-        _ = try book(bookID); guard ["asset", "liability"].contains(type) else { throw AccountLedgerError.invalid("资金账户类型无效。") }
-        let id = "account_" + key(requestID)
-        if let prior = try store.get(collection: "finance_accounts", id: id) {
-            guard text(prior, "bookId") == bookID, text(prior, "name") == name, text(prior, "accountType") == type, text(prior, "openingDate") == date, text(prior, "openingMinor") == (openingMinor ?? "") else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
-        }
-        var value = AccountLedgerContract.newRecord(id: id, bookID: bookID); value["name"] = .string(name); value["accountType"] = .string(type); value["openingKnown"] = .bool(openingMinor != nil); value["openingDate"] = .string(date); value["openingMinor"] = openingMinor.map(ConnorJSONValue.string) ?? .null
-        if let openingMinor, try AccountLedgerContract.minor(openingMinor) != 0 { value["openingTransactionId"] = .string("opening_" + key(requestID)) }
-        try store.transaction {
-            try store.save(collection: "finance_accounts", value: value, requestID: requestID)
-            if let openingMinor {
-                var n = try AccountLedgerContract.minor(openingMinor); if type == "liability" { n = -n }
-                if n != 0 { try submit(transaction(id: "opening_" + key(requestID), bookID: bookID, kind: "opening", date: date, note: "账户期初", entries: [(id, NSDecimalNumber(decimal: n).stringValue), (bookID + "_opening", NSDecimalNumber(decimal: -n).stringValue)]), requestID: requestID + "_opening") }
+        return try store.inContext {
+            _ = try book(bookID); guard ["asset", "liability"].contains(type) else { throw AccountLedgerError.invalid("资金账户类型无效。") }
+            let id = "account_" + key(requestID)
+            if let prior = try store.get(collection: "finance_accounts", id: id) {
+                guard text(prior, "bookId") == bookID, text(prior, "name") == name, text(prior, "accountType") == type, text(prior, "openingDate") == date, text(prior, "openingMinor") == (openingMinor ?? "") else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
             }
+            var value = AccountLedgerContract.newRecord(id: id, bookID: bookID); value["name"] = .string(name); value["accountType"] = .string(type); value["openingKnown"] = .bool(openingMinor != nil); value["openingDate"] = .string(date); value["openingMinor"] = openingMinor.map(ConnorJSONValue.string) ?? .null
+            if let openingMinor, try AccountLedgerContract.minor(openingMinor) != 0 { value["openingTransactionId"] = .string("opening_" + key(requestID)) }
+            try store.transaction {
+                try store.save(collection: "finance_accounts", value: value, requestID: requestID)
+                if let openingMinor {
+                    var n = try AccountLedgerContract.minor(openingMinor); if type == "liability" { n = -n }
+                    if n != 0 { try submit(transaction(id: "opening_" + key(requestID), bookID: bookID, kind: "opening", date: date, note: "账户期初", entries: [(id, NSDecimalNumber(decimal: n).stringValue), (bookID + "_opening", NSDecimalNumber(decimal: -n).stringValue)]), requestID: requestID + "_opening") }
+                }
+            }
+            return value
+
         }
-        return value
     }
     private func entries(_ value: [String: ConnorJSONValue]) throws -> [[String: ConnorJSONValue]] {
         guard case let .array(items)? = value["entries"] else { throw AccountLedgerError.invalid("缺少交易分录。") }
@@ -76,69 +91,81 @@ public final class AccountLedgerService: @unchecked Sendable {
         try entries(value).reduce(Decimal.zero) { sum, entry in let n = try AccountLedgerContract.minor(text(entry, "amountMinor")); return sum + max(n, 0) }
     }
     @discardableResult public func record(bookID: String, kind: String, amount: String, from: String, to: String, date: String, note: String, requestID: String, originalID: String? = nil) throws -> [String: ConnorJSONValue] {
-        let currency = text(try book(bookID), "currency"); let n = try AccountLedgerContract.parseAmount(amount, currency: currency); let id = "tx_" + key(requestID)
-        var value = transaction(id: id, bookID: bookID, kind: kind, date: date, note: note, entries: [(to, n), (from, "-" + n)]); value["originalTransactionId"] = originalID.map(ConnorJSONValue.string)
-        if let prior = try store.get(collection: "finance_transactions", id: id) {
-            guard ["bookId", "kind", "businessDate", "note", "entries", "originalTransactionId"].allSatisfy({ prior[$0] == value[$0] }) else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
+        return try store.inContext {
+            let currency = text(try book(bookID), "currency"); let n = try AccountLedgerContract.parseAmount(amount, currency: currency); let id = "tx_" + key(requestID)
+            var value = transaction(id: id, bookID: bookID, kind: kind, date: date, note: note, entries: [(to, n), (from, "-" + n)]); value["originalTransactionId"] = originalID.map(ConnorJSONValue.string)
+            if let prior = try store.get(collection: "finance_transactions", id: id) {
+                guard ["bookId", "kind", "businessDate", "note", "entries", "originalTransactionId"].allSatisfy({ prior[$0] == value[$0] }) else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
+            }
+            let ft = text(try account(bookID: bookID, id: from), "accountType"); let tt = text(try account(bookID: bookID, id: to), "accountType"); let funds = ["asset", "liability"]
+            let valid: Bool
+            switch kind {
+            case "expense": valid = funds.contains(ft) && tt == "expense"
+            case "income": valid = ft == "income" && funds.contains(tt)
+            case "transfer": valid = funds.contains(ft) && funds.contains(tt)
+            case "repayment": valid = ft == "asset" && tt == "liability"
+            case "refund": valid = ft == "expense" && funds.contains(tt)
+            case "claim": valid = funds.contains(ft) && tt == "asset"
+            default: valid = false
+            }
+            guard from != to, valid else { throw AccountLedgerError.invalid("交易类型与账户不匹配。") }
+            if kind == "refund" {
+                guard let original = try store.get(collection: "finance_transactions",id: originalID ?? "") else { throw AccountLedgerError.invalid("退款须关联原消费。") }
+                value["originalRevisionId"] = original["revisionId"]; value["originalBasis"] = .string(try AccountLedgerBusinessRules.basis(original))
+            }
+            try submit(value, requestID: requestID); return value
+
         }
-        let ft = text(try account(bookID: bookID, id: from), "accountType"); let tt = text(try account(bookID: bookID, id: to), "accountType"); let funds = ["asset", "liability"]
-        let valid: Bool
-        switch kind {
-        case "expense": valid = funds.contains(ft) && tt == "expense"
-        case "income": valid = ft == "income" && funds.contains(tt)
-        case "transfer": valid = funds.contains(ft) && funds.contains(tt)
-        case "repayment": valid = ft == "asset" && tt == "liability"
-        case "refund": valid = ft == "expense" && funds.contains(tt)
-        case "claim": valid = funds.contains(ft) && tt == "asset"
-        default: valid = false
-        }
-        guard from != to, valid else { throw AccountLedgerError.invalid("交易类型与账户不匹配。") }
-        if kind == "refund" {
-            guard let original = try store.get(collection: "finance_transactions",id: originalID ?? "") else { throw AccountLedgerError.invalid("退款须关联原消费。") }
-            value["originalRevisionId"] = original["revisionId"]; value["originalBasis"] = .string(try AccountLedgerBusinessRules.basis(original))
-        }
-        try submit(value, requestID: requestID); return value
     }
     public func submit(_ value: [String: ConnorJSONValue], requestID: String) throws {
-        try store.transaction {
-            try AccountLedgerContract.validate(collection: "finance_transactions", value: value); let bookID = text(value, "bookId"); _ = try book(bookID)
-            for entry in try entries(value) { let a = try account(bookID: bookID, id: text(entry, "accountId")); let opened = text(a, "openingDate"); guard opened.isEmpty || text(value, "businessDate") >= opened else { throw AccountLedgerError.invalid("流水早于账户开通日期。") } }
-            if text(value, "kind") == "refund" {
-                guard let original = try store.get(collection: "finance_transactions", id: text(value, "originalTransactionId")), text(original, "bookId") == bookID, text(original, "kind") == "expense", !flag(original, "voided") else { throw AccountLedgerError.invalid("退款须关联有效原消费。") }
-                let refunds = try store.list(collection: "finance_transactions", bookID: bookID).filter { text($0, "kind") == "refund" && text($0, "originalTransactionId") == text(original, "id") && text($0, "id") != text(value, "id") && !flag($0, "voided") }
-                var refunded = Decimal.zero; for refund in refunds { refunded += try positive(refund) }
-                guard try refunded + positive(value) <= positive(original) else { throw AccountLedgerError.invalid("退款超过剩余可退金额。") }
-                var categories = Set<String>(); for entry in try entries(original) { if try AccountLedgerContract.minor(text(entry, "amountMinor")) > 0 { categories.insert(text(entry, "accountId")) } }
-                for entry in try entries(value) { if try AccountLedgerContract.minor(text(entry, "amountMinor")) < 0, !categories.contains(text(entry, "accountId")) { throw AccountLedgerError.invalid("退款分类须关联原消费分类。") } }
+        return try store.inContext {
+            try store.transaction {
+                try AccountLedgerContract.validate(collection: "finance_transactions", value: value); let bookID = text(value, "bookId"); _ = try book(bookID)
+                for entry in try entries(value) { let a = try account(bookID: bookID, id: text(entry, "accountId")); let opened = text(a, "openingDate"); guard opened.isEmpty || text(value, "businessDate") >= opened else { throw AccountLedgerError.invalid("流水早于账户开通日期。") } }
+                if text(value, "kind") == "refund" {
+                    guard let original = try store.get(collection: "finance_transactions", id: text(value, "originalTransactionId")), text(original, "bookId") == bookID, text(original, "kind") == "expense", !flag(original, "voided") else { throw AccountLedgerError.invalid("退款须关联有效原消费。") }
+                    let refunds = try store.list(collection: "finance_transactions", bookID: bookID).filter { text($0, "kind") == "refund" && text($0, "originalTransactionId") == text(original, "id") && text($0, "id") != text(value, "id") && !flag($0, "voided") }
+                    var refunded = Decimal.zero; for refund in refunds { refunded += try positive(refund) }
+                    guard try refunded + positive(value) <= positive(original) else { throw AccountLedgerError.invalid("退款超过剩余可退金额。") }
+                    var categories = Set<String>(); for entry in try entries(original) { if try AccountLedgerContract.minor(text(entry, "amountMinor")) > 0 { categories.insert(text(entry, "accountId")) } }
+                    for entry in try entries(value) { if try AccountLedgerContract.minor(text(entry, "amountMinor")) < 0, !categories.contains(text(entry, "accountId")) { throw AccountLedgerError.invalid("退款分类须关联原消费分类。") } }
+                }
+                try store.save(collection: "finance_transactions", value: value, requestID: requestID)
             }
-            try store.save(collection: "finance_transactions", value: value, requestID: requestID)
+
         }
     }
     public func void(id: String, expectedRevision: String, requestID: String) throws {
-        guard var value = try store.get(collection: "finance_transactions", id: id), text(value, "kind") != "opening" else { throw AccountLedgerError.invalid("流水不存在或为账户期初。") }
-        guard try !store.list(collection: "finance_transactions", bookID: text(value, "bookId")).contains(where: { text($0, "originalTransactionId") == id && !flag($0, "voided") }) else { throw AccountLedgerError.invalid("请先处理关联退款。") }
-        value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string("rev_" + key(requestID)); value["voided"] = .bool(true)
-        try store.save(collection: "finance_transactions", value: value, requestID: requestID)
+        return try store.inContext {
+            guard var value = try store.get(collection: "finance_transactions", id: id), text(value, "kind") != "opening" else { throw AccountLedgerError.invalid("流水不存在或为账户期初。") }
+            guard try !store.list(collection: "finance_transactions", bookID: text(value, "bookId")).contains(where: { text($0, "originalTransactionId") == id && !flag($0, "voided") }) else { throw AccountLedgerError.invalid("请先处理关联退款。") }
+            value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string("rev_" + key(requestID)); value["voided"] = .bool(true)
+            try store.save(collection: "finance_transactions", value: value, requestID: requestID)
+
+        }
     }
     public func summary(bookID: String, from: String, toExclusive: String) throws -> [String: ConnorJSONValue] {
-        let b = try book(bookID); guard from < toExclusive else { throw AccountLedgerError.invalid("期间起始必须早于结束。") }
-        let accounts = Dictionary(uniqueKeysWithValues: try store.list(collection: "finance_accounts", bookID: bookID).map { (text($0, "id"), $0) }); var balances: [String: Decimal] = [:]; var income = Decimal.zero; var expense = Decimal.zero
-        let transactions = try store.list(collection: "finance_transactions",bookID: bookID)
-        let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
-        let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
-        let excluded = transactions.filter { pending.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
-        for value in transactions.filter({ !flag($0, "voided") && !pending.contains(text($0,"id")) && text($0, "businessDate") < toExclusive }) {
-            for entry in try entries(value) {
-                let id = text(entry, "accountId"); guard let a = accounts[id] else { throw AccountLedgerError.invalid("账户尚未同步。") }; let n = try AccountLedgerContract.minor(text(entry, "amountMinor")); balances[id, default: 0] += n
-                if text(value, "businessDate") >= from { if text(a, "accountType") == "expense" { expense += n }; if text(a, "accountType") == "income" { income -= n } }
+        return try store.inContext {
+            let b = try book(bookID); guard from < toExclusive else { throw AccountLedgerError.invalid("期间起始必须早于结束。") }
+            let accounts = Dictionary(uniqueKeysWithValues: try store.list(collection: "finance_accounts", bookID: bookID).map { (text($0, "id"), $0) }); var balances: [String: Decimal] = [:]; var income = Decimal.zero; var expense = Decimal.zero
+            let transactions = try store.list(collection: "finance_transactions",bookID: bookID)
+            let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
+            let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
+            let excluded = transactions.filter { pending.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
+            for value in transactions.filter({ !flag($0, "voided") && !pending.contains(text($0,"id")) && text($0, "businessDate") < toExclusive }) {
+                for entry in try entries(value) {
+                    let id = text(entry, "accountId"); guard let a = accounts[id] else { throw AccountLedgerError.invalid("账户尚未同步。") }; let n = try AccountLedgerContract.minor(text(entry, "amountMinor")); balances[id, default: 0] += n
+                    if text(value, "businessDate") >= from { if text(a, "accountType") == "expense" { expense += n }; if text(a, "accountType") == "income" { income -= n } }
+                }
             }
+            let unknown = accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }
+            var movements: [String: Decimal] = [:]
+            for a in unknown { let id = text(a,"id"); movements[id] = balances.removeValue(forKey: id) ?? 0 }
+            for id in pendingAccounts { balances.removeValue(forKey: id); movements.removeValue(forKey: id) }
+            let net = balances.reduce(Decimal.zero) { sum, item in ["asset", "liability"].contains(text(accounts[item.key]!, "accountType")) ? sum + item.value : sum }
+            func money(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
+            return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(unknown.count)), "unknownOpeningMovements": .object(movements.mapValues(money)), "pendingAccountCount": .number(Double(pendingAccounts.count)), "pendingAccountIds": .array(pendingAccounts.sorted().map(ConnorJSONValue.string)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
+
         }
-        let unknown = accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }
-        var movements: [String: Decimal] = [:]
-        for a in unknown { let id = text(a,"id"); movements[id] = balances.removeValue(forKey: id) ?? 0 }
-        for id in pendingAccounts { balances.removeValue(forKey: id); movements.removeValue(forKey: id) }
-        let net = balances.reduce(Decimal.zero) { sum, item in ["asset", "liability"].contains(text(accounts[item.key]!, "accountType")) ? sum + item.value : sum }
-        func money(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
-        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(unknown.count)), "unknownOpeningMovements": .object(movements.mapValues(money)), "pendingAccountCount": .number(Double(pendingAccounts.count)), "pendingAccountIds": .array(pendingAccounts.sorted().map(ConnorJSONValue.string)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
     }
 }
