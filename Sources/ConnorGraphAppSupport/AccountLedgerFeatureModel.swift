@@ -36,12 +36,12 @@ private struct AccountLedgerSnapshot: Sendable {
         observation.token = NotificationCenter.default.addObserver(forName: AccountLedgerRuntime.didChange, object: nil, queue: nil) { [weak self] _ in Task { @MainActor in self?.reload() } }
         reload()
     }
-    public func open(_ section: String) { self.section = section; form = ""; selectedTransactionID = nil; detailActive = true }
+    public func open(_ section: String) { self.section = section; form = ""; selectedTransactionID = nil; detailActive = true; reload() }
     public func back() { if !form.isEmpty { form = "" } else if selectedTransactionID != nil { selectedTransactionID = nil } else { detailActive = false } }
     public var selectedBook: [String: ConnorJSONValue]? { books.first { AccountLedgerContract.text($0, "id") == selectedBookID } }
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
-        generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let selectedID = selectedBookID; let service = runtime.service
+        generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let selectedID = selectedBookID; let service = runtime.service; let section = self.section
         if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; form = ""; detailActive = false }
         Task { [weak self] in
             do {
@@ -57,7 +57,7 @@ private struct AccountLedgerSnapshot: Sendable {
                         result["local"] = .object(try service.store.get(collection: AccountLedgerContract.text(conflict,"collection"),id: AccountLedgerContract.text(conflict,"id")) ?? [:])
                         return result
                     }
-                    return AccountLedgerSnapshot(books: books, selectedID: id, accounts: try service.store.list(collection: "finance_accounts", bookID: id), transactions: try service.store.list(collection: "finance_transactions", bookID: id), summary: (try? service.summary(bookID: id, from: formatter.string(from: start), toExclusive: formatter.string(from: end))) ?? [:],conflicts: conflicts)
+                    return AccountLedgerSnapshot(books: books, selectedID: id, accounts: try service.store.list(collection: "finance_accounts", bookID: id), transactions: try service.store.list(collection: "finance_transactions", bookID: id), summary: (try? service.summary(bookID: id, from: section == "待核对" ? "0001-01-01" : formatter.string(from: start), toExclusive: section == "待核对" ? "9999-12-31" : formatter.string(from: end))) ?? [:],conflicts: conflicts)
                 }.value
                 guard let self, self.generation == expectedGeneration, self.runtime.scope == scope else { return }
                 self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.errorMessage = nil

@@ -80,6 +80,14 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue { var
         VStack(alignment: .leading,spacing: 12) {
             Button("刷新待核对项") { model.reload() }.frame(minHeight: ledgerOperationHeight)
             if model.conflicts.isEmpty { Text("当前没有同步冲突。") }
+            if case .array(let values)? = model.summary["pendingTransactionIds"] {
+                let ids = Set(values.compactMap { value -> String? in if case .string(let id) = value { return id }; return nil })
+                if !ids.isEmpty { Text("依赖或关联流水待核对：这些流水及关联退款已整体排除汇总。可等待账户同步，或查看来源后更正、撤销。") }
+                ForEach(model.transactions.filter { ids.contains(ledgerText($0,"id")) },id: \.ledgerID) { tx in
+                    Text(ledgerJSON(.object(tx))).font(.caption.monospaced()).textSelection(.enabled)
+                    Button("查看流水") { model.open("流水"); model.selectedTransactionID = ledgerText(tx,"id") }.frame(minHeight: ledgerOperationHeight)
+                }
+            }
             ForEach(Array(model.conflicts.enumerated()),id: \.offset) { _, conflict in
                 Text(ledgerText(conflict,"collection") + " · " + ledgerText(conflict,"id")).font(.headline)
                 Text("本机：" + ledgerJSON(conflict["local"])).font(.caption.monospaced()).textSelection(.enabled)
@@ -95,6 +103,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue { var
             Toggle("隐藏金额", isOn: $hidden)
             ForEach([("账面净资产", "netAssetsMinor"), ("本月收入", "incomeMinor"), ("本月净消费", "expenseMinor"), ("本月结余", "surplusMinor")], id: \.1) { label, key in Text(label + "  " + (hidden ? "••••" : ledgerMoney(ledgerText(model.summary, key), model.currency) + " " + model.currency)).font(.title3) }
             if case let .number(unknown)? = model.summary["unknownOpeningAccounts"], unknown > 0 { Text("部分账户期初未知，资产合计仅为已知小计。").foregroundStyle(.secondary) }
+            if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("部分依赖或关联流水待核对，相关流水暂不计入汇总。").foregroundStyle(.secondary) }
             Button("记一笔") { model.form = "record" }.frame(minHeight: ledgerOperationHeight)
             Button("查看流水") { model.open("流水") }.frame(minHeight: ledgerOperationHeight)
             Text("仅含已录入记录；这里显示账面余额。").foregroundStyle(.secondary)

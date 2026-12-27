@@ -2,12 +2,30 @@ import Foundation
 
 enum AccountLedgerBusinessRules {
     private static func text(_ value: [String: ConnorJSONValue], _ key: String) -> String { AccountLedgerContract.text(value,key) }
-    private static func entries(_ value: [String: ConnorJSONValue]) throws -> [[String: ConnorJSONValue]] {
+    static func entries(_ value: [String: ConnorJSONValue]) throws -> [[String: ConnorJSONValue]] {
         guard case .array(let values)? = value["entries"] else { throw AccountLedgerError.invalid("缺少分录。") }
         return try values.map { guard case .object(let entry) = $0 else { throw AccountLedgerError.invalid("分录无效。") }; return entry }
     }
-    private static func positive(_ value: [String: ConnorJSONValue]) throws -> Decimal {
+    static func positive(_ value: [String: ConnorJSONValue]) throws -> Decimal {
         var total = Decimal.zero; for entry in try entries(value) { total += max(0,try AccountLedgerContract.minor(text(entry,"amountMinor"))) }; return total
+    }
+    static func basis(_ value: [String: ConnorJSONValue]) throws -> String {
+        let pairs = try entries(value).map { [text($0,"accountId"),text($0,"amountMinor")] }.sorted { ($0[0],$0[1]) < ($1[0],$1[1]) }
+        let root = ConnorJSONValue.array([.string(text(value,"kind")),.string(text(value,"businessDate")),.array(pairs.map { .array($0.map(ConnorJSONValue.string)) })])
+        return String(decoding: try JSONEncoder().encode(root),as: UTF8.self)
+    }
+    static func entryAllowed(kind: String, type: String, positive: Bool, account: String, book: String) -> Bool {
+        let funds = ["asset","liability"].contains(type) && account != book + "_receivable"
+        switch kind {
+        case "expense": return positive ? type == "expense" : funds
+        case "income": return positive ? funds : type == "income"
+        case "refund": return positive ? funds : type == "expense"
+        case "transfer": return funds
+        case "repayment": return positive ? type == "liability" : type == "asset" && funds
+        case "claim": return positive ? account == book + "_receivable" : funds
+        case "opening": return funds || account == book + "_opening"
+        default: return false
+        }
     }
     static func validate(_ value: [String: ConnorJSONValue], accounts: [[String: ConnorJSONValue]], transactions: [[String: ConnorJSONValue]]) throws {
         let book = text(value,"bookId"); let id = text(value,"id"); let kind = text(value,"kind"); let date = text(value,"businessDate")
@@ -18,27 +36,17 @@ enum AccountLedgerBusinessRules {
         if linked && (voided || prior == nil || ["kind","businessDate","entries"].contains(where: { prior?[$0] != value[$0] })) { throw AccountLedgerError.invalid("请先撤销关联退款，再更正原消费金额、日期或账户。") }
         if let prior, text(prior,"kind") == "opening", prior != value { throw AccountLedgerError.invalid("期初须通过账户核对调整。") }
         if kind == "opening", let prior, text(prior,"kind") != "opening" { throw AccountLedgerError.invalid("普通流水不能更改为期初。") }
-        let funds = ["asset","liability"]
         for entry in try entries(value) {
             let accountID = text(entry,"accountId")
             guard let account = map[accountID], account["archived"] != .bool(true) else { throw AccountLedgerError.invalid("账户不存在、不属于当前账本或已归档。") }
             let opened = text(account,"openingDate"); guard opened.isEmpty || date >= opened else { throw AccountLedgerError.invalid("流水早于账户开通日期。") }
             let type = text(account,"accountType"); let positive = try AccountLedgerContract.minor(text(entry,"amountMinor")) > 0
-            let valid: Bool
-            switch kind {
-            case "expense": valid = positive ? type == "expense" : funds.contains(type)
-            case "income": valid = positive ? funds.contains(type) : type == "income"
-            case "refund": valid = positive ? funds.contains(type) : type == "expense"
-            case "transfer": valid = funds.contains(type)
-            case "repayment": valid = positive ? type == "liability" : type == "asset"
-            case "claim": valid = positive ? accountID == book + "_receivable" : funds.contains(type)
-            case "opening": valid = funds.contains(type) || accountID == book + "_opening"
-            default: valid = false
-            }
+            let valid = entryAllowed(kind: kind,type: type,positive: positive,account: accountID,book: book)
             guard valid else { throw AccountLedgerError.invalid("交易类型与分录方向或账户不匹配。") }
         }
         guard kind == "refund", !voided else { return }
         guard let original = transactions.first(where: { text($0,"id") == text(value,"originalTransactionId") }), text(original,"bookId") == book, text(original,"kind") == "expense", original["voided"] != .bool(true), date >= text(original,"businessDate") else { throw AccountLedgerError.invalid("原消费无效或退款早于原消费。") }
+        guard !text(value,"originalRevisionId").isEmpty, try text(value,"originalBasis") == basis(original) else { throw AccountLedgerError.invalid("原消费依据已变化，请重新核对退款。") }
         var refunded = Decimal.zero
         for tx in transactions where text(tx,"kind") == "refund" && text(tx,"originalTransactionId") == text(original,"id") && text(tx,"id") != id && tx["voided"] != .bool(true) { refunded += try positive(tx) }
         guard try refunded + positive(value) <= positive(original) else { throw AccountLedgerError.invalid("退款超过剩余可退金额。") }

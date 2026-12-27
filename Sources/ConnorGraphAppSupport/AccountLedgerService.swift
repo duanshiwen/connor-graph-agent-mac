@@ -74,6 +74,10 @@ public final class AccountLedgerService: @unchecked Sendable {
         default: valid = false
         }
         guard from != to, valid else { throw AccountLedgerError.invalid("交易类型与账户不匹配。") }
+        if kind == "refund" {
+            guard let original = try store.get(collection: "finance_transactions",id: originalID ?? "") else { throw AccountLedgerError.invalid("退款须关联原消费。") }
+            value["originalRevisionId"] = original["revisionId"]; value["originalBasis"] = .string(try AccountLedgerBusinessRules.basis(original))
+        }
         try submit(value, requestID: requestID); return value
     }
     public func submit(_ value: [String: ConnorJSONValue], requestID: String) throws {
@@ -100,7 +104,10 @@ public final class AccountLedgerService: @unchecked Sendable {
     public func summary(bookID: String, from: String, toExclusive: String) throws -> [String: ConnorJSONValue] {
         let b = try book(bookID); guard from < toExclusive else { throw AccountLedgerError.invalid("期间起始必须早于结束。") }
         let accounts = Dictionary(uniqueKeysWithValues: try store.list(collection: "finance_accounts", bookID: bookID).map { (text($0, "id"), $0) }); var balances: [String: Decimal] = [:]; var income = Decimal.zero; var expense = Decimal.zero
-        for value in try store.list(collection: "finance_transactions", bookID: bookID).filter({ !flag($0, "voided") && text($0, "businessDate") < toExclusive }) {
+        let transactions = try store.list(collection: "finance_transactions",bookID: bookID)
+        let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
+        let excluded = transactions.filter { pending.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
+        for value in transactions.filter({ !flag($0, "voided") && !pending.contains(text($0,"id")) && text($0, "businessDate") < toExclusive }) {
             for entry in try entries(value) {
                 let id = text(entry, "accountId"); guard let a = accounts[id] else { throw AccountLedgerError.invalid("账户尚未同步。") }; let n = try AccountLedgerContract.minor(text(entry, "amountMinor")); balances[id, default: 0] += n
                 if text(value, "businessDate") >= from { if text(a, "accountType") == "expense" { expense += n }; if text(a, "accountType") == "income" { income -= n } }
@@ -108,6 +115,6 @@ public final class AccountLedgerService: @unchecked Sendable {
         }
         let net = balances.reduce(Decimal.zero) { sum, item in ["asset", "liability"].contains(text(accounts[item.key]!, "accountType")) ? sum + item.value : sum }
         func money(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
-        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }.count)), "balances": .object(balances.mapValues(money))]
+        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }.count)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
     }
 }
