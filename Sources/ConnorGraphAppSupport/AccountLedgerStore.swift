@@ -90,6 +90,11 @@ public final class AccountLedgerStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return try rows("SELECT payload FROM revisions WHERE owner=? AND collection=? AND id=? ORDER BY rowid", [owner(), collection, id]).map(decode)
     }
+    private func checkRevision(collection: String, value: [String: ConnorJSONValue]) throws {
+        if let prior = try rows("SELECT collection,id,payload FROM revisions WHERE owner=? AND revision_id=?", [owner(),AccountLedgerContract.text(value,"revisionId")]).first {
+            guard prior["collection"] == collection, prior["id"] == AccountLedgerContract.text(value,"id"), try decode(prior) == value else { throw AccountLedgerError.invalid("修订编号已被其他内容使用。") }
+        }
+    }
     public func save(collection: String, value: [String: ConnorJSONValue], requestID: String, deleted: Bool = false) throws {
         try AccountLedgerContract.validate(collection: collection, value: value)
         guard !requestID.isEmpty, requestID.utf8.count <= 128 else { throw AccountLedgerError.invalid("请求标识无效。") }
@@ -101,6 +106,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
             guard try rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", [account, collection, id]).isEmpty else { throw AccountLedgerError.invalid("存在版本冲突，请先核对。") }
             let prior = try rows("SELECT revision_id,deleted FROM records WHERE owner=? AND collection=? AND id=?", [account, collection, id]).first
             guard prior?["deleted"] != "1", (prior?["revision_id"] ?? "") == AccountLedgerContract.text(value, "parentRevisionId") else { throw AccountLedgerError.invalid("记录已变化或删除，请重新核对。") }
+            try checkRevision(collection: collection, value: value)
             try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
             try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])
             try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, requestID, collection, id, payload])
@@ -136,6 +142,7 @@ extension AccountLedgerStore {
     }
     private func writeRemote(collection: String, value: [String: ConnorJSONValue], deleted: Bool) throws {
         let account = owner(); let id = AccountLedgerContract.text(value, "id"); let revision = AccountLedgerContract.text(value, "revisionId"); let payload = try json(value)
+        try checkRevision(collection: collection, value: value)
         try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
         try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])
     }
