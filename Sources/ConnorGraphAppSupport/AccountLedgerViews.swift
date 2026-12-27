@@ -116,7 +116,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if let tx = pendingVoid {
                 Button("撤销流水",role: .destructive) {
                     let id = ledgerText(tx,"id"); let revision = ledgerText(tx,"revisionId"); let request = UUID().uuidString; let owner = pendingVoidScope; let book = pendingVoidBook
-                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.void(id: id,expectedRevision: revision,requestID: request) }) { model.back() }; pendingVoid = nil }
+                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.void(id: id,expectedRevision: revision,requestID: request) }) { model.back() }; pendingVoid = nil }
                 }
             }
             Button("保留",role: .cancel) { pendingVoid = nil }
@@ -125,7 +125,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if let choice = pendingResolution, case .number(let version)? = choice.conflict["version"], let expected = Int64(exactly: version) {
                 Button(choice.keepLocal ? "保留本机版本" : "采用云端版本") {
                     let collection = ledgerText(choice.conflict,"collection"); let id = ledgerText(choice.conflict,"id"); let keep = choice.keepLocal; let request = UUID().uuidString
-                    Task { guard model.runtime.contextStamp == choice.scope, model.selectedBookID == choice.bookID else { pendingResolution = nil; return }; if await model.perform({ guard $0.store.scope == choice.scope else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.store.resolve(collection: collection,id: id,expectedVersion: expected,keepLocal: keep,requestID: request) }) { model.back() }; pendingResolution = nil }
+                    Task { guard model.runtime.contextStamp == choice.scope, model.selectedBookID == choice.bookID else { pendingResolution = nil; return }; if await model.perform({ guard $0.store.contextStamp == choice.scope else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.store.resolve(collection: collection,id: id,expectedVersion: expected,keepLocal: keep,requestID: request) }) { model.back() }; pendingResolution = nil }
                 }
             }
             Button("取消",role: .cancel) { pendingResolution = nil }
