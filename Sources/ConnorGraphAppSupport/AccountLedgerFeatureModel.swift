@@ -49,6 +49,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public func open(_ section: String) { self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
     public func showEntry() { listSection = nil; section = "总览"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = false; reload() }
     public func showTransaction(_ id: String) { section = "流水"; selectedTransactionID = id; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true }
+    public func showCategory(_ id: String) { section = "收支分类"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
     public func showAccount(_ id: String) { section = "账户"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
     public func showConflict(_ key: String) { section = "待核对"; selectedConflictKey = key; selectedTransactionID = nil; selectedAccountID = nil; form = ""; detailActive = true; reload() }
     public func selectBook(_ id: String?) { selectedBookID = id; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; showEntry() }

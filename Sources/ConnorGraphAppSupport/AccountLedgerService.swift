@@ -2,6 +2,32 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    @discardableResult public func createCategory(bookID: String, name: String, categoryType: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        return try store.inContext {
+            _ = try book(bookID); let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty, ["expense","income"].contains(categoryType) else { throw AccountLedgerError.invalid("请填写分类名称，并选择支出或收入分类。") }
+            let id = "category_" + key(requestID)
+            if let old = try store.get(collection: "finance_accounts",id: id) {
+                guard text(old,"bookId") == bookID, text(old,"name") == title, text(old,"accountType") == categoryType else { throw AccountLedgerError.invalid("请求内容已改变。") }; return old
+            }
+            var value = AccountLedgerContract.newRecord(id: id,bookID: bookID); value["name"] = .string(title); value["accountType"] = .string(categoryType); value["openingKnown"] = .bool(true)
+            try store.save(collection: "finance_accounts",value: value,requestID: requestID); return value
+        }
+    }
+    @discardableResult public func renameCategory(bookID: String, id: String, name: String, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try updateCategory(bookID: bookID,id: id,name: name,archived: nil,expectedRevision: expectedRevision,requestID: requestID) }
+    }
+    @discardableResult public func setCategoryArchived(bookID: String, id: String, archived: Bool, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try updateCategory(bookID: bookID,id: id,name: nil,archived: archived,expectedRevision: expectedRevision,requestID: requestID) }
+    }
+    private func updateCategory(bookID: String, id: String, name: String?, archived: Bool?, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        _ = try book(bookID); guard var value = try store.get(collection: "finance_accounts",id: id), text(value,"bookId") == bookID, ["expense","income"].contains(text(value,"accountType")) else { throw AccountLedgerError.invalid("请选择当前账本的支出或收入分类。") }
+        let title = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? text(value,"name"); guard !title.isEmpty else { throw AccountLedgerError.invalid("分类名称不能为空。") }
+        let isArchived = archived ?? (value["archived"] == .bool(true)); let revision = "rev_category_" + key(requestID)
+        if text(value,"revisionId") == revision { guard text(value,"parentRevisionId") == expectedRevision, text(value,"name") == title, (value["archived"] == .bool(true)) == isArchived else { throw AccountLedgerError.invalid("请求内容已改变。") }; return value }
+        guard text(value,"revisionId") == expectedRevision else { throw AccountLedgerError.invalid("分类已变化，请重新核对。") }
+        value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["name"] = .string(title); value["archived"] = .bool(isArchived); try store.save(collection: "finance_accounts",value: value,requestID: requestID); return value
+    }
     public func canDiscardOpeningCandidate(bookID: String, id: String) throws -> Bool {
         return try store.inContext {
             guard let value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { return false }

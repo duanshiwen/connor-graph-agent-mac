@@ -14,6 +14,31 @@ private final class LedgerTestIdentity: @unchecked Sendable {
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func categoryLifecyclePreservesPostingAmountsAndHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-category-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let s = AccountLedgerService(store: try AccountLedgerStore(url: root.appendingPathComponent("ledger.sqlite"),owner: { "alice" }))
+        let book = AccountLedgerContract.text(try s.createBook(name: "个人",currency: "CNY",timeZone: "Asia/Shanghai",requestID: "book"),"id")
+        let bank = AccountLedgerContract.text(try s.createAccount(bookID: book,name: "银行",type: "asset",openingMinor: "100000",date: "2026-01-01",requestID: "bank"),"id")
+        let food = try s.createCategory(bookID: book,name: " 餐饮 ",categoryType: "expense",requestID: "food"); let salary = try s.createCategory(bookID: book,name: "工资",categoryType: "income",requestID: "salary")
+        #expect(try s.createCategory(bookID: book,name: "餐饮",categoryType: "expense",requestID: "food") == food)
+        let id = AccountLedgerContract.text(food,"id"); let revision = AccountLedgerContract.text(food,"revisionId")
+        let lunch = try s.record(bookID: book,kind: "expense",amount: "38",from: bank,to: id,date: "2026-01-02",note: "午饭",requestID: "lunch")
+        try s.record(bookID: book,kind: "income",amount: "100",from: AccountLedgerContract.text(salary,"id"),to: bank,date: "2026-01-03",note: "收入",requestID: "income")
+        let renamed = try s.renameCategory(bookID: book,id: id,name: "外出用餐",expectedRevision: revision,requestID: "rename")
+        #expect(try s.renameCategory(bookID: book,id: id,name: "外出用餐",expectedRevision: revision,requestID: "rename") == renamed)
+        #expect(throws: AccountLedgerError.self) { try s.renameCategory(bookID: book,id: id,name: "旧版本",expectedRevision: revision,requestID: "stale") }
+        let summary = try s.summary(bookID: book,from: "2026-01-01",toExclusive: "2026-02-01"); #expect(summary["expenseMinor"] == .string("3800")); #expect(summary["incomeMinor"] == .string("10000")); #expect(summary["netAssetsMinor"] == .string("106200"))
+        #expect(try s.store.get(collection: "finance_transactions",id: AccountLedgerContract.text(lunch,"id")) == lunch)
+        let archived = try s.setCategoryArchived(bookID: book,id: id,archived: true,expectedRevision: AccountLedgerContract.text(renamed,"revisionId"),requestID: "archive")
+        #expect(throws: AccountLedgerError.self) { try s.record(bookID: book,kind: "expense",amount: "1",from: bank,to: id,date: "2026-01-04",note: "新消费",requestID: "blocked") }
+        try s.void(id: AccountLedgerContract.text(lunch,"id"),expectedRevision: AccountLedgerContract.text(lunch,"revisionId"),requestID: "void")
+        try s.setCategoryArchived(bookID: book,id: id,archived: false,expectedRevision: AccountLedgerContract.text(archived,"revisionId"),requestID: "reopen")
+        try s.record(bookID: book,kind: "expense",amount: "1",from: bank,to: id,date: "2026-01-04",note: "新消费",requestID: "fresh")
+        #expect(try s.summary(bookID: book,from: "2026-01-01",toExclusive: "2026-02-01")["expenseMinor"] == .string("100")); #expect(try s.store.history(collection: "finance_accounts",id: id).count == 4)
+        #expect(throws: AccountLedgerError.self) { try s.createCategory(bookID: book,name: "银行",categoryType: "asset",requestID: "invalid") }
+        #expect(throws: AccountLedgerError.self) { try s.renameCategory(bookID: book,id: bank,name: "改资金账户",expectedRevision: "any",requestID: "wrong") }
+    }
     @Test func competingOpeningCanBeDiscardedAfterAccountReview() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-candidate-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

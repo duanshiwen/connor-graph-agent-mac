@@ -30,6 +30,7 @@ private let ledgerOperationHeight: CGFloat = 48
                 switch section {
                 case "流水": transactionList
                 case "账户": accountList
+                case "收支分类": categoryList
                 default: conflictList
                 }
             } else {
@@ -39,7 +40,7 @@ private let ledgerOperationHeight: CGFloat = 48
                     ForEach(model.books,id: \.ledgerID) { book in Text(ledgerText(book,"name")).tag(Optional(ledgerText(book,"id"))) }
                 }.frame(minHeight: ledgerOperationHeight)
                 Button("新建账本") { model.form = "book"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-                ForEach(["总览","流水","账户","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
+                ForEach(["总览","流水","账户","收支分类","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
                 if model.books.isEmpty { Text("给这本账起个名字，就能开始记账。也可以在普通会话里直接告诉我。").foregroundStyle(.secondary) }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
@@ -58,6 +59,14 @@ private let ledgerOperationHeight: CGFloat = 48
         VStack(alignment: .leading,spacing: 8) {
             Button("新增账户") { model.form = "account"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
             ForEach(model.accounts.filter { ["asset","liability"].contains(ledgerText($0,"accountType")) },id: \.ledgerID) { account in Button { model.showAccount(ledgerText(account,"id")) } label: { Text(ledgerText(account,"name") + (account["archived"] == .bool(true) ? " · 已归档" : "") + (account["openingKnown"] == .bool(true) ? "" : " · 期初未知")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
+        }
+    }
+    private var categoryList: some View {
+        VStack(alignment: .leading,spacing: 8) {
+            Button("新增分类") { model.selectedAccountID = nil; model.selectedTransactionID = nil; model.form = "category"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            ForEach(model.accounts.filter { ["expense","income"].contains(ledgerText($0,"accountType")) },id: \.ledgerID) { category in
+                Button { model.showCategory(ledgerText(category,"id")) } label: { Text((ledgerText(category,"accountType") == "expense" ? "支出 · " : "收入 · ") + ledgerText(category,"name") + (category["archived"] == .bool(true) ? " · 已归档" : "")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) }
+            }
         }
     }
     private var conflictList: some View {
@@ -98,6 +107,11 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 else { Text("账户读取中，请稍后重试。") }
             }
             else if model.form == "reconcile", let accountID = model.selectedAccountID { AccountLedgerReconciliationView(model: model,accountID: accountID).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
+            else if model.form == "category" { AccountLedgerCategoryForm(model: model).id("category|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
+            else if model.form == "category-rename" {
+                if let category = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerCategoryForm(model: model,category: category).id("category-rename|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(category,"id")) }
+                else { Text("分类读取中，请稍后重试。") }
+            }
             else if !model.form.isEmpty { AccountLedgerFormView(model: model,kind: model.form).id(model.form + "|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
             else {
                 Text(ledgerText(model.selectedBook,"name") + " · " + model.section).font(.title2)
@@ -105,6 +119,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 switch model.section {
                 case "流水": transactionContent
                 case "账户": accountContent
+                case "收支分类": categoryContent
                 case "待核对": conflictContent
                 default: if model.summary.isEmpty { Text("当前暂时无法汇总，请等待依赖同步或核对账务记录。") } else { overview }
                 }
@@ -157,6 +172,21 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 else { Text("已采用的期初保留不改写；未采用候选须先完成账户版本核对。") }
             } else { Button("撤销流水",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight).disabled(tx["voided"] == .bool(true)) }
         } else { Text("流水已变更或删除，请返回列表重新选择。") }
+    }
+    @ViewBuilder private var categoryContent: some View {
+        Button("← 返回分类列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
+        if let category = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID && ["expense","income"].contains(ledgerText($0,"accountType")) }) {
+            let owner = model.dataScope; let book = model.selectedBookID; let id = ledgerText(category,"id"); let revision = ledgerText(category,"revisionId"); let archived = category["archived"] == .bool(true)
+            Text(ledgerText(category,"name")).font(.title3); Text(ledgerText(category,"accountType") == "expense" ? "支出分类" : "收入分类"); Text(archived ? "已归档" : "正在使用"); Text("重命名保留原流水归类；归档保留历史，新的记账不能再选择该分类。"); Text("来源记录：" + id).textSelection(.enabled)
+            Button("重命名分类") { model.form = "category-rename"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            Button(archived ? "重新启用分类" : "归档分类") {
+                let request = UUID().uuidString
+                Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { return }; if await model.perform({ service in guard service.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; try service.setCategoryArchived(bookID: book ?? "",id: id,archived: !archived,expectedRevision: revision,requestID: request) }), model.selectedBookID == book { model.showCategory(id) } }
+            }.frame(minHeight: ledgerOperationHeight).disabled(model.saving)
+            let rows = model.transactions.filter { tx in guard case .array(let values)? = tx["entries"] else { return false }; return values.contains { value in if case .object(let entry) = value { return ledgerText(entry,"accountId") == id }; return false } }.sorted { ledgerText($0,"businessDate") > ledgerText($1,"businessDate") }
+            if !rows.isEmpty { Text("最近关联流水").font(.headline) }
+            ForEach(Array(rows.prefix(20)),id: \.ledgerID) { tx in Button { model.showTransaction(ledgerText(tx,"id")) } label: { Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note") + (tx["voided"] == .bool(true) ? " · 已撤销" : "")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
+        } else { Text("分类已变化，请返回列表重新选择。") }
     }
     @ViewBuilder private var accountContent: some View {
         Button("← 返回列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
@@ -326,6 +356,50 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
         Task {
             guard model.runtime.contextStamp == owner, model.selectedBookID == bookID, model.selectedAccountID == id else { return }
             if await model.perform({ service in guard service.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; let n = try AccountLedgerContract.parseBalance(amount,currency: currency); try service.completeOpening(bookID: bookID,accountID: id,openingMinor: n,date: date,expectedRevision: revision,requestID: request) }), model.selectedBookID == bookID, model.selectedAccountID == id { model.form = ""; model.showAccount(id) }
+        }
+    }
+}
+
+@MainActor private struct AccountLedgerCategoryForm: View {
+    @Bindable var model: AccountLedgerFeatureModel
+    private let owner: String
+    private let bookID: String
+    private let categoryID: String?
+    @State private var expectedRevision: String
+    @State private var name: String
+    @State private var categoryType: String
+    @State private var busy = false
+    @State private var request = UUID().uuidString
+    init(model: AccountLedgerFeatureModel, category: [String: ConnorJSONValue]? = nil) {
+        self.model = model; owner = model.runtime.contextStamp; bookID = model.selectedBookID ?? ""; categoryID = category.map { ledgerText($0,"id") }
+        _name = State(initialValue: ledgerText(category,"name")); _categoryType = State(initialValue: ledgerText(category,"accountType").isEmpty ? "expense" : ledgerText(category,"accountType")); _expectedRevision = State(initialValue: ledgerText(category,"revisionId"))
+    }
+    var body: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            Text(categoryID == nil ? "新增分类" : "重命名分类").font(.title2)
+            Button("← 返回分类列表") { model.open("收支分类") }.frame(minHeight: ledgerOperationHeight)
+            TextField("分类名称",text: $name).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)).textFieldStyle(.roundedBorder)
+            if categoryID == nil { Picker("分类类型",selection: $categoryType) { Text("支出").tag("expense"); Text("收入").tag("income") }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14)) }
+            else { Text(categoryType == "expense" ? "支出分类" : "收入分类") }
+            if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
+            Button(busy ? "保存中…" : "保存分类") { save() }.frame(minHeight: ledgerOperationHeight).disabled(busy)
+        }
+    }
+    private func save() {
+        let owner = owner; let bookID = bookID; let id = categoryID; let revision = expectedRevision; let title = name; let type = categoryType; let request = request; let form = id == nil ? "category" : "category-rename"
+        guard !busy else { return }; busy = true
+        Task {
+            defer { busy = false }
+            guard model.runtime.contextStamp == owner, model.selectedBookID == bookID, model.form == form, model.selectedAccountID == id else { return }
+            do {
+                let service = model.runtime.service
+                let value = try await Task.detached { try service.store.inContext(expected: owner) {
+                    if let id { return try service.renameCategory(bookID: bookID,id: id,name: title,expectedRevision: revision,requestID: request) }
+                    return try service.createCategory(bookID: bookID,name: title,categoryType: type,requestID: request)
+                } }.value
+                guard model.runtime.contextStamp == owner, model.selectedBookID == bookID, model.form == form, model.selectedAccountID == id else { return }
+                model.showCategory(ledgerText(value,"id"))
+            } catch { if model.runtime.contextStamp == owner, model.selectedBookID == bookID { model.errorMessage = error.localizedDescription } }
         }
     }
 }
