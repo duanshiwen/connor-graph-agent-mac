@@ -11,12 +11,14 @@ private struct AccountLedgerSnapshot: Sendable {
     var accounts: [[String: ConnorJSONValue]]
     var transactions: [[String: ConnorJSONValue]]
     var summary: [String: ConnorJSONValue]
+    var conflicts: [[String: ConnorJSONValue]] = []
 }
 @MainActor @Observable public final class AccountLedgerFeatureModel {
     public let runtime: AccountLedgerRuntime
     public var books: [[String: ConnorJSONValue]] = []
     public var accounts: [[String: ConnorJSONValue]] = []
     public var transactions: [[String: ConnorJSONValue]] = []
+    public var conflicts: [[String: ConnorJSONValue]] = []
     public var summary: [String: ConnorJSONValue] = [:]
     public var selectedBookID: String?
     public var selectedTransactionID: String?
@@ -31,7 +33,7 @@ private struct AccountLedgerSnapshot: Sendable {
     @ObservationIgnored private var loadedScope = ""
     public init(runtime: AccountLedgerRuntime) {
         self.runtime = runtime
-        observation.token = NotificationCenter.default.addObserver(forName: AccountLedgerRuntime.didChange, object: runtime, queue: nil) { [weak self] _ in Task { @MainActor in self?.reload() } }
+        observation.token = NotificationCenter.default.addObserver(forName: AccountLedgerRuntime.didChange, object: nil, queue: nil) { [weak self] _ in Task { @MainActor in self?.reload() } }
         reload()
     }
     public func open(_ section: String) { self.section = section; form = ""; selectedTransactionID = nil; detailActive = true }
@@ -40,7 +42,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
         generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let selectedID = selectedBookID; let service = runtime.service
-        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; form = ""; detailActive = false }
+        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; form = ""; detailActive = false }
         Task { [weak self] in
             do {
                 let data = try await Task.detached(priority: .userInitiated) { () -> AccountLedgerSnapshot in
@@ -50,10 +52,15 @@ private struct AccountLedgerSnapshot: Sendable {
                     let id = AccountLedgerContract.text(selected, "id"); var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: AccountLedgerContract.text(selected, "timeZone")) ?? .current
                     let start = calendar.date(from: calendar.dateComponents([.year, .month], from: Date()))!; let end = calendar.date(byAdding: .month, value: 1, to: start)!
                     let formatter = DateFormatter(); formatter.calendar = calendar; formatter.timeZone = calendar.timeZone; formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"
-                    return AccountLedgerSnapshot(books: books, selectedID: id, accounts: try service.store.list(collection: "finance_accounts", bookID: id), transactions: try service.store.list(collection: "finance_transactions", bookID: id), summary: try service.summary(bookID: id, from: formatter.string(from: start), toExclusive: formatter.string(from: end)))
+                    let conflicts = try service.store.conflicts(bookID: id).map { conflict in
+                        var result = conflict
+                        result["local"] = .object(try service.store.get(collection: AccountLedgerContract.text(conflict,"collection"),id: AccountLedgerContract.text(conflict,"id")) ?? [:])
+                        return result
+                    }
+                    return AccountLedgerSnapshot(books: books, selectedID: id, accounts: try service.store.list(collection: "finance_accounts", bookID: id), transactions: try service.store.list(collection: "finance_transactions", bookID: id), summary: (try? service.summary(bookID: id, from: formatter.string(from: start), toExclusive: formatter.string(from: end))) ?? [:],conflicts: conflicts)
                 }.value
                 guard let self, self.generation == expectedGeneration, self.runtime.scope == scope else { return }
-                self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.errorMessage = nil
+                self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.errorMessage = nil
             } catch { if let self, self.generation == expectedGeneration, self.runtime.scope == scope { self.errorMessage = error.localizedDescription } }
         }
     }

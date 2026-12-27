@@ -174,6 +174,7 @@ extension AccountLedgerStore {
         }
     }
     public func resolve(collection: String, id: String, expectedVersion: Int64, keepLocal: Bool, requestID: String) throws {
+        guard !requestID.isEmpty, requestID.utf8.count <= 128 else { throw AccountLedgerError.invalid("请求标识无效。") }
         try transaction {
             let arguments = [owner(), collection, id]
             guard let conflict = try rows("SELECT * FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments).first,
@@ -187,6 +188,9 @@ extension AccountLedgerStore {
                 value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
             }
             try AccountLedgerContract.validate(collection: collection, value: value)
+            if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: AccountLedgerContract.text(value,"bookId")),transactions: list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId"))) }
+            if deleted, collection == "finance_transactions", try list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId")).contains(where: { AccountLedgerContract.text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }) { throw AccountLedgerError.invalid("请先撤销关联退款，再采用删除版本。") }
+            if keepLocal { try writeRemote(collection: collection,value: remote,deleted: deleted) }
             try writeRemote(collection: collection, value: value, deleted: !keepLocal && deleted)
             try execute("DELETE FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments)
             try execute("DELETE FROM outbox WHERE owner=? AND collection=? AND id=?", arguments)

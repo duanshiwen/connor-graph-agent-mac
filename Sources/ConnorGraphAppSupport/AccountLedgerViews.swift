@@ -10,6 +10,8 @@ private func ledgerMoney(_ value: String, _ currency: String) -> String {
     return (n < 0 ? "−" : "") + String(padded[..<split]) + "." + String(padded[split...])
 }
 private func ledgerToday() -> String { let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"; return formatter.string(from: Date()) }
+private func ledgerJSON(_ value: ConnorJSONValue?) -> String { guard let value, let data = try? JSONEncoder().encode(value) else { return "无" }; return String(decoding: data,as: UTF8.self) }
+private struct LedgerResolutionChoice { let scope: String; let conflict: [String: ConnorJSONValue]; let keepLocal: Bool }
 #if os(macOS)
 private let ledgerOperationHeight: CGFloat = 40
 #else
@@ -28,7 +30,7 @@ private let ledgerOperationHeight: CGFloat = 48
                 ForEach(model.books, id: \.ledgerID) { book in Text(ledgerText(book, "name")).tag(Optional(ledgerText(book, "id"))) }
             }.onChange(of: model.selectedBookID) { _, _ in model.reload() }
             Button("新建账本") { model.form = "book"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            ForEach(["总览", "流水", "账户"], id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading) } }
+            ForEach(["总览", "流水", "账户", "待核对"], id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading) } }
             if model.books.isEmpty { Text("给这本账起个名字，就能开始记账。也可以在普通会话里直接告诉我。").foregroundStyle(.secondary) }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
         }.padding(16) }
@@ -39,6 +41,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue { var
     @Bindable private var model: AccountLedgerFeatureModel
     @State private var hidden = false
     @State private var pendingVoid: [String: ConnorJSONValue]?
+    @State private var pendingResolution: LedgerResolutionChoice?
     public init(model: AccountLedgerFeatureModel) { self.model = model }
     public var body: some View {
         ScrollView { VStack(alignment: .leading, spacing: 16) {
@@ -50,7 +53,9 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue { var
                 switch model.section {
                 case "流水": transactionContent
                 case "账户": accountContent
-                default: overview
+                case "待核对": conflictContent
+                default:
+                    if model.summary.isEmpty { Text("当前暂时无法汇总，请等待依赖同步或核对账务记录。") } else { overview }
                 }
             }
         }.padding(24).frame(maxWidth: 960, alignment: .leading).frame(maxWidth: .infinity, alignment: .topLeading) }
@@ -60,6 +65,30 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue { var
             }
             Button("保留", role: .cancel) { pendingVoid = nil }
         } message: { Text("撤销后不再计入汇总，变更历史仍然保留。") }
+        .confirmationDialog("采用已核对的版本？", isPresented: Binding(get: { pendingResolution != nil },set: { if !$0 { pendingResolution = nil } })) {
+            if let choice = pendingResolution, case .number(let version)? = choice.conflict["version"], let expected = Int64(exactly: version) {
+                Button(choice.keepLocal ? "保留本机版本" : "采用云端版本") {
+                    let collection = ledgerText(choice.conflict,"collection"); let id = ledgerText(choice.conflict,"id"); let keep = choice.keepLocal; let request = UUID().uuidString
+                    guard choice.scope == model.runtime.scope else { pendingResolution = nil; return }
+                    Task { _ = await model.perform { guard $0.store.scope == choice.scope else { throw AccountLedgerError.invalid("账号已切换。") }; try $0.store.resolve(collection: collection,id: id,expectedVersion: expected,keepLocal: keep,requestID: request) }; pendingResolution = nil }
+                }
+            }
+            Button("取消",role: .cancel) { pendingResolution = nil }
+        } message: { Text("选择绑定当前云端版本；版本变化后需要重新核对。本机修订历史仍会保留。") }
+    }
+    private var conflictContent: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            Button("刷新待核对项") { model.reload() }.frame(minHeight: ledgerOperationHeight)
+            if model.conflicts.isEmpty { Text("当前没有同步冲突。") }
+            ForEach(Array(model.conflicts.enumerated()),id: \.offset) { _, conflict in
+                Text(ledgerText(conflict,"collection") + " · " + ledgerText(conflict,"id")).font(.headline)
+                Text("本机：" + ledgerJSON(conflict["local"])).font(.caption.monospaced()).textSelection(.enabled)
+                Text("云端：" + (conflict["deleted"] == .bool(true) ? "已删除 · " : "") + ledgerJSON(conflict["remote"])).font(.caption.monospaced()).textSelection(.enabled)
+                Button("保留本机版本") { pendingResolution = LedgerResolutionChoice(scope: model.runtime.scope,conflict: conflict,keepLocal: true) }.frame(minHeight: ledgerOperationHeight).disabled(model.saving || conflict["deleted"] == .bool(true))
+                Button("采用云端版本") { pendingResolution = LedgerResolutionChoice(scope: model.runtime.scope,conflict: conflict,keepLocal: false) }.frame(minHeight: ledgerOperationHeight).disabled(model.saving)
+                Divider()
+            }
+        }
     }
     private var overview: some View {
         VStack(alignment: .leading, spacing: 12) {
