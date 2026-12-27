@@ -4,6 +4,20 @@ import Testing
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func unknownCashOpeningCanBeConfirmedOnce() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-fill-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let s = AccountLedgerService(store: try AccountLedgerStore(url: root.appendingPathComponent("ledger.sqlite"),owner: { "test" })); let book = try s.createBook(name: "个人",currency: "CNY",timeZone: "Asia/Shanghai",requestID: "book"); let b = AccountLedgerContract.text(book,"id"); let id = b + "_cash"; let old = try #require(s.store.get(collection: "finance_accounts",id: id)); let revision = AccountLedgerContract.text(old,"revisionId")
+        #expect(old["openingKnown"] == .bool(false)); try s.record(bookID: b,kind: "expense",amount: "38",from: id,to: b + "_expense",date: "2026-01-02",note: "消费",requestID: "expense")
+        #expect(throws: AccountLedgerError.self) { try s.completeOpening(bookID: b,accountID: id,openingMinor: "100000",date: "2026-01-03",expectedRevision: revision,requestID: "late") }
+        #expect(try s.store.get(collection: "finance_accounts",id: id) == old)
+        let filled = try s.completeOpening(bookID: b,accountID: id,openingMinor: "100000",date: "2026-01-01",expectedRevision: revision,requestID: "fill")
+        #expect(try s.completeOpening(bookID: b,accountID: id,openingMinor: "100000",date: "2026-01-01",expectedRevision: revision,requestID: "fill") == filled)
+        let summary = try s.summary(bookID: b,from: "2026-01-01",toExclusive: "2026-02-01"); #expect(summary["netAssetsMinor"] == .string("96200")); #expect(summary["expenseMinor"] == .string("3800")); #expect(summary["unknownOpeningAccounts"] == .number(0)); #expect(try s.store.list(collection: "finance_transactions",bookID: b).count == 2)
+        #expect(throws: AccountLedgerError.self) { try s.completeOpening(bookID: b,accountID: id,openingMinor: "200000",date: "2026-01-01",expectedRevision: AccountLedgerContract.text(filled,"revisionId"),requestID: "again") }
+        let zero = try s.createAccount(bookID: b,name: "零期初",type: "asset",openingMinor: nil,date: "2026-01-01",requestID: "zero"); try s.completeOpening(bookID: b,accountID: AccountLedgerContract.text(zero,"id"),openingMinor: "0",date: "2026-01-01",expectedRevision: AccountLedgerContract.text(zero,"revisionId"),requestID: "fill-zero"); #expect(try s.store.list(collection: "finance_transactions",bookID: b).count == 2)
+        let card = try s.createAccount(bookID: b,name: "信用卡",type: "liability",openingMinor: nil,date: "2026-01-01",requestID: "card"); try s.completeOpening(bookID: b,accountID: AccountLedgerContract.text(card,"id"),openingMinor: "20000",date: "2026-01-01",expectedRevision: AccountLedgerContract.text(card,"revisionId"),requestID: "fill-card"); #expect(try s.summary(bookID: b,from: "2026-01-01",toExclusive: "2026-02-01")["netAssetsMinor"] == .string("76200"))
+    }
     @Test func partialOpeningArrivalDoesNotClaimAZeroBalance() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-opening-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

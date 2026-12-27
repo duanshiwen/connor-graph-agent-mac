@@ -93,6 +93,10 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         ScrollView { VStack(alignment: .leading,spacing: 16) {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
             else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.scope) }
+            else if model.form == "opening" {
+                if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerOpeningView(model: model,account: account).id(model.runtime.scope + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(account,"id")) }
+                else { Text("账户读取中，请稍后重试。") }
+            }
             else if model.form == "reconcile", let accountID = model.selectedAccountID { AccountLedgerReconciliationView(model: model,accountID: accountID).id(model.runtime.scope + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
             else if !model.form.isEmpty { AccountLedgerFormView(model: model,kind: model.form).id(model.form + "|" + model.runtime.scope + "|" + (model.selectedBookID ?? "")) }
             else {
@@ -163,6 +167,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if ledgerText(account,"id") != (model.selectedBookID ?? "") + "_receivable" {
                 let archived = account["archived"] == .bool(true)
                 if !archived { Button("核对余额") { model.form = "reconcile"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
+                if !archived && !known { Button("补录期初") { model.form = "opening"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
                 Text("归档保留历史流水与余额，新的记账不能再选择该账户。")
                 Button(archived ? "重新启用账户" : "归档账户") {
                     let owner = model.dataScope; let book = model.selectedBookID ?? ""; let id = ledgerText(account,"id"); let revision = ledgerText(account,"revisionId"); let request = UUID().uuidString
@@ -282,6 +287,39 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
                 guard model.runtime.scope == owner, model.selectedBookID == bookID, model.selectedAccountID == accountID, model.form == "reconcile" else { return }
                 if save { model.form = ""; model.showAccount(accountID) } else if self.date == date, self.amount.trimmingCharacters(in: .whitespacesAndNewlines) == amount { preview = result; model.errorMessage = nil }
             } catch { if model.runtime.scope == owner, model.selectedBookID == bookID { model.errorMessage = error.localizedDescription } }
+        }
+    }
+}
+
+@MainActor private struct AccountLedgerOpeningView: View {
+    @Bindable var model: AccountLedgerFeatureModel
+    private let accountID: String
+    private let accountName: String
+    private let bookID: String
+    private let owner: String
+    @State private var expectedRevision: String
+    @State private var amount = ""
+    @State private var date: String
+    @State private var request = UUID().uuidString
+    init(model: AccountLedgerFeatureModel, account: [String: ConnorJSONValue]) {
+        self.model = model; self.accountID = ledgerText(account,"id"); self.accountName = ledgerText(account,"name"); self.bookID = model.selectedBookID ?? ""; self.owner = model.runtime.scope; _expectedRevision = State(initialValue: ledgerText(account,"revisionId"))
+        let oldDate = ledgerText(account,"openingDate"); _date = State(initialValue: oldDate.isEmpty ? ledgerToday(zone: ledgerText(model.selectedBook,"timeZone")) : oldDate)
+    }
+    var body: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            Text("补录期初 · " + accountName).font(.title2)
+            Button("← 返回账户") { model.form = ""; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            TextField("已核实的期初余额（可为零；负债欠款填正数）",text: $amount); TextField("期初日期（不得晚于已有任何流水）",text: $date)
+            Text("账户与期初分录同次保存；已确认期初保留不改写，后续差额通过独立调整处理。")
+            if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
+            Button(model.saving ? "保存中…" : "确认期初") { save() }.disabled(model.saving).frame(minHeight: ledgerOperationHeight)
+        }.textFieldStyle(.roundedBorder)
+    }
+    private func save() {
+        let amount = amount.trimmingCharacters(in: .whitespacesAndNewlines); let date = date; let revision = expectedRevision; let request = request; let owner = owner; let bookID = bookID; let id = accountID; let currency = model.currency
+        Task {
+            guard model.runtime.scope == owner, model.selectedBookID == bookID, model.selectedAccountID == id else { return }
+            if await model.perform({ service in guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }; let n = try AccountLedgerContract.parseBalance(amount,currency: currency); try service.completeOpening(bookID: bookID,accountID: id,openingMinor: n,date: date,expectedRevision: revision,requestID: request) }), model.selectedBookID == bookID, model.selectedAccountID == id { model.form = ""; model.showAccount(id) }
         }
     }
 }

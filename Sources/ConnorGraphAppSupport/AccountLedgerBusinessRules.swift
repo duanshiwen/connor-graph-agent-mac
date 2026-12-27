@@ -2,6 +2,13 @@ import Foundation
 
 enum AccountLedgerBusinessRules {
     private static func text(_ value: [String: ConnorJSONValue], _ key: String) -> String { AccountLedgerContract.text(value,key) }
+    static func validateAccount(_ value: [String: ConnorJSONValue], old: [String: ConnorJSONValue], transactions: [[String: ConnorJSONValue]]) throws {
+        guard text(value,"bookId") == text(old,"bookId"), text(value,"accountType") == text(old,"accountType") else { throw AccountLedgerError.invalid("不能更换账户所属账本或类型。") }
+        if ["openingKnown","openingDate","openingMinor","openingTransactionId"].allSatisfy({ value[$0] == old[$0] }) { return }
+        guard old["openingKnown"] != .bool(true), value["openingKnown"] == .bool(true), ["asset","liability"].contains(text(value,"accountType")), text(value,"id") != text(value,"bookId") + "_receivable" else { throw AccountLedgerError.invalid("已确认期初不能改写，请通过余额调整处理。") }
+        let date = text(value,"openingDate"); guard AccountLedgerReconciliation.validDate(date) else { throw AccountLedgerError.invalid("账户开通日期无效。") }; _ = try AccountLedgerContract.minor(text(value,"openingMinor"))
+        for tx in transactions where text(tx,"businessDate") < date { if try entries(tx).contains(where: { text($0,"accountId") == text(value,"id") }) { throw AccountLedgerError.invalid("期初日期不能晚于已有流水，请核对账户开始日期。") } }
+    }
     static func hasOpening(_ a: [String: ConnorJSONValue]) throws -> Bool { guard a["openingKnown"] == .bool(true), !text(a,"openingMinor").isEmpty else { return false }; return try AccountLedgerContract.minor(text(a,"openingMinor")) != 0 }
     static func openingMatches(_ a: [String: ConnorJSONValue], _ tx: [String: ConnorJSONValue]) throws -> Bool {
         guard try hasOpening(a), text(a,"openingTransactionId") == text(tx,"id"), text(tx,"kind") == "opening", tx["voided"] != .bool(true), text(tx,"bookId") == text(a,"bookId"), text(tx,"businessDate") == text(a,"openingDate") else { return false }
