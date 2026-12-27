@@ -113,8 +113,11 @@ public final class AccountLedgerService: @unchecked Sendable {
                 if text(value, "businessDate") >= from { if text(a, "accountType") == "expense" { expense += n }; if text(a, "accountType") == "income" { income -= n } }
             }
         }
+        let unknown = accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }
+        var movements: [String: Decimal] = [:]
+        for a in unknown { let id = text(a,"id"); movements[id] = balances.removeValue(forKey: id) ?? 0 }
         let net = balances.reduce(Decimal.zero) { sum, item in ["asset", "liability"].contains(text(accounts[item.key]!, "accountType")) ? sum + item.value : sum }
         func money(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
-        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }.count)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
+        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(unknown.count)), "unknownOpeningMovements": .object(movements.mapValues(money)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
     }
 }

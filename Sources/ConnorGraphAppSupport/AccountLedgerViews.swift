@@ -122,10 +122,11 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             Button("取消",role: .cancel) { pendingResolution = nil }
         } message: { Text("选择绑定当前云端版本；版本变化后需要重新核对。本机修订历史仍会保留。") }
     }
+    private var hasUnknownOpening: Bool { if case .number(let n)? = model.summary["unknownOpeningAccounts"] { return n > 0 }; return false }
     private var overview: some View {
         VStack(alignment: .leading,spacing: 12) {
             Toggle("隐藏金额",isOn: $hidden)
-            ForEach([("账面净资产","netAssetsMinor"),("本月收入","incomeMinor"),("本月净消费","expenseMinor"),("本月结余","surplusMinor")],id: \.1) { label, key in Text(label + "  " + (hidden ? "••••" : ledgerMoney(ledgerText(model.summary,key),model.currency) + " " + model.currency)).font(.title3) }
+            ForEach([(hasUnknownOpening ? "已知资产小计" : "账面净资产","netAssetsMinor"),("本月收入","incomeMinor"),("本月净消费","expenseMinor"),("本月结余","surplusMinor")],id: \.1) { label, key in Text(label + "  " + (hidden ? "••••" : ledgerMoney(ledgerText(model.summary,key),model.currency) + " " + model.currency)).font(.title3) }
             if case .number(let unknown)? = model.summary["unknownOpeningAccounts"], unknown > 0 { Text("部分账户期初未知，资产合计仅为已知小计。").foregroundStyle(.secondary) }
             if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("部分依赖或关联流水待核对，相关流水暂不计入汇总。").foregroundStyle(.secondary) }
             Button("记一笔") { model.form = "record"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
@@ -147,8 +148,9 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         Button("← 返回列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
         if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) {
             Text(ledgerText(account,"name")).font(.headline); Text("类型：" + ledgerText(account,"accountType"))
-            if case .object(let balances)? = model.summary["balances"] { Text("账面余额：" + ledgerMoney(ledgerText(balances,ledgerText(account,"id")),model.currency) + " " + model.currency).font(.title3) } else { Text("账面余额读取中。") }
-            if account["openingKnown"] != .bool(true) { Text("期初未知，账面余额不代表完整资产。") }
+            let known = account["openingKnown"] == .bool(true)
+            if case .object(let balances)? = model.summary[known ? "balances" : "unknownOpeningMovements"] { Text((known ? "账面余额：" : "已录入变动：") + ledgerMoney(ledgerText(balances,ledgerText(account,"id")),model.currency) + " " + model.currency).font(.title3) } else { Text("账面余额读取中。") }
+            if account["openingKnown"] != .bool(true) { Text("期初未知，已录入变动不代表余额，也不计入已知资产小计。") }
             if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("存在待核对流水，余额覆盖不完整。") }
             Text("来源记录：" + ledgerText(account,"id")).textSelection(.enabled)
         } else { Text("账户已变化，请返回列表重新选择。") }
