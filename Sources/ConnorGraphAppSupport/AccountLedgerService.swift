@@ -2,6 +2,17 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    public func previewCSVCommit(bookID: String, reviewID: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try store.transaction {
+            let book = try self.book(bookID); let view = try csvReviewPreview(bookID: bookID,id: reviewID,offset: 0,limit: 1)
+            guard case let .object(root)? = view["review"], case let .object(mapping)? = root["mapping"] else { throw AccountLedgerError.invalid("核对快照字段缺失。") }
+            let sources = try store.list(collection: "finance_sources",bookID: bookID); let accounts = try store.list(collection: "finance_accounts",bookID: bookID); let transactions = try store.list(collection: "finance_transactions",bookID: bookID); let conflicts = try store.conflicts(bookID: bookID)
+            let rows = sources.filter { self.text($0,"kind") == "csv_review_row" && self.text($0,"reviewId") == reviewID }.sorted { (AccountLedgerImportDraft.integer($0,"rowIndex") ?? 0) < (AccountLedgerImportDraft.integer($1,"rowIndex") ?? 0) }
+            var mapped: [String: ConnorJSONValue]?
+            do { mapped = try AccountLedgerCSVMapping.preview(book: book,raw: importDraftPreview(bookID: bookID,id: text(root,"draftId")),sources: sources,accounts: accounts,transactions: transactions,conflicts: conflicts,mapping: mapping,offset: 0,limit: 100,allRows: true) } catch is AccountLedgerError { mapped = nil }
+            return try AccountLedgerCSVCommit.preview(book: book,view: view,rows: rows,mapped: mapped,accounts: accounts,transactions: transactions,conflicts: conflicts,offset: offset,limit: limit)
+        } }
+    }
     @discardableResult public func saveCSVReview(bookID: String, draftID: String, mapping: [String: ConnorJSONValue], expectedBasis: String, decisions: [ConnorJSONValue], requestID: String) throws -> [String: ConnorJSONValue] {
         try store.inContext { try AccountLedgerCSVReview.save(service: self,bookID: bookID,draftID: draftID,config: mapping,basis: expectedBasis,input: decisions,requestID: requestID) }
     }

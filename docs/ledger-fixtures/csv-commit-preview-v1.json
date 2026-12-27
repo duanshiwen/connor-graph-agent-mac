@@ -1,0 +1,75 @@
+{
+  "reviewRequestId": "commit-preview-review",
+  "decisions": [
+    {
+      "rowIndex": 1,
+      "action": "link",
+      "note": "与已有消费同笔",
+      "transactionId": "tx",
+      "expectedRevisionId": "tx_revision"
+    },
+    {
+      "rowIndex": 2,
+      "action": "include",
+      "note": "核对为不同的一杯",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    },
+    {
+      "rowIndex": 3,
+      "action": "skip",
+      "note": "本次不导入",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    },
+    {
+      "rowIndex": 4,
+      "action": "skip",
+      "note": "日期无效，保留原文后补核对",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    },
+    {
+      "rowIndex": 6,
+      "action": "skip",
+      "note": "空白行不入账",
+      "transactionId": "",
+      "expectedRevisionId": ""
+    }
+  ],
+  "expectedReviewDigest": "4e1e80d07990cef3b5567c766168b7b705741981ac1ef38583e10f335c322b5e",
+  "expectedBasis": "8b4526d34ade56fba0c0363fa9a222ffc0491cf11d520b4f9cabfc31a7d74399",
+  "expectedCounts": {
+    "new": 2,
+    "linked": 1,
+    "skip": 3,
+    "review": 0,
+    "error": 0
+  },
+  "expectedImpact": {
+    "expenseDeltaMinor": "1001",
+    "incomeDeltaMinor": "0",
+    "surplusDeltaMinor": "-1001",
+    "netAssetsDeltaMinor": "-1001"
+  },
+  "expectedAccountImpacts": [
+    {
+      "accountId": "cash",
+      "name": "现金",
+      "accountType": "asset",
+      "measure": "recorded_movement",
+      "beforeMinor": "-3800",
+      "deltaMinor": "-1001",
+      "afterMinor": "-4801"
+    },
+    {
+      "accountId": "expense",
+      "name": "餐饮",
+      "accountType": "expense",
+      "measure": "cumulative_postings",
+      "beforeMinor": "3800",
+      "deltaMinor": "1001",
+      "afterMinor": "4801"
+    }
+  ]
+}
