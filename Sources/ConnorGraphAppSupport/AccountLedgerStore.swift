@@ -142,6 +142,9 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 guard prior?["deleted"] != "1", (prior?["revision_id"] ?? "") == AccountLedgerContract.text(value, "parentRevisionId") else { throw AccountLedgerError.invalid("记录已变化或删除，请重新核对。") }
                 let bookID = AccountLedgerContract.text(value,"bookId")
                 if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
+                if ["finance_accounts","finance_transactions"].contains(collection), let book = try get(collection: "finance_books",id: bookID) {
+                    try AccountLedgerAdjustment.validateWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
+                }
                 if collection == "finance_transactions" { try AccountLedgerBusinessRules.validateOpeningDiscardContext(value,conflicts: conflicts(bookID: AccountLedgerContract.text(value,"bookId"))); try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID)) }
                 if collection == "finance_accounts", let old = try get(collection: collection,id: id) { try AccountLedgerBusinessRules.validateAccount(value,old: old,transactions: list(collection: "finance_transactions",bookID: bookID)) }
                 if collection == "finance_reports", AccountLedgerContract.text(value,"kind") == "reconciliation" {
@@ -242,6 +245,10 @@ extension AccountLedgerStore {
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
                 }
                 try AccountLedgerContract.validate(collection: collection, value: value)
+                if collection == "finance_transactions" {
+                    let book = AccountLedgerContract.text(value,"bookId")
+                    try AccountLedgerAdjustment.validateResolution(value,old: get(collection: collection,id: id),deleted: deleted,accounts: list(collection: "finance_accounts",bookID: book),transactions: list(collection: "finance_transactions",bookID: book),conflicts: conflicts(bookID: book))
+                }
                 if collection == "finance_transactions" { try AccountLedgerBusinessRules.validateOpeningDiscardContext(value,conflicts: conflicts(bookID: AccountLedgerContract.text(value,"bookId"))); try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: AccountLedgerContract.text(value,"bookId")),transactions: list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId"))) }
                 if deleted, collection == "finance_transactions", try list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId")).contains(where: { AccountLedgerContract.text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }) { throw AccountLedgerError.invalid("请先撤销关联退款，再采用删除版本。") }
                 if keepLocal { try writeRemote(collection: collection,value: remote,deleted: deleted) }

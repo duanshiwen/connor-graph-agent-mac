@@ -53,6 +53,8 @@ public enum AccountLedgerContract {
                   ["asset", "liability", "income", "expense", "equity"].contains(text(value, "accountType")) else { throw AccountLedgerError.invalid("账户名称或类型无效。") }
         }
         if collection == "finance_accounts" {
+            try AccountLedgerAdjustment.validatePair(value,id: "adjustmentHeadId",revision: "adjustmentHeadRevisionId")
+            guard text(value,"adjustmentHeadId").isEmpty || ["asset","liability"].contains(text(value,"accountType")) && text(value,"id") != text(value,"bookId") + "_receivable" else { throw AccountLedgerError.invalid("只有资金账户可以采用余额调整链。") }
             if !text(value,"openingDate").isEmpty, !AccountLedgerReconciliation.validDate(text(value,"openingDate")) { throw AccountLedgerError.invalid("账户开通日期无效。") }
             if let opening = value["openingMinor"], opening != .null { _ = try minor(text(value,"openingMinor")); guard value["openingKnown"] == .bool(true) else { throw AccountLedgerError.invalid("期初金额与未知状态矛盾。") } }
             let ref = text(value,"openingTransactionId")
@@ -77,5 +79,6 @@ public enum AccountLedgerContract {
             total += amount
         }
         guard total == 0 else { throw AccountLedgerError.invalid("分录借贷不平衡。") }
+        if text(value,"kind") == "adjustment" { try AccountLedgerAdjustment.validateShape(value) }
     }
 }

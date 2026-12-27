@@ -2,6 +2,45 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    @discardableResult public func adjustBalance(bookID: String, accountID: String, date: String, observedMinor: String, expectedBasis: String, note: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext {
+            let id = "adjustment_" + key(requestID)
+            if let saved = try store.get(collection: "finance_transactions",id: id) {
+                guard text(saved,"bookId") == bookID, text(saved,"accountId") == accountID, text(saved,"businessDate") == date, text(saved,"observedMinor") == observedMinor, text(saved,"basis") == expectedBasis, text(saved,"note") == note else { throw AccountLedgerError.invalid("请求内容已改变。") }
+                guard let current = try store.get(collection: "finance_accounts",id: accountID), text(current,"adjustmentHeadId") == id else { throw AccountLedgerError.invalid("调整已保留，账户后来已变化，请查询当前依据。") }; return saved
+            }
+            return try store.transaction {
+                let preview = try reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observedMinor)
+                guard text(preview,"basis") == expectedBasis, text(preview,"status") == "difference" else { throw AccountLedgerError.invalid("余额或核对依据已变化，请重新预览；未知期初和待核对状态不能直接调整。") }
+                let delta = try AccountLedgerContract.minor(text(preview,"differenceMinor")); var account = try self.account(bookID: bookID,id: accountID)
+                var node = transaction(id: id,bookID: bookID,kind: "adjustment",date: date,note: note,entries: [(accountID,NSDecimalNumber(decimal: delta).stringValue),(bookID + "_adjustment",NSDecimalNumber(decimal: -delta).stringValue)])
+                node["revisionId"] = .string("rev_adjustment_" + key(requestID)); node["accountId"] = .string(accountID); node["observedMinor"] = .string(observedMinor); node["ledgerMinor"] = preview["ledgerMinor"]; node["basis"] = .string(expectedBasis)
+                if !text(account,"adjustmentHeadId").isEmpty { node["previousAdjustmentId"] = account["adjustmentHeadId"]; node["previousAdjustmentRevisionId"] = account["adjustmentHeadRevisionId"] }
+                try store.save(collection: "finance_transactions",value: node,requestID: requestID)
+                account["parentRevisionId"] = account["revisionId"]; account["revisionId"] = .string("rev_adjustment_account_" + key(requestID)); account["adjustmentHeadId"] = .string(id); account["adjustmentHeadRevisionId"] = node["revisionId"]
+                try store.save(collection: "finance_accounts",value: account,requestID: "adjust_account_" + key(requestID)); return node
+            }
+        }
+    }
+    public func canDiscardAdjustmentCandidate(bookID: String, id: String) throws -> Bool {
+        try store.inContext {
+            guard let value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { return false }
+            return try AccountLedgerAdjustment.canDiscard(value,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID))
+        }
+    }
+    @discardableResult public func discardAdjustmentCandidate(bookID: String, id: String, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext {
+            try store.transaction {
+                guard var value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { throw AccountLedgerError.invalid("找不到当前账本的调整候选。") }
+                let revision = "rev_discard_adjustment_" + key(requestID)
+                if text(value,"revisionId") == revision, text(value,"parentRevisionId") == expectedRevision, value["voided"] == .bool(true) { return value }
+                guard text(value,"revisionId") == expectedRevision, try canDiscardAdjustmentCandidate(bookID: bookID,id: id) else { throw AccountLedgerError.invalid("候选或采用链已变化，请先核对。") }
+                value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string(revision); value["voided"] = .bool(true)
+                try store.save(collection: "finance_transactions",value: value,requestID: requestID); return value
+            }
+        }
+    }
+
     @discardableResult public func createCategory(bookID: String, name: String, categoryType: String, requestID: String) throws -> [String: ConnorJSONValue] {
         return try store.inContext {
             _ = try book(bookID); let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -182,7 +221,7 @@ public final class AccountLedgerService: @unchecked Sendable {
     }
     public func void(id: String, expectedRevision: String, requestID: String) throws {
         return try store.inContext {
-            guard var value = try store.get(collection: "finance_transactions", id: id), text(value, "kind") != "opening" else { throw AccountLedgerError.invalid("流水不存在或为账户期初。") }
+            guard var value = try store.get(collection: "finance_transactions", id: id), !["opening","adjustment"].contains(text(value, "kind")) else { throw AccountLedgerError.invalid("期初和调整依据须保留，未采用候选请使用专用处置。") }
             guard try !store.list(collection: "finance_transactions", bookID: text(value, "bookId")).contains(where: { text($0, "originalTransactionId") == id && !flag($0, "voided") }) else { throw AccountLedgerError.invalid("请先处理关联退款。") }
             value["parentRevisionId"] = .string(expectedRevision); value["revisionId"] = .string("rev_" + key(requestID)); value["voided"] = .bool(true)
             try store.save(collection: "finance_transactions", value: value, requestID: requestID)

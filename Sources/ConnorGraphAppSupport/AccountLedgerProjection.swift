@@ -7,7 +7,7 @@ enum AccountLedgerProjection {
         let equity = accounts.first { text($0,"id") == book + "_opening" && text($0,"accountType") == "equity" && text($0,"bookId") == book }
         for a in accounts where ["asset","liability"].contains(text(a,"accountType")) {
             let id = text(a,"id"); let opening = text(a,"openingTransactionId")
-            if keys.contains("finance_books|" + book) || keys.contains("finance_accounts|" + id) { result.insert(id); continue }
+            if !AccountLedgerAdjustment.selected(a,accounts: accounts,transactions: transactions,conflicts: conflicts).ready || keys.contains("finance_books|" + book) || keys.contains("finance_accounts|" + id) { result.insert(id); continue }
             if try hasMissingOpening(a,equity: equity,opening: txMap[opening],blocked: keys.contains("finance_accounts|" + book + "_opening") || keys.contains("finance_transactions|" + opening)) { result.insert(id) }
         }
         return result
@@ -22,8 +22,11 @@ enum AccountLedgerProjection {
         let map = Dictionary(uniqueKeysWithValues: accounts.map { (text($0,"id"),$0) }); let txMap = Dictionary(uniqueKeysWithValues: transactions.map { (text($0,"id"),$0) })
         let keys = Set(conflicts.map { text($0,"collection") + "|" + text($0,"id") }); let wholeBook = keys.contains("finance_books|" + book)
         let pendingAccounts = try pendingAccounts(book: book,accounts: accounts,transactions: transactions,conflicts: conflicts)
+        var adopted = Set<String>()
+        for a in accounts where ["asset","liability"].contains(text(a,"accountType")) { let chain = AccountLedgerAdjustment.selected(a,accounts: accounts,transactions: transactions,conflicts: conflicts); if chain.ready { adopted.formUnion(chain.adopted) } }
         for tx in transactions {
             let id = text(tx,"id"); if wholeBook || keys.contains("finance_transactions|" + id) { pending.insert(id); continue }; if tx["voided"] == .bool(true) { continue }
+            if text(tx,"kind") == "adjustment", !adopted.contains(id) { pending.insert(id); continue }
             for entry in try AccountLedgerBusinessRules.entries(tx) {
                 let accountID = text(entry,"accountId")
                 guard let account = map[accountID], !pendingAccounts.contains(accountID), text(account,"bookId") == book, !keys.contains("finance_accounts|" + accountID) else { pending.insert(id); break }

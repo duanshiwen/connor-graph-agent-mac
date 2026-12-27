@@ -52,6 +52,7 @@ enum AccountLedgerBusinessRules {
         case "repayment": return positive ? type == "liability" : type == "asset" && funds
         case "claim": return positive ? account == book + "_receivable" : funds
         case "opening": return funds || account == book + "_opening"
+        case "adjustment": return funds || type == "equity" && account == book + "_adjustment"
         default: return false
         }
     }
@@ -61,6 +62,8 @@ enum AccountLedgerBusinessRules {
         let prior = transactions.first { text($0,"id") == id }
         let linked = transactions.contains { text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }
         let voided = value["voided"] == .bool(true)
+        if let prior, text(prior,"kind") == "adjustment" { guard kind == "adjustment", voided, AccountLedgerAdjustment.samePayload(value,prior) else { throw AccountLedgerError.invalid("余额调整保留原依据；后续变化请新建调整，候选请使用专用处置。") }; return }
+        if kind == "adjustment" { guard prior == nil else { throw AccountLedgerError.invalid("普通流水不能改为余额调整。") }; try AccountLedgerAdjustment.validateShape(value) }
         if linked && (voided || prior == nil || ["kind","businessDate","entries"].contains(where: { prior?[$0] != value[$0] })) { throw AccountLedgerError.invalid("请先撤销关联退款，再更正原消费金额、日期或账户。") }
         if voided, let prior, canDiscardOpening(prior,accounts: accounts,includeVoided: true), unchangedOpening(value,prior) { return }
         if let prior, text(prior,"kind") == "opening", prior != value { throw AccountLedgerError.invalid("期初须通过账户核对调整。") }
