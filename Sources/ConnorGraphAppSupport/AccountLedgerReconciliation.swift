@@ -13,7 +13,8 @@ enum AccountLedgerReconciliation {
         guard let a = accounts.first(where: { text($0,"id") == accountID && text($0,"bookId") == bookID }), ["asset","liability"].contains(text(a,"accountType")), accountID != bookID + "_receivable", a["archived"] != .bool(true) else { throw AccountLedgerError.invalid("请选择未归档的资金账户。") }
         guard text(a,"openingDate").isEmpty || date >= text(a,"openingDate") else { throw AccountLedgerError.invalid("核对日期早于账户开通日期。") }
         let pending = try AccountLedgerProjection.pending(book: bookID,accounts: accounts,transactions: transactions,conflicts: conflicts)
-        let blocked = conflicts.contains { text($0,"collection") == "finance_books" || text($0,"collection") == "finance_accounts" && text($0,"id") == accountID }
+        let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: accounts,transactions: transactions,conflicts: conflicts)
+        let blocked = pendingAccounts.contains(accountID) || conflicts.contains { text($0,"collection") == "finance_books" || text($0,"collection") == "finance_accounts" && text($0,"id") == accountID }
         var movement = Decimal.zero; var count = 0
         for tx in transactions where text(tx,"businessDate") <= date {
             let entries = try AccountLedgerBusinessRules.entries(tx).filter { text($0,"accountId") == accountID }; if entries.isEmpty { continue }

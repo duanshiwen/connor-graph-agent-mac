@@ -52,6 +52,13 @@ public enum AccountLedgerContract {
             guard !text(value, "name").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   ["asset", "liability", "income", "expense", "equity"].contains(text(value, "accountType")) else { throw AccountLedgerError.invalid("账户名称或类型无效。") }
         }
+        if collection == "finance_accounts" {
+            if !text(value,"openingDate").isEmpty, !AccountLedgerReconciliation.validDate(text(value,"openingDate")) { throw AccountLedgerError.invalid("账户开通日期无效。") }
+            if let opening = value["openingMinor"], opening != .null { _ = try minor(text(value,"openingMinor")); guard value["openingKnown"] == .bool(true) else { throw AccountLedgerError.invalid("期初金额与未知状态矛盾。") } }
+            let ref = text(value,"openingTransactionId")
+            let needsOpening = try AccountLedgerBusinessRules.hasOpening(value)
+            guard needsOpening ? validID(ref) : ref.isEmpty else { throw AccountLedgerError.invalid("账户期初来源无效。") }
+        }
         if collection == "finance_reports", text(value,"kind") == "reconciliation" {
             guard validID(text(value,"accountId")), text(value,"basis").range(of: #"^[0-9a-f]{64}$"#,options: .regularExpression) != nil, ["matched","difference","opening_unknown","pending"].contains(text(value,"status")), AccountLedgerReconciliation.validDate(text(value,"businessDate")) else { throw AccountLedgerError.invalid("核对记录无效。") }
             _ = try minor(text(value,"observedMinor"))

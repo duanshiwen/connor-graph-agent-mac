@@ -58,7 +58,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public func reload() {
         generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let service = runtime.service
         if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
-        let selectedID = selectedBookID; let section = self.listSection ?? self.section
+        let selectedID = selectedBookID; let section = self.section
         Task { [weak self] in
             do {
                 let data = try await Task.detached(priority: .userInitiated) { () -> AccountLedgerSnapshot in

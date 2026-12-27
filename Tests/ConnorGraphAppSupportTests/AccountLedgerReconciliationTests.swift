@@ -4,6 +4,27 @@ import Testing
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func partialOpeningArrivalDoesNotClaimAZeroBalance() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-opening-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("ledger.sqlite"); let source = AccountLedgerService(store: try AccountLedgerStore(url: url,owner: { "alice" })); let receive = AccountLedgerService(store: try AccountLedgerStore(url: url,owner: { "bob" }))
+        let b = try source.createBook(name: "个人",currency: "CNY",timeZone: "Asia/Shanghai",requestID: "book"); let book = AccountLedgerContract.text(b,"id")
+        let a = try source.createAccount(bookID: book,name: "银行",type: "asset",openingMinor: "100000",date: "2026-01-01",requestID: "bank"); let id = AccountLedgerContract.text(a,"id"); let openingID = AccountLedgerContract.text(a,"openingTransactionId")
+        let opening = try #require(source.store.get(collection: "finance_transactions",id: openingID)); let expense = try source.record(bookID: book,kind: "expense",amount: "10",from: id,to: book + "_expense",date: "2026-01-02",note: "消费",requestID: "expense")
+        try receive.store.applyRemote(collection: "finance_books",id: book,value: b,deleted: false,version: 1)
+        for a in try source.store.list(collection: "finance_accounts",bookID: book) where AccountLedgerContract.text(a,"id") != book + "_opening" { try receive.store.applyRemote(collection: "finance_accounts",id: AccountLedgerContract.text(a,"id"),value: a,deleted: false,version: 1) }
+        try receive.store.applyRemote(collection: "finance_transactions",id: AccountLedgerContract.text(expense,"id"),value: expense,deleted: false,version: 1)
+        func checkPending() throws {
+            let summary = try receive.summary(bookID: book,from: "2026-01-01",toExclusive: "2026-02-01"); #expect(summary["pendingAccountCount"] == .number(1)); #expect(summary["netAssetsMinor"] == .string("0")); #expect(summary["expenseMinor"] == .string("0"))
+            if case .object(let balances)? = summary["balances"] { #expect(balances[id] == nil) } else { Issue.record("Missing balances projection") }
+            let preview = try receive.reconciliationPreview(bookID: book,accountID: id,date: "2026-01-31",observedMinor: "99000"); #expect(preview["status"] == .string("pending")); #expect(preview["ledgerMinor"] == .null)
+        }
+        try checkPending(); try receive.store.applyRemote(collection: "finance_transactions",id: openingID,value: opening,deleted: false,version: 1); try checkPending()
+        let equity = try #require(source.store.get(collection: "finance_accounts",id: book + "_opening")); try receive.store.applyRemote(collection: "finance_accounts",id: book + "_opening",value: equity,deleted: false,version: 1)
+        let complete = try receive.summary(bookID: book,from: "2026-01-01",toExclusive: "2026-02-01"); #expect(complete["pendingAccountCount"] == .number(0)); #expect(complete["netAssetsMinor"] == .string("99000")); #expect(complete["expenseMinor"] == .string("1000"))
+        var duplicate = opening; duplicate["id"] = .string("duplicate_opening"); duplicate["revisionId"] = .string("duplicate_revision")
+        #expect(throws: AccountLedgerError.self) { try source.submit(duplicate,requestID: "duplicate") }
+    }
     @Test func zeroAndSignedBalancesPreservePostingConstraints() throws {
         for zero in ["0","0.0","0.00","-0","-0.00"] { #expect(try AccountLedgerContract.parseBalance(zero,currency: "CNY") == "0") }
         #expect(try AccountLedgerContract.parseBalance("-38",currency: "CNY") == "-3800"); #expect(try AccountLedgerContract.parseBalance("-38",currency: "JPY") == "-38")

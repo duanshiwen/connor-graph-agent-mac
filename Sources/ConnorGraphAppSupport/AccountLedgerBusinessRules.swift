@@ -2,6 +2,13 @@ import Foundation
 
 enum AccountLedgerBusinessRules {
     private static func text(_ value: [String: ConnorJSONValue], _ key: String) -> String { AccountLedgerContract.text(value,key) }
+    static func hasOpening(_ a: [String: ConnorJSONValue]) throws -> Bool { guard a["openingKnown"] == .bool(true), !text(a,"openingMinor").isEmpty else { return false }; return try AccountLedgerContract.minor(text(a,"openingMinor")) != 0 }
+    static func openingMatches(_ a: [String: ConnorJSONValue], _ tx: [String: ConnorJSONValue]) throws -> Bool {
+        guard try hasOpening(a), text(a,"openingTransactionId") == text(tx,"id"), text(tx,"kind") == "opening", tx["voided"] != .bool(true), text(tx,"bookId") == text(a,"bookId"), text(tx,"businessDate") == text(a,"openingDate") else { return false }
+        let entries = try entries(tx); guard entries.count == 2 else { return false }
+        let opening = try AccountLedgerContract.minor(text(a,"openingMinor")); let n = text(a,"accountType") == "liability" ? -opening : opening
+        return entries.contains { text($0,"accountId") == text(a,"id") && text($0,"amountMinor") == NSDecimalNumber(decimal: n).stringValue } && entries.contains { text($0,"accountId") == text(a,"bookId") + "_opening" && text($0,"amountMinor") == NSDecimalNumber(decimal: -n).stringValue }
+    }
     static func entries(_ value: [String: ConnorJSONValue]) throws -> [[String: ConnorJSONValue]] {
         guard case .array(let values)? = value["entries"] else { throw AccountLedgerError.invalid("缺少分录。") }
         return try values.map { guard case .object(let entry) = $0 else { throw AccountLedgerError.invalid("分录无效。") }; return entry }
@@ -36,6 +43,10 @@ enum AccountLedgerBusinessRules {
         if linked && (voided || prior == nil || ["kind","businessDate","entries"].contains(where: { prior?[$0] != value[$0] })) { throw AccountLedgerError.invalid("请先撤销关联退款，再更正原消费金额、日期或账户。") }
         if let prior, text(prior,"kind") == "opening", prior != value { throw AccountLedgerError.invalid("期初须通过账户核对调整。") }
         if kind == "opening", let prior, text(prior,"kind") != "opening" { throw AccountLedgerError.invalid("普通流水不能更改为期初。") }
+        if kind == "opening" {
+            let funding = try entries(value).filter { text($0,"accountId") != book + "_opening" }
+            guard funding.count == 1, let a = map[text(funding[0],"accountId")], try openingMatches(a,value) else { throw AccountLedgerError.invalid("期初分录必须与账户确认的唯一日期、金额和来源一致。") }
+        }
         for entry in try entries(value) {
             let accountID = text(entry,"accountId")
             guard let account = map[accountID] else { throw AccountLedgerError.invalid("账户不存在、不属于当前账本或已归档。") }

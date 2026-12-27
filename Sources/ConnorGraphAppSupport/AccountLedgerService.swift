@@ -48,6 +48,7 @@ public final class AccountLedgerService: @unchecked Sendable {
             guard text(prior, "bookId") == bookID, text(prior, "name") == name, text(prior, "accountType") == type, text(prior, "openingDate") == date, text(prior, "openingMinor") == (openingMinor ?? "") else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
         }
         var value = AccountLedgerContract.newRecord(id: id, bookID: bookID); value["name"] = .string(name); value["accountType"] = .string(type); value["openingKnown"] = .bool(openingMinor != nil); value["openingDate"] = .string(date); value["openingMinor"] = openingMinor.map(ConnorJSONValue.string) ?? .null
+        if let openingMinor, try AccountLedgerContract.minor(openingMinor) != 0 { value["openingTransactionId"] = .string("opening_" + key(requestID)) }
         try store.transaction {
             try store.save(collection: "finance_accounts", value: value, requestID: requestID)
             if let openingMinor {
@@ -114,6 +115,7 @@ public final class AccountLedgerService: @unchecked Sendable {
         let accounts = Dictionary(uniqueKeysWithValues: try store.list(collection: "finance_accounts", bookID: bookID).map { (text($0, "id"), $0) }); var balances: [String: Decimal] = [:]; var income = Decimal.zero; var expense = Decimal.zero
         let transactions = try store.list(collection: "finance_transactions",bookID: bookID)
         let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
+        let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
         let excluded = transactions.filter { pending.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
         for value in transactions.filter({ !flag($0, "voided") && !pending.contains(text($0,"id")) && text($0, "businessDate") < toExclusive }) {
             for entry in try entries(value) {
@@ -124,8 +126,9 @@ public final class AccountLedgerService: @unchecked Sendable {
         let unknown = accounts.values.filter { ["asset", "liability"].contains(text($0, "accountType")) && !flag($0, "openingKnown") }
         var movements: [String: Decimal] = [:]
         for a in unknown { let id = text(a,"id"); movements[id] = balances.removeValue(forKey: id) ?? 0 }
+        for id in pendingAccounts { balances.removeValue(forKey: id); movements.removeValue(forKey: id) }
         let net = balances.reduce(Decimal.zero) { sum, item in ["asset", "liability"].contains(text(accounts[item.key]!, "accountType")) ? sum + item.value : sum }
         func money(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
-        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(unknown.count)), "unknownOpeningMovements": .object(movements.mapValues(money)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
+        return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(unknown.count)), "unknownOpeningMovements": .object(movements.mapValues(money)), "pendingAccountCount": .number(Double(pendingAccounts.count)), "pendingAccountIds": .array(pendingAccounts.sorted().map(ConnorJSONValue.string)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
     }
 }
