@@ -12,6 +12,7 @@ private struct AccountLedgerSnapshot: Sendable {
     var transactions: [[String: ConnorJSONValue]]
     var summary: [String: ConnorJSONValue]
     var reports: [[String: ConnorJSONValue]] = []
+    var drafts: [[String: ConnorJSONValue]] = []
     var conflicts: [[String: ConnorJSONValue]] = []
 }
 @MainActor @Observable public final class AccountLedgerFeatureModel {
@@ -21,12 +22,15 @@ private struct AccountLedgerSnapshot: Sendable {
     public var transactions: [[String: ConnorJSONValue]] = []
     public var conflicts: [[String: ConnorJSONValue]] = []
     public var reports: [[String: ConnorJSONValue]] = []
+    public var drafts: [[String: ConnorJSONValue]] = []
+    public private(set) var dataRevision = 0
     public var summary: [String: ConnorJSONValue] = [:]
     public var selectedBookID: String?
     public var listSection: String?
     public var selectedAccountID: String?
     public var selectedConflictKey: String?
     public var selectedTransactionID: String?
+    public var selectedDraftID: String?
     public var section = "总览"
     public var form = ""
     public var query = ""
@@ -50,23 +54,24 @@ private struct AccountLedgerSnapshot: Sendable {
         guard runtime.contextStamp == dataScope, AccountLedgerContract.text(tx,"bookId") == selectedBookID else { return false }
         return (try? AccountLedgerAdjustment.canDiscard(tx,accounts: accounts,transactions: transactions,conflicts: conflicts)) ?? false
     }
-    public func open(_ section: String) { self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
-    public func showEntry() { listSection = nil; section = "总览"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = false; reload() }
-    public func showTransaction(_ id: String) { section = "流水"; selectedTransactionID = id; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true }
-    public func showCategory(_ id: String) { section = "收支分类"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
-    public func showAccount(_ id: String) { section = "账户"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
-    public func showConflict(_ key: String) { section = "待核对"; selectedConflictKey = key; selectedTransactionID = nil; selectedAccountID = nil; form = ""; detailActive = true; reload() }
-    public func selectBook(_ id: String?) { selectedBookID = id; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; showEntry() }
+    public func open(_ section: String) { selectedDraftID = nil; self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
+    public func showEntry() { selectedDraftID = nil; listSection = nil; section = "总览"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = false; reload() }
+    public func showDraft(_ id: String) { selectedDraftID = id; section = "导入草稿"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
+    public func showTransaction(_ id: String) { selectedDraftID = nil; section = "流水"; selectedTransactionID = id; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true }
+    public func showCategory(_ id: String) { selectedDraftID = nil; section = "收支分类"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
+    public func showAccount(_ id: String) { selectedDraftID = nil; section = "账户"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
+    public func showConflict(_ key: String) { selectedDraftID = nil; section = "待核对"; selectedConflictKey = key; selectedTransactionID = nil; selectedAccountID = nil; form = ""; detailActive = true; reload() }
+    public func selectBook(_ id: String?) { selectedBookID = id; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; summary = [:]; showEntry() }
     public func back() {
         if !form.isEmpty { form = ""; detailActive = listSection == nil && selectedBookID != nil }
-        else if detailActive { selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = false }
+        else if detailActive { selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = false }
         else if listSection != nil { showEntry() }
     }
     public var selectedBook: [String: ConnorJSONValue]? { books.first { AccountLedgerContract.text($0, "id") == selectedBookID } }
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
         generation += 1; let expectedGeneration = generation; let scope = runtime.contextStamp; let service = runtime.service
-        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
+        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; summary = [:]; selectedBookID = nil; selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
         let selectedID = selectedBookID; let section = self.section
         Task { [weak self] in
             do {
@@ -87,11 +92,11 @@ private struct AccountLedgerSnapshot: Sendable {
                         let from = section == "待核对" || section == "账户" ? "0001-01-01" : formatter.string(from: start)
                         let to = section == "待核对" ? "9999-12-31" : section == "账户" ? formatter.string(from: tomorrow) : formatter.string(from: end)
                         let summary: [String: ConnorJSONValue] = section == "流水" ? [:] : (try? service.summary(bookID: id,from: from,toExclusive: to)) ?? [:]
-                        return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,reports: section == "账户" ? try service.store.list(collection: "finance_reports",bookID: id) : [],conflicts: conflicts)
+                        return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,reports: section == "账户" ? try service.store.list(collection: "finance_reports",bookID: id) : [],drafts: section == "导入草稿" ? try service.store.list(collection: "finance_batches",bookID: id).filter { AccountLedgerContract.text($0,"kind") == "csv_draft" } : [],conflicts: conflicts)
                 }
                 }.value
                 guard let self, self.generation == expectedGeneration, self.runtime.contextStamp == scope else { return }
-                self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.reports = data.reports; self.errorMessage = nil
+                self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.reports = data.reports; self.drafts = data.drafts; self.dataRevision &+= 1; self.errorMessage = nil
             } catch { if let self, self.generation == expectedGeneration, self.runtime.contextStamp == scope { self.errorMessage = error.localizedDescription } }
         }
     }
@@ -108,7 +113,7 @@ private struct AccountLedgerSnapshot: Sendable {
         let service = runtime.service; let scope = runtime.contextStamp
         do {
             let created = try await Task.detached { try service.store.inContext(expected: scope) { try service.createBook(name: name, currency: currency, timeZone: zone, requestID: request) } }.value
-            guard runtime.contextStamp == scope else { return false }; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
+            guard runtime.contextStamp == scope else { return false }; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
         } catch { if runtime.contextStamp == scope { errorMessage = error.localizedDescription }; return false }
     }
 }

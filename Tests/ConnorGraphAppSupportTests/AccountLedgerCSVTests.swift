@@ -5,6 +5,11 @@ import Testing
 // Static source checks only in this Windows workspace; Swift tests have not run.
 @Suite("Delimited ledger import text")
 struct AccountLedgerCSVTests {
+    @Test func strictByteDecodeRetainsBomAndNonBmpText() throws {
+        let bytes = Data("\u{FEFF}\u{FEFF}a\r\n😀".utf8)
+        #expect(try Data(AccountLedgerCSV.decodeUTF8(bytes).utf8) == bytes)
+        for invalid in [[UInt8(0xC0),0x80],[UInt8(0xED),0xA0,0x80],[UInt8(0xF4),0x90,0x80,0x80],[UInt8(0xE2),0x82]] { #expect(throws: AccountLedgerError.self) { try AccountLedgerCSV.decodeUTF8(Data(invalid)) } }
+    }
     @Test func headersUseLiteralUtf8IdentityAndCellsEnforceFourByteUnicodeLimits() throws {
         let d = try AccountLedgerCSV.parse(" é ,e\u{301},\u{FEFF}value,\u{A0}label\u{A0}\n1,2,3,4")
         #expect(d.headers.map { Array($0.utf8) } == ["é","e\u{301}","\u{FEFF}value","\u{A0}label\u{A0}"].map { Array($0.utf8) })

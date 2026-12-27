@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private func ledgerText(_ record: [String: ConnorJSONValue]?, _ key: String) -> String { record.map { AccountLedgerContract.text($0, key) } ?? "" }
 private func ledgerMoney(_ value: String, _ currency: String) -> String {
@@ -31,6 +32,7 @@ private let ledgerOperationHeight: CGFloat = 48
                 case "流水": transactionList
                 case "账户": accountList
                 case "收支分类": categoryList
+                case "导入草稿": importDraftList
                 default: conflictList
                 }
             } else {
@@ -40,7 +42,7 @@ private let ledgerOperationHeight: CGFloat = 48
                     ForEach(model.books,id: \.ledgerID) { book in Text(ledgerText(book,"name")).tag(Optional(ledgerText(book,"id"))) }
                 }.frame(minHeight: ledgerOperationHeight)
                 Button("新建账本") { model.form = "book"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-                ForEach(["总览","流水","账户","收支分类","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
+                ForEach(["总览","流水","账户","收支分类","导入草稿","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
                 if model.books.isEmpty { Text("给这本账起个名字，就能开始记账。也可以在普通会话里直接告诉我。").foregroundStyle(.secondary) }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
@@ -67,6 +69,13 @@ private let ledgerOperationHeight: CGFloat = 48
             ForEach(model.accounts.filter { ["expense","income"].contains(ledgerText($0,"accountType")) },id: \.ledgerID) { category in
                 Button { model.showCategory(ledgerText(category,"id")) } label: { Text((ledgerText(category,"accountType") == "expense" ? "支出 · " : "收入 · ") + ledgerText(category,"name") + (category["archived"] == .bool(true) ? " · 已归档" : "")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) }
             }
+        }
+    }
+    private var importDraftList: some View {
+        VStack(alignment: .leading,spacing: 8) {
+            Button("选择文件生成草稿") { model.selectedDraftID = nil; model.form = "csv-draft"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            ForEach(Array(model.drafts.prefix(200)),id: \.ledgerID) { draft in Button { model.showDraft(ledgerText(draft,"id")) } label: { Text(ledgerText(draft,"sourceName") + " · " + ledgerJSON(draft["rowCount"]) + " 行 · 草稿").frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
+            if model.drafts.isEmpty { Text("还没有导入草稿。可先读取 UTF-8 的 CSV 或分隔文本，再核对原始行。") }
         }
     }
     private var conflictList: some View {
@@ -102,6 +111,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         ScrollView { VStack(alignment: .leading,spacing: 16) {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
             else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.contextStamp) }
+            else if model.form == "csv-draft" { AccountLedgerCSVDraftForm(model: model).id("csv-draft|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
             else if model.form == "opening" {
                 if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerOpeningView(model: model,account: account).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(account,"id")) }
                 else { Text("账户读取中，请稍后重试。") }
@@ -118,6 +128,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 Text(ledgerText(model.selectedBook,"name") + " · " + model.section).font(.title2)
                 if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
                 switch model.section {
+                case "导入草稿": if let id = model.selectedDraftID { AccountLedgerCSVDraftDetail(model: model,id: id).id("draft|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择导入列表中的一项查看草稿。") }
                 case "流水": transactionContent
                 case "账户": accountContent
                 case "收支分类": categoryContent
@@ -474,3 +485,110 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
         }
     }
 }
+
+private struct LedgerCSVPickIntent: Sendable { let owner: String; let bookID: String; let delimiter: String; let request: String }
+private func ledgerCSVStrings(_ value: [String: ConnorJSONValue], _ key: String) -> [String] {
+    guard case let .array(items)? = value[key] else { return [] }; return items.compactMap { if case let .string(s) = $0 { return s }; return nil }
+}
+private func ledgerCSVRows(_ value: [String: ConnorJSONValue]) -> [[String: ConnorJSONValue]] {
+    guard case let .array(items)? = value["rows"] else { return [] }; return items.compactMap { if case let .object(row) = $0 { return row }; return nil }
+}
+private func ledgerCSVFile(_ url: URL) throws -> String {
+    let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
+    let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }; var data = Data()
+    while let chunk = try file.read(upToCount: 65536), !chunk.isEmpty {
+        guard data.count + chunk.count <= 20 * 1024 * 1024 else { throw AccountLedgerError.invalid("文本超过 20 MiB，请分批导入。") }; data.append(chunk)
+    }
+    return try AccountLedgerCSV.decodeUTF8(data)
+}
+@MainActor private struct AccountLedgerCSVDraftForm: View {
+    @Bindable var model: AccountLedgerFeatureModel
+    private let owner: String
+    private let bookID: String
+    @State private var delimiter = ","
+    @State private var choosing = false
+    @State private var busy = false
+    @State private var request = UUID().uuidString
+    @State private var pending: LedgerCSVPickIntent?
+    init(model: AccountLedgerFeatureModel) { self.model = model; owner = model.runtime.contextStamp; bookID = model.selectedBookID ?? "" }
+    private var isCurrent: Bool { model.runtime.contextStamp == owner && model.selectedBookID == bookID && model.section == "导入草稿" && model.form == "csv-draft" && model.detailActive }
+    var body: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            Text("读取账单草稿").font(.title2)
+            Button("← 返回导入列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
+            Text("选择 UTF-8 的 CSV 或分隔文本，仅保存原始行供核对，尚不产生正式流水。原文件暂不保存为附件。")
+            Picker("分隔符",selection: $delimiter) { Text("逗号").tag(","); Text("分号").tag(";"); Text("制表符").tag("\t") }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+            if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
+            Button(busy ? "正在生成草稿…" : "选择文件并生成草稿") { guard isCurrent else { return }; pending = LedgerCSVPickIntent(owner: owner,bookID: bookID,delimiter: delimiter,request: request); choosing = true }.disabled(busy || choosing || model.saving).frame(minHeight: ledgerOperationHeight)
+        }.fileImporter(isPresented: $choosing,allowedContentTypes: [.commaSeparatedText,.tabSeparatedText,.plainText]) { result in
+            let intent = pending; pending = nil
+            guard let intent, isCurrent, !busy else { return }
+            switch result {
+            case .failure(let error): model.errorMessage = error.localizedDescription
+            case .success(let url):
+                busy = true; let service = model.runtime.service
+                Task { defer { busy = false }; do {
+                    let draft = try await Task.detached { try service.store.inContext(expected: intent.owner) { let content = try ledgerCSVFile(url); return try service.stageCSVDraft(bookID: intent.bookID,sourceName: url.lastPathComponent,content: content,delimiter: intent.delimiter,requestID: intent.request) } }.value
+                    guard isCurrent else { return }; model.showDraft(ledgerText(draft,"id"))
+                } catch { if isCurrent { model.errorMessage = error.localizedDescription } } }
+            }
+        }.onDisappear { pending = nil }
+    }
+}
+@MainActor private struct AccountLedgerCSVDraftDetail: View {
+    @Bindable var model: AccountLedgerFeatureModel
+    private let owner: String
+    private let bookID: String
+    private let id: String
+    @State private var offset = 0
+    @State private var retry = 0
+    @State private var generation = 0
+    @State private var loading = true
+    @State private var preview: [String: ConnorJSONValue] = [:]
+    @State private var selectedRow: [String: ConnorJSONValue]?
+    init(model: AccountLedgerFeatureModel,id: String) { self.model = model; self.id = id; owner = model.runtime.contextStamp; bookID = model.selectedBookID ?? "" }
+    private var isCurrent: Bool { model.runtime.contextStamp == owner && model.selectedBookID == bookID && model.selectedDraftID == id && model.section == "导入草稿" && model.form.isEmpty && model.detailActive }
+    private var draft: [String: ConnorJSONValue] { if case let .object(value)? = preview["draft"] { return value }; return [:] }
+    private var reloadKey: String { String(model.dataRevision) + "|" + String(offset) + "|" + String(retry) }
+    var body: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            if let row = selectedRow { rawRow(row) }
+            else {
+                Text(ledgerText(draft,"sourceName").isEmpty ? "导入草稿" : ledgerText(draft,"sourceName")).font(.title2)
+                Button("← 返回导入列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
+                if loading { Text("正在读取草稿…") }
+                if let error = model.errorMessage { Text(error).foregroundStyle(.red); Button("重新读取") { retry += 1 }.frame(minHeight: ledgerOperationHeight) }
+                if !loading && !preview.isEmpty {
+                    Text("已收到 " + ledgerJSON(preview["receivedRowCount"]) + " / " + ledgerJSON(draft["rowCount"]) + " 行 · 格式错误 " + ledgerJSON(preview["errorRowCount"]) + " 行")
+                    Text(preview["readyForMapping"] == .bool(true) ? "原始行已齐备，可继续核对。" : "草稿尚未齐备或存在版本冲突，请等待同步或先核对版本。")
+                    Text("草稿尚未产生正式流水；后续仍需映射字段、资金账户并确认入账。原件尚未保存为附件。")
+                    Text("文本摘要：" + ledgerText(draft,"textSha256")).textSelection(.enabled); Text("来源记录：" + id).textSelection(.enabled)
+                    ForEach(ledgerCSVRows(preview),id: \.ledgerID) { row in
+                        let first = ledgerCSVStrings(row,"cells").prefix(3).map { String($0.prefix(64)) + ($0.count > 64 ? "…" : "") }.joined(separator: " · ")
+                        Button { selectedRow = row } label: { Text("第 " + ledgerJSON(row["startLine"]) + " 行" + (row["parseError"] == nil ? "" : " · 列数不符") + " · " + first).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) }
+                    }
+                    if offset > 0 { Button("上一页") { offset = max(0,offset - 100) }.frame(minHeight: ledgerOperationHeight) }
+                    if preview["hasMore"] == .bool(true) { Button("下一页") { offset += 100 }.frame(minHeight: ledgerOperationHeight) }
+                }
+            }
+        }.task(id: reloadKey) { await load() }.onDisappear { generation &+= 1 }
+    }
+    @ViewBuilder private func rawRow(_ row: [String: ConnorJSONValue]) -> some View {
+        Text("原始第 " + ledgerJSON(row["startLine"]) + " 行").font(.title2)
+        Button("← 返回草稿") { selectedRow = nil }.frame(minHeight: ledgerOperationHeight)
+        if row["parseError"] != nil { Text("该行列数与表头不符，已保留原始单元格，尚未入账。") }
+        let headers = ledgerCSVStrings(draft,"headers"); let cells = ledgerCSVStrings(row,"cells")
+        ForEach(Array(cells.enumerated()),id: \.offset) { index, cell in Text("第 " + String(index + 1) + " 列 · " + (index < headers.count ? headers[index] : "额外列")); Text(cell).textSelection(.enabled) }
+        Text("来源记录：" + ledgerText(row,"id")).textSelection(.enabled)
+    }
+    private func load() async {
+        guard isCurrent else { return }; generation &+= 1; let expected = generation; loading = true; selectedRow = nil
+        defer { if generation == expected { loading = false } }
+        let service = model.runtime.service; let owner = owner; let bookID = bookID; let id = id; let offset = offset
+        do {
+            let value = try await Task.detached { try service.store.inContext(expected: owner) { try service.importDraftPreview(bookID: bookID,id: id,offset: offset,limit: 100) } }.value
+            guard !Task.isCancelled, generation == expected, isCurrent else { return }; preview = value; model.errorMessage = nil
+        } catch { if generation == expected, isCurrent { preview = [:]; model.errorMessage = error.localizedDescription } }
+    }
+}
+

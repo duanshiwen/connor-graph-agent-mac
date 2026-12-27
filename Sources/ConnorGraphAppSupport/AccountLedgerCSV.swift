@@ -12,9 +12,13 @@ public struct AccountLedgerCSVDocument: Sendable {
 /// Parses text only. Rows do not become postings, and cell contents remain literal data.
 public enum AccountLedgerCSV {
     public static func parse(data: Data, delimiter: UInt8 = 44) throws -> AccountLedgerCSVDocument {
+        try parse(decodeUTF8(data),delimiter: delimiter)
+    }
+    public static func decodeUTF8(_ data: Data) throws -> String {
         guard data.count <= 20 * 1024 * 1024 else { throw AccountLedgerError.invalid("文本超过 20 MiB，请分批导入。") }
-        guard let input = String(data: data,encoding: .utf8) else { throw AccountLedgerError.invalid("文件不是有效 UTF-8 文本。") }
-        return try parse(input,delimiter: delimiter)
+        guard String(data: data,encoding: .utf8) != nil else { throw AccountLedgerError.invalid("文件不是有效 UTF-8 文本。") }
+        // Decode validated bytes literally, retaining the BOM and original line endings.
+        return String(decoding: data,as: UTF8.self)
     }
     public static func parse(_ input: String, delimiter: UInt8 = 44) throws -> AccountLedgerCSVDocument {
         guard [44,59,9].contains(delimiter) else { throw AccountLedgerError.invalid("请选择逗号、分号或制表符分隔。") }
