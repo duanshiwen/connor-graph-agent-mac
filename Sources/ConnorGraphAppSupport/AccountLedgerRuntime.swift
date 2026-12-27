@@ -4,10 +4,11 @@ private final class AccountLedgerOwnerBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value = "local"
     func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
+    private let contextNonce = UUID().uuidString
     private var session = ""
     private var generation: UInt64 = 0
     private var available = true
-    func stamp() -> String { lock.lock(); defer { lock.unlock() }; return available ? value + "|" + String(generation) : "" }
+    func stamp() -> String { lock.lock(); defer { lock.unlock() }; return available ? value + "|" + contextNonce + "|" + String(generation) : "" }
     func set(_ next: String, session: String, available: Bool) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard value != next || self.session != session || self.available != available else { return false }

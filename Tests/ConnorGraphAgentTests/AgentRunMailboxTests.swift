@@ -3,6 +3,20 @@ import XCTest
 @testable import ConnorGraphAgent
 
 final class AgentRunMailboxTests: XCTestCase {
+    func testDurableRunKeepsOriginalAccountMetadataUntilANewTask() throws {
+        let (directory,inbox) = try fixture(); defer { try? FileManager.default.removeItem(at: directory) }
+        let original = ["account-ledger-v2": "alice|process|0"]
+        let fresh = ["account-ledger-v2": "alice|process|2"]
+        try inbox.prepare(runID: "one", user: .init(role: .user,content: "original"), runScopes: original)
+        try inbox.pause()
+        let restored = try AgentRunMailbox(file: directory.appendingPathComponent("inbox.json"))
+        try restored.prepare(runID: "resume",user: .init(role: .user,content: "continue"),runScopes: fresh)
+        XCTAssertEqual(restored.runScopes,original)
+        XCTAssertTrue(try restored.complete([]))
+        try restored.prepare(runID: "new",user: .init(role: .user,content: "new request"),runScopes: fresh)
+        XCTAssertEqual(restored.runScopes,fresh)
+    }
+
     private func fixture() throws -> (URL, AgentRunMailbox) {
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         return (directory, try AgentRunMailbox(file: directory.appendingPathComponent("inbox.json")))

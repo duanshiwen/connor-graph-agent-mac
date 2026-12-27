@@ -14,6 +14,7 @@ public struct AgentRunInstruction: Codable, Sendable, Equatable, Identifiable {
     }
 }
 private struct MailboxState: Codable {
+    var runScopes: [String: String]?
     var runID = ""
     var active = false
     var paused = false
@@ -57,8 +58,9 @@ public final class AgentRunMailbox: @unchecked Sendable {
     public var hasPending: Bool { withLock { !state.pending.isEmpty } }
     public var recoveryRunID: String? { withLock { state.active ? state.runID : nil } }
     public func prepareClaim(_ id: String?) { withLock { claimID = id } }
-    public func prepare(runID: String, user: AgentModelMessage) throws {
-        try withLock { try mutate { if !$0.active { $0.preparingUser = user }; $0.runID = runID; $0.active = true; $0.paused = false }; accepting = true }
+    public var runScopes: [String: String] { withLock { state.runScopes ?? [:] } }
+    public func prepare(runID: String, user: AgentModelMessage, runScopes: [String: String] = [:]) throws {
+        try withLock { try mutate { if !$0.active { $0.preparingUser = user; $0.runScopes = runScopes }; $0.runID = runID; $0.active = true; $0.paused = false }; accepting = true }
     }
     @discardableResult public func submit(_ instruction: AgentRunInstruction, steer: Bool) throws -> Bool {
         try withLock {

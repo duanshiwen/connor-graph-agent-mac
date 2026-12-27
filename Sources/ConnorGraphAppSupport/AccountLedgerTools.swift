@@ -3,6 +3,8 @@ import CryptoKit
 import ConnorGraphAgent
 
 public struct AccountLedgerQueryTool: AgentTool {
+    public var runScopeKey: String? { "account-ledger-v2" }
+    public func captureRunScope() -> String { service.store.contextStamp }
     public let name = "ledger_query"
     public let description = "查询财务账本、账户、流水、修订历史或精确收支汇总。普通会话直接可用，金额为最小单位字符串。先列账本和账户获取ID；列表最多返回200条。"
     public let permission: AgentPermissionCapability = .readGraph
@@ -15,7 +17,7 @@ public struct AccountLedgerQueryTool: AgentTool {
     private let service: AccountLedgerService
     public init(service: AccountLedgerService) { self.service = service }
     public func execute(arguments: AgentToolArguments, context: AgentToolExecutionContext) async throws -> AgentToolResult {
-        let owner = service.store.contextStamp
+        guard let owner = context.runScopes["account-ledger-v2"], !owner.isEmpty else { throw AgentToolError.invalidArguments("缺少原请求的财务账号上下文，请重新发起指令。") }
         return try service.store.inContext(expected: owner) {
             let collection = arguments.string("collection") ?? "finance_books"; let id = arguments.string("id") ?? ""; let bookID = arguments.string("bookId").flatMap { $0.isEmpty ? nil : $0 }
             guard AccountLedgerContract.collections.contains(collection) else { throw AgentToolError.invalidArguments("未知账务集合。") }
@@ -36,6 +38,8 @@ public struct AccountLedgerQueryTool: AgentTool {
     }
 }
 public struct AccountLedgerWriteTool: AgentTool {
+    public var runScopeKey: String? { "account-ledger-v2" }
+    public func captureRunScope() -> String { service.store.contextStamp }
     public let name = "ledger_write"
     public let description = "按用户明确指令创建财务账本、账户，记录支出/收入/转账/退款/还款，更正或撤销流水。无需先进入财务页面。可补录未知期初（complete_opening），openingMinor为最小单位整数，不能修改已知期初。缺字段先补问；requestId稳定且重试复用。fromAccountId贷方、toAccountId借方；微信渠道不是资金账户。"
     public let permission: AgentPermissionCapability = .mutateSessionStatus
@@ -46,7 +50,7 @@ public struct AccountLedgerWriteTool: AgentTool {
     public init(service: AccountLedgerService) { self.service = service }
     public func execute(arguments: AgentToolArguments, context: AgentToolExecutionContext) async throws -> AgentToolResult {
         func text(_ key: String, _ fallback: String = "") -> String { arguments.string(key) ?? fallback }
-        let owner = service.store.contextStamp
+        guard let owner = context.runScopes["account-ledger-v2"], !owner.isEmpty else { throw AgentToolError.invalidArguments("缺少原请求的财务账号上下文，请重新发起指令。") }
         return try service.store.inContext(expected: owner) {
             let request = text("requestId"); guard !request.isEmpty else { throw AgentToolError.invalidArguments("缺少请求ID。") }
             let value: [String: ConnorJSONValue]

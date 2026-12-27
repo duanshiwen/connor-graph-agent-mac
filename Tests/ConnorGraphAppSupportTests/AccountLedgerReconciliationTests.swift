@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ConnorGraphAgent
 @testable import ConnorGraphAppSupport
 
 private final class LedgerTestIdentity: @unchecked Sendable {
@@ -13,6 +14,27 @@ private final class LedgerTestIdentity: @unchecked Sendable {
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func ordinaryToolsRequireTheOriginalRuntimeContext() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-run-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = LedgerTestIdentity()
+        let service = AccountLedgerService(store: try AccountLedgerStore(url: root.appendingPathComponent("ledger.sqlite"), owner: { identity.owner() }, context: { identity.stamp() }))
+        let query = AccountLedgerQueryTool(service: service); let write = AccountLedgerWriteTool(service: service)
+        let registry = AgentToolRegistry(tools: [query,write])
+        var context = AgentToolExecutionContext(runID: "run",sessionID: "session",groupID: "default",userPrompt: "财务",toolCallID: "call",policyEngine: AgentPolicyEngine(permissionMode: .allowAll))
+        context.runScopes = registry.captureRunScopes()
+        let list = try await query.execute(arguments: AgentToolArguments(json: #"{"action":"list"}"#), context: context)
+        #expect(list.contentText == "[]")
+        identity.switchTo("bob"); identity.switchTo("alice")
+        do {
+            _ = try await write.execute(arguments: AgentToolArguments(json: #"{"action":"create_book","name":"过期","requestId":"expired"}"#), context: context)
+            Issue.record("A delayed model or approval used a later account context")
+        } catch { }
+        #expect(try service.store.list(collection: "finance_books").isEmpty)
+        context.runScopes = registry.captureRunScopes()
+        _ = try await write.execute(arguments: AgentToolArguments(json: #"{"action":"create_book","name":"当前","requestId":"fresh"}"#), context: context)
+        #expect(try service.store.list(collection: "finance_books").count == 1)
+    }
     @Test func sessionChangesExpireOldWorkAndRollbackSQLite() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-context-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

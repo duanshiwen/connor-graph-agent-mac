@@ -613,6 +613,8 @@ public struct AgentToolProgressEvent: Codable, Sendable, Equatable {
 }
 
 public struct AgentToolExecutionContext: Sendable {
+    /// Trusted runtime metadata captured before a model request; never tool arguments.
+    public var runScopes: [String: String] = [:]
     public var runID: String
     public var sessionID: String
     public var groupID: String
@@ -683,6 +685,8 @@ public struct AgentToolExecutionContext: Sendable {
 }
 
 public protocol AgentTool: Sendable {
+    var runScopeKey: String? { get }
+    func captureRunScope() -> String
     var name: String { get }
     var description: String { get }
     var permission: AgentPermissionCapability { get }
@@ -697,6 +701,8 @@ public protocol AgentTool: Sendable {
 }
 
 public extension AgentTool {
+    var runScopeKey: String? { nil }
+    func captureRunScope() -> String { "" }
     var inputExamples: [[String: SendableJSONValue]] { [] }
     func normalizeLegacyArguments(_ arguments: AgentToolArguments) -> AgentToolArguments { arguments }
     func invalidArgumentsHint(_ issues: [String]) -> String? { nil }
@@ -737,6 +743,13 @@ public struct AgentToolDuplicateRegistration: Sendable, Equatable {
 }
 
 public struct AgentToolRegistry: Sendable {
+    public func captureRunScopes() -> [String: String] {
+        var result: [String: String] = [:]
+        for tool in tools.values {
+            if let key = tool.runScopeKey, result[key] == nil { result[key] = tool.captureRunScope() }
+        }
+        return result
+    }
     public var dynamicToolProvider: (@Sendable () async -> [any AgentTool])?
     private var dynamicToolNames: Set<String> = []
     public mutating func refreshDynamicTools() async {

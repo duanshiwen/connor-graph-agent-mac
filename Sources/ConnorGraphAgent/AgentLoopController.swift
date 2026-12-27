@@ -166,6 +166,7 @@ public struct AgentLoopConfiguration: Codable, Sendable, Equatable {
 }
 
 public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
+    private var trustedRunScopes: [String: String] = [:]
     public var interactionDirectory: URL?
     public var modelProvider: Provider
     public var toolRegistry: AgentToolRegistry
@@ -300,6 +301,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
         return try AgentRunMailboxRegistry.shared.mailbox(sessionID: sessionID, directory: interactionDirectory)
     }
     public func run(_ request: AgentChatRequest) -> AsyncThrowingStream<AgentEvent, Error> {
+        let initialRunScopes = toolRegistry.captureRunScopes()
         let inbox: AgentRunMailbox?
         do { inbox = try interactionMailbox(sessionID: request.sessionID) }
         catch { return AsyncThrowingStream { $0.finish(throwing: error) } }
@@ -328,7 +330,8 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                     if inbox?.recoveryRunID != nil { try? inbox?.pause() }
                 }
                 inbox?.installApprovalCancellation { Task { await approvalRegistry.cancel(runID: request.runID) } }
-                do { try inbox?.prepare(runID: request.runID, user: AgentModelMessage(role: .user, content: request.userMessage)) } catch { continuation.finish(throwing: error); return }
+                do { try inbox?.prepare(runID: request.runID, user: AgentModelMessage(role: .user, content: request.userMessage), runScopes: initialRunScopes) } catch { continuation.finish(throwing: error); return }
+                let boundRunScopes = inbox?.runScopes ?? initialRunScopes
                 try? Task.checkCancellation()
                 recordRun(run)
                 yield(.runStarted(AgentRunStartedEvent(run: run)), to: continuation, recorder: eventRecorder)
@@ -519,6 +522,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                         let toolRegistry = dynamicRegistry
                         var executionController = self
                         executionController.toolRegistry = toolRegistry
+                        executionController.trustedRunScopes = boundRunScopes
                         let turnController = executionController
                         if iterationCount >= configuration.maxToolIterations {
                             if finalAttentionPack == nil {
@@ -1747,7 +1751,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
 
     /// 构造工具执行上下文并挂接实时进度回调：web_fetch 等工具重试时
     /// 通过 toolProgress 事件推送给 UI（不落库，仅实时展示）。
-    private static func makeToolContext(
+    private func makeToolContext(
         run: AgentRun,
         groupID: String,
         userPrompt: String,
@@ -1765,6 +1769,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             policyEngine: policy,
             currentUserMessageID: currentUserMessageID
         )
+        context.runScopes = trustedRunScopes
         context.toolProgressHandler = { [continuation] progress in
             guard !AgentToolCall.isFinanceName(progress.toolName) else { return }
             continuation.yield(.toolProgress(progress))
@@ -1787,7 +1792,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
         return try await withThrowingTaskGroup(of: (Int, AgentToolBatchResult).self) { group in
             for (index, call) in calls.enumerated() {
                 group.addTask {
-                    let context = Self.makeToolContext(
+                    let context = makeToolContext(
                         run: run,
                         groupID: request.groupID,
                         userPrompt: request.userMessage,
@@ -1883,7 +1888,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             yield(.toolFinished(skipped), to: continuation, recorder: eventRecorder)
             return skipped
         }
-        let context = Self.makeToolContext(
+        let context = makeToolContext(
             run: run,
             groupID: request.groupID,
             userPrompt: request.userMessage,
@@ -2189,7 +2194,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                         do {
                             let result = try await executeToolWithApprovalIfNeeded(
                                 call: nestedCall,
-                                context: Self.makeToolContext(
+                                context: makeToolContext(
                                     run: run,
                                     groupID: context.groupID,
                                     userPrompt: context.userPrompt,
@@ -2240,7 +2245,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
                     do {
                         let result = try await executeToolWithApprovalIfNeeded(
                             call: nestedCall,
-                            context: Self.makeToolContext(
+                            context: makeToolContext(
                                 run: run,
                                 groupID: context.groupID,
                                 userPrompt: context.userPrompt,
