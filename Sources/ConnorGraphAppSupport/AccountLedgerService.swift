@@ -2,6 +2,36 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    @discardableResult public func stageCSVDraft(bookID: String, sourceName: String, content: String, delimiter: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext {
+            _ = try book(bookID); guard delimiter.utf8.count == 1, let separator = delimiter.utf8.first else { throw AccountLedgerError.invalid("请选择一种分隔符。") }
+            let document = try AccountLedgerCSV.parse(content,delimiter: separator); let hash = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x",$0) }.joined(); let suffix = key(requestID); let id = "import_draft_" + suffix
+            if let old = try store.get(collection: "finance_batches",id: id) {
+                guard text(old,"bookId") == bookID, text(old,"kind") == "csv_draft", Data(text(old,"sourceName").utf8) == Data(sourceName.utf8), text(old,"textSha256") == hash, text(old,"delimiter") == delimiter else { throw AccountLedgerError.invalid("请求内容已改变。") }; return old
+            }
+            var root = AccountLedgerContract.newRecord(id: id,bookID: bookID); root["kind"] = .string("csv_draft"); root["state"] = .string("draft"); root["sourceType"] = .string("delimited_text"); root["sourceName"] = .string(sourceName); root["textSha256"] = .string(hash); root["delimiter"] = .string(delimiter); root["rowCount"] = .number(Double(document.rows.count)); root["headers"] = .array(document.headers.map(ConnorJSONValue.string)); root["originalAvailability"] = .string("not_saved")
+            let rows = try document.rows.enumerated().map { index, row -> [String: ConnorJSONValue] in
+                var value = AccountLedgerContract.newRecord(id: "import_row_" + suffix + "_" + String(index + 1),bookID: bookID); value["kind"] = .string("csv_row"); value["batchId"] = .string(id); value["rowIndex"] = .number(Double(index + 1)); value["startLine"] = .number(Double(row.startLine)); value["cells"] = .array(row.cells.map(ConnorJSONValue.string)); if row.error != nil { value["parseError"] = .string("column_count") }; try AccountLedgerContract.validate(collection: "finance_sources",value: value); return value
+            }
+            try AccountLedgerContract.validate(collection: "finance_batches",value: root)
+            try store.transaction { try store.save(collection: "finance_batches",value: root,requestID: requestID); for row in rows { try store.save(collection: "finance_sources",value: row,requestID: "import_row_request_" + suffix + "_" + String(AccountLedgerImportDraft.integer(row,"rowIndex")!)) } }; return root
+        }
+    }
+    public func importDraftPreview(bookID: String, id: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
+        try store.inContext {
+            guard (0...100000).contains(offset), (1...200).contains(limit) else { throw AccountLedgerError.invalid("预览分页范围无效。") }
+            return try store.transaction {
+                _ = try book(bookID); guard let root = try store.get(collection: "finance_batches",id: id), text(root,"bookId") == bookID, AccountLedgerImportDraft.isDraft(collection: "finance_batches",value: root) else { throw AccountLedgerError.invalid("请选择当前账本的导入草稿。") }
+                let rows = try store.list(collection: "finance_sources",bookID: bookID).filter { text($0,"kind") == "csv_row" && text($0,"batchId") == id }.sorted { (AccountLedgerImportDraft.integer($0,"rowIndex") ?? 0) < (AccountLedgerImportDraft.integer($1,"rowIndex") ?? 0) }
+                let expected = AccountLedgerImportDraft.integer(root,"rowCount")!; let headers = try AccountLedgerImportDraft.strings(root,"headers").count; let ids = Set(rows.map { text($0,"id") })
+                var structural = false
+                for row in rows { let cells = try AccountLedgerImportDraft.strings(row,"cells").count; if AccountLedgerImportDraft.integer(row,"rowIndex")! > expected || (cells != headers) != (text(row,"parseError") == "column_count") { structural = true } }
+                let conflicts = try store.conflicts(bookID: bookID).filter { text($0,"collection") == "finance_books" || text($0,"collection") == "finance_batches" && text($0,"id") == id || text($0,"collection") == "finance_sources" && ids.contains(text($0,"id")) }
+                return ["draft": .object(root),"state": .string("draft"),"readyForMapping": .bool(rows.count == expected && !structural && conflicts.isEmpty),"receivedRowCount": .number(Double(rows.count)),"missingRowCount": .number(Double(max(0,expected - rows.count))),"errorRowCount": .number(Double(rows.filter { !text($0,"parseError").isEmpty }.count)),"offset": .number(Double(offset)),"limit": .number(Double(limit)),"hasMore": .bool(offset + limit < rows.count),"rows": .array(rows.dropFirst(offset).prefix(limit).map(ConnorJSONValue.object)),"conflicts": .array(conflicts.map(ConnorJSONValue.object)),"postedTransactionCount": .number(0)]
+            }
+        }
+    }
+
     @discardableResult public func adjustBalance(bookID: String, accountID: String, date: String, observedMinor: String, expectedBasis: String, note: String, requestID: String) throws -> [String: ConnorJSONValue] {
         try store.inContext {
             let id = "adjustment_" + key(requestID)

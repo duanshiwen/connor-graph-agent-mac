@@ -125,7 +125,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
     }
     private func checkRevision(collection: String, value: [String: ConnorJSONValue]) throws {
         if let prior = try rows("SELECT collection,id,payload FROM revisions WHERE owner=? AND revision_id=?", [owner(),AccountLedgerContract.text(value,"revisionId")]).first {
-            guard prior["collection"] == collection, prior["id"] == AccountLedgerContract.text(value,"id"), try decode(prior) == value else { throw AccountLedgerError.invalid("修订编号已被其他内容使用。") }
+            guard prior["collection"] == collection, prior["id"] == AccountLedgerContract.text(value,"id"), try AccountLedgerImportDraft.equal(collection: collection,decode(prior),value) else { throw AccountLedgerError.invalid("修订编号已被其他内容使用。") }
         }
     }
     public func save(collection: String, value: [String: ConnorJSONValue], requestID: String, deleted: Bool = false) throws {
@@ -135,13 +135,15 @@ public final class AccountLedgerStore: @unchecked Sendable {
             try transaction {
                 let account = owner(); let id = AccountLedgerContract.text(value, "id"); let revision = AccountLedgerContract.text(value, "revisionId"); let payload = try json(value)
                 if let prior = try rows("SELECT collection,id,payload FROM requests WHERE owner=? AND request_id=?", [account, requestID]).first {
-                    guard prior["collection"] == collection, prior["id"] == id, try decode(prior) == value else { throw AccountLedgerError.invalid("同一请求不能改变内容。") }; return
+                    guard prior["collection"] == collection, prior["id"] == id, try AccountLedgerImportDraft.equal(collection: collection,decode(prior),value) else { throw AccountLedgerError.invalid("同一请求不能改变内容。") }; return
                 }
                 guard try rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", [account, collection, id]).isEmpty else { throw AccountLedgerError.invalid("存在版本冲突，请先核对。") }
                 let prior = try rows("SELECT revision_id,deleted FROM records WHERE owner=? AND collection=? AND id=?", [account, collection, id]).first
                 guard prior?["deleted"] != "1", (prior?["revision_id"] ?? "") == AccountLedgerContract.text(value, "parentRevisionId") else { throw AccountLedgerError.invalid("记录已变化或删除，请重新核对。") }
                 let bookID = AccountLedgerContract.text(value,"bookId")
                 if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
+                let rawBatch = collection == "finance_sources" ? try get(collection: "finance_batches",id: AccountLedgerContract.text(value,"batchId")) : nil
+                try AccountLedgerImportDraft.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,batch: rawBatch)
                 if ["finance_accounts","finance_transactions"].contains(collection), let book = try get(collection: "finance_books",id: bookID) {
                     try AccountLedgerAdjustment.validateWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
                 }
@@ -212,7 +214,7 @@ extension AccountLedgerStore {
                 let local = try rows("SELECT payload,deleted FROM records WHERE owner=? AND collection=? AND id=?", arguments).first
                 let dirty = try !rows("SELECT 1 FROM outbox WHERE owner=? AND collection=? AND id=?", arguments).isEmpty
                 let conflict = try !rows("SELECT 1 FROM conflicts WHERE owner=? AND collection=? AND id=?", arguments).isEmpty
-                if dirty, let local, try decode(local) != value || (local["deleted"] == "1") != deleted {
+                if dirty, let local, try AccountLedgerImportDraft.equal(collection: collection,decode(local),value) == false || (local["deleted"] == "1") != deleted {
                     let localValue = try decode(local)
                     if !deleted, AccountLedgerContract.text(localValue, "parentRevisionId") == AccountLedgerContract.text(value, "revisionId") { return false }
                     try execute("INSERT OR REPLACE INTO conflicts(owner,collection,id,version,payload,deleted) VALUES(?,?,?,?,?,?)", arguments + [String(version), try json(value), deleted ? "1" : "0"])
