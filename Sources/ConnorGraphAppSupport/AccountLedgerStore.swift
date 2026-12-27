@@ -109,6 +109,10 @@ public final class AccountLedgerStore: @unchecked Sendable {
             let bookID = AccountLedgerContract.text(value,"bookId")
             if collection != "finance_books", try get(collection: "finance_books",id: bookID) == nil { throw AccountLedgerError.invalid("账本不存在或账号已变化。") }
             if collection == "finance_transactions" { try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID)) }
+            if collection == "finance_reports", AccountLedgerContract.text(value,"kind") == "reconciliation" {
+                guard prior == nil, !deleted, let book = try get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("核对记录作为历史保留，请新建一次核对。") }
+                try AccountLedgerReconciliation.check(value,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
+            }
             try checkRevision(collection: collection, value: value)
             try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
             try execute("INSERT OR REPLACE INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,?)", [account, collection, id, AccountLedgerContract.text(value, "bookId"), revision, payload, deleted ? "1" : "0"])

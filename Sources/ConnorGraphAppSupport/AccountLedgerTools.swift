@@ -7,8 +7,9 @@ public struct AccountLedgerQueryTool: AgentTool {
     public let description = "查询财务账本、账户、流水、修订历史或精确收支汇总。普通会话直接可用，金额为最小单位字符串。先列账本和账户获取ID；列表最多返回200条。"
     public let permission: AgentPermissionCapability = .readGraph
     public let inputSchema = AgentToolInputSchema.closedObject(properties: [
-        "action": .stringEnumeration(values: ["list", "get", "history", "summary", "conflicts"], description: "查询动作"),
+        "action": .stringEnumeration(values: ["list", "get", "history", "summary", "conflicts", "reconciliation"], description: "查询动作"),
         "collection": .string(description: "finance_books/accounts/transactions 等新版集合"), "bookId": .string(description: "账本ID"), "id": .string(description: "对象ID"),
+        "accountId": .string(description: "核对资金账户ID"), "date": .string(description: "对账截止日期 yyyy-MM-dd，含当日"), "observedMinor": .string(description: "对账单余额最小单位有符号整数，负债欠款为负"),
         "from": .string(description: "含起日 yyyy-MM-dd"), "toExclusive": .string(description: "不含止日 yyyy-MM-dd")
     ], required: ["action"])
     private let service: AccountLedgerService
@@ -23,6 +24,7 @@ public struct AccountLedgerQueryTool: AgentTool {
         case "get": value = try service.store.get(collection: collection, id: id).map(ConnorJSONValue.object) ?? .null
         case "conflicts": value = .array(try service.store.conflicts(bookID: bookID).map(ConnorJSONValue.object))
         case "history": value = .array(try service.store.history(collection: collection, id: id).map(ConnorJSONValue.object))
+        case "reconciliation": value = .object(try service.reconciliationPreview(bookID: bookID ?? "",accountID: arguments.string("accountId") ?? "",date: arguments.string("date") ?? "",observedMinor: arguments.string("observedMinor") ?? ""))
         case "summary": value = .object(try service.summary(bookID: bookID ?? "", from: arguments.string("from") ?? "", toExclusive: arguments.string("toExclusive") ?? ""))
         default: throw AgentToolError.invalidArguments("未知财务查询动作。")
         }
@@ -36,7 +38,7 @@ public struct AccountLedgerWriteTool: AgentTool {
     public let description = "按用户明确指令创建财务账本、账户，记录支出/收入/转账/退款/还款，更正或撤销流水。无需先进入财务页面。缺字段先补问；requestId稳定且重试复用。fromAccountId贷方、toAccountId借方；微信渠道不是资金账户。"
     public let permission: AgentPermissionCapability = .mutateSessionStatus
     public let inputSchema = AgentToolInputSchema.closedObject(properties: [
-        "action": .stringEnumeration(values: ["create_book", "create_account", "record", "amend", "void", "resolve"], description: "财务操作"), "requestId": .string(description: "稳定请求ID"), "bookId": .string(description: "账本ID"), "name": .string(description: "名称"), "currency": .string(description: "CNY/USD/HKD/EUR/JPY"), "timeZone": .string(description: "IANA账本时区"), "accountType": .string(description: "asset/liability"), "openingMinor": .nullable(.string(description: "最小单位期初，null为未知")), "kind": .string(description: "expense/income/transfer/refund/repayment/claim"), "amount": .string(description: "十进制金额"), "fromAccountId": .string(description: "贷方账户"), "toAccountId": .string(description: "借方账户"), "date": .string(description: "yyyy-MM-dd"), "note": .string(description: "备注"), "originalTransactionId": .string(description: "退款原消费ID"), "id": .string(description: "流水ID"), "expectedRevisionId": .string(description: "所核对版本"), "transaction": .object(properties: [:], required: []), "collection": .string(description: "冲突集合"), "expectedVersion": .string(description: "所核对云端版本的整数"), "keepLocal": .boolean(description: "true保留本机，false采用云端")
+        "action": .stringEnumeration(values: ["create_book", "create_account", "record", "amend", "void", "resolve", "reconcile"], description: "财务操作"), "requestId": .string(description: "稳定请求ID"), "bookId": .string(description: "账本ID"), "name": .string(description: "名称"), "currency": .string(description: "CNY/USD/HKD/EUR/JPY"), "timeZone": .string(description: "IANA账本时区"), "accountType": .string(description: "asset/liability"), "openingMinor": .nullable(.string(description: "最小单位期初，null为未知")), "kind": .string(description: "expense/income/transfer/refund/repayment/claim"), "amount": .string(description: "十进制金额"), "fromAccountId": .string(description: "贷方账户"), "toAccountId": .string(description: "借方账户"), "date": .string(description: "yyyy-MM-dd"), "note": .string(description: "备注"), "originalTransactionId": .string(description: "退款原消费ID"), "id": .string(description: "流水ID"), "expectedRevisionId": .string(description: "所核对版本"), "transaction": .object(properties: [:], required: []), "collection": .string(description: "冲突集合"), "expectedVersion": .string(description: "所核对云端版本的整数"), "keepLocal": .boolean(description: "true保留本机，false采用云端"), "accountId": .string(description: "核对资金账户ID"), "observedMinor": .string(description: "对账单余额最小单位有符号整数，负债欠款为负"), "expectedBasis": .string(description: "先用ledger_query reconciliation取得basis；只保存核对记录，不调整余额")
     ], required: ["action", "requestId"])
     private let service: AccountLedgerService
     public init(service: AccountLedgerService) { self.service = service }
@@ -48,6 +50,7 @@ public struct AccountLedgerWriteTool: AgentTool {
         switch text("action") {
         case "create_book": value = try service.createBook(name: text("name"), currency: text("currency", "CNY"), timeZone: text("timeZone", "Asia/Shanghai"), requestID: request)
         case "create_account": value = try service.createAccount(bookID: text("bookId"), name: text("name"), type: text("accountType"), openingMinor: arguments.string("openingMinor"), date: text("date"), requestID: request)
+        case "reconcile": value = try service.reconcile(bookID: text("bookId"),accountID: text("accountId"),date: text("date"),observedMinor: text("observedMinor"),expectedBasis: text("expectedBasis"),note: text("note"),requestID: request)
         case "record": value = try service.record(bookID: text("bookId"), kind: text("kind"), amount: text("amount"), from: text("fromAccountId"), to: text("toAccountId"), date: text("date"), note: text("note"), requestID: request, originalID: arguments.string("originalTransactionId"))
         case "amend":
             let root = try JSONDecoder().decode([String: ConnorJSONValue].self, from: JSONEncoder().encode(arguments.values))

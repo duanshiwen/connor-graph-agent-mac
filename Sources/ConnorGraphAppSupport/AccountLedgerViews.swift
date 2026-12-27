@@ -89,6 +89,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         ScrollView { VStack(alignment: .leading,spacing: 16) {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
             else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.scope) }
+            else if model.form == "reconcile", let accountID = model.selectedAccountID { AccountLedgerReconciliationView(model: model,accountID: accountID).id(model.runtime.scope + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
             else if !model.form.isEmpty { AccountLedgerFormView(model: model,kind: model.form).id(model.form + "|" + model.runtime.scope + "|" + (model.selectedBookID ?? "")) }
             else {
                 Text(ledgerText(model.selectedBook,"name") + " · " + model.section).font(.title2)
@@ -152,6 +153,8 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if case .object(let balances)? = model.summary[known ? "balances" : "unknownOpeningMovements"] { Text((known ? "账面余额：" : "已录入变动：") + ledgerMoney(ledgerText(balances,ledgerText(account,"id")),model.currency) + " " + model.currency).font(.title3) } else { Text("账面余额读取中。") }
             if account["openingKnown"] != .bool(true) { Text("期初未知，已录入变动不代表余额，也不计入已知资产小计。") }
             if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("存在待核对流水，余额覆盖不完整。") }
+            if ledgerText(account,"id") != (model.selectedBookID ?? "") + "_receivable" { Button("核对余额") { model.form = "reconcile"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
+            ForEach(Array(model.reports.filter { ledgerText($0,"kind") == "reconciliation" && ledgerText($0,"accountId") == ledgerText(account,"id") }.sorted { ledgerText($0,"businessDate") + ledgerText($0,"recordedAt") > ledgerText($1,"businessDate") + ledgerText($1,"recordedAt") }.prefix(5)),id: \.ledgerID) { report in Text("核对 " + ledgerText(report,"businessDate") + " · " + ledgerReconciliationStatus(report) + " · 记录 " + ledgerText(report,"id")) }
             Text("来源记录：" + ledgerText(account,"id")).textSelection(.enabled)
         } else { Text("账户已变化，请返回列表重新选择。") }
     }
@@ -217,6 +220,54 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 else { try service.record(bookID: bookID, kind: transactionKind, amount: amount, from: from, to: to, date: date, note: note, requestID: request, originalID: original.isEmpty ? nil : original) }
             }
             if success { model.open(kind == "account" ? "账户" : "流水") }
+        }
+    }
+}
+
+private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> String {
+    switch ledgerText(value,"status") { case "matched": return "当时账面一致"; case "difference": return "存在差额，尚未调整"; case "opening_unknown": return "期初未知，已记录对账单余额"; default: return "依赖待核对" }
+}
+@MainActor private struct AccountLedgerReconciliationView: View {
+    @Bindable var model: AccountLedgerFeatureModel
+    let accountID: String
+    private let owner: String
+    private let bookID: String
+    @State private var date: String
+    @State private var amount = ""
+    @State private var note = ""
+    @State private var preview: [String: ConnorJSONValue] = [:]
+    @State private var busy = false
+    @State private var request = UUID().uuidString
+    init(model: AccountLedgerFeatureModel, accountID: String) { self.model = model; self.accountID = accountID; self.owner = model.runtime.scope; self.bookID = model.selectedBookID ?? ""; _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone"))) }
+    var body: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            Text("核对余额").font(.title2)
+            Button("← 返回账户") { model.form = ""; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            TextField("对账单截止日期（含当日）",text: $date); TextField("对账单余额（负债欠款填负数，可为零）",text: $amount); TextField("对账单或核对来源",text: $note)
+            Text("只保存核对依据、余额与差额，不改动历史流水；处理差额需要单独调整。")
+            if !preview.isEmpty { Text(ledgerReconciliationStatus(preview)); Text("已录入变动：" + ledgerMoney(ledgerText(preview,"movementMinor"),model.currency)); if preview["differenceMinor"] != .null { Text("差额：" + ledgerMoney(ledgerText(preview,"differenceMinor"),model.currency)) } }
+            if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
+            Button("预览核对") { run(save: false) }.disabled(busy || model.saving).frame(minHeight: ledgerOperationHeight)
+            Button("保存核对记录") { run(save: true) }.disabled(busy || model.saving || preview.isEmpty).frame(minHeight: ledgerOperationHeight)
+        }.textFieldStyle(.roundedBorder).onChange(of: amount) { _, _ in preview = [:] }.onChange(of: date) { _, _ in preview = [:] }
+    }
+    private func run(save: Bool) {
+        let date = date; let amount = amount.trimmingCharacters(in: .whitespacesAndNewlines); let note = note; let basis = ledgerText(preview,"basis"); let currency = model.currency; let request = request
+        let service = model.runtime.service; let owner = owner; let bookID = bookID; let accountID = accountID
+        guard !busy, model.runtime.scope == owner, model.selectedBookID == bookID else { return }; busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await Task.detached { () -> [String: ConnorJSONValue] in
+                    guard service.store.scope == owner else { throw AccountLedgerError.invalid("账号已切换。") }
+                    let observed: String
+                    if amount == "0" { observed = "0" } else { let negative = amount.hasPrefix("-"); let n = try AccountLedgerContract.parseAmount(negative ? String(amount.dropFirst()) : amount,currency: currency); observed = negative ? "-" + n : n }
+                    if save { return try service.reconcile(bookID: bookID,accountID: accountID,date: date,observedMinor: observed,expectedBasis: basis,note: note,requestID: request) }
+                    return try service.reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: observed)
+                }.value
+                guard model.runtime.scope == owner, model.selectedBookID == bookID, model.selectedAccountID == accountID, model.form == "reconcile" else { return }
+                if save { model.form = ""; model.showAccount(accountID) } else if self.date == date, self.amount.trimmingCharacters(in: .whitespacesAndNewlines) == amount { preview = result; model.errorMessage = nil }
+            } catch { if model.runtime.scope == owner, model.selectedBookID == bookID { model.errorMessage = error.localizedDescription } }
         }
     }
 }

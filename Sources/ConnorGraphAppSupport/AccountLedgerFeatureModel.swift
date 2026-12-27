@@ -11,6 +11,7 @@ private struct AccountLedgerSnapshot: Sendable {
     var accounts: [[String: ConnorJSONValue]]
     var transactions: [[String: ConnorJSONValue]]
     var summary: [String: ConnorJSONValue]
+    var reports: [[String: ConnorJSONValue]] = []
     var conflicts: [[String: ConnorJSONValue]] = []
 }
 @MainActor @Observable public final class AccountLedgerFeatureModel {
@@ -19,6 +20,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public var accounts: [[String: ConnorJSONValue]] = []
     public var transactions: [[String: ConnorJSONValue]] = []
     public var conflicts: [[String: ConnorJSONValue]] = []
+    public var reports: [[String: ConnorJSONValue]] = []
     public var summary: [String: ConnorJSONValue] = [:]
     public var selectedBookID: String?
     public var listSection: String?
@@ -45,7 +47,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public func showTransaction(_ id: String) { section = "流水"; selectedTransactionID = id; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true }
     public func showAccount(_ id: String) { section = "账户"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
     public func showConflict(_ key: String) { section = "待核对"; selectedConflictKey = key; selectedTransactionID = nil; selectedAccountID = nil; form = ""; detailActive = true; reload() }
-    public func selectBook(_ id: String?) { selectedBookID = id; accounts = []; transactions = []; conflicts = []; summary = [:]; showEntry() }
+    public func selectBook(_ id: String?) { selectedBookID = id; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; showEntry() }
     public func back() {
         if !form.isEmpty { form = ""; detailActive = listSection == nil && selectedBookID != nil }
         else if detailActive { selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = false }
@@ -55,7 +57,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
         generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let service = runtime.service
-        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
+        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
         let selectedID = selectedBookID; let section = self.listSection ?? self.section
         Task { [weak self] in
             do {
@@ -75,10 +77,10 @@ private struct AccountLedgerSnapshot: Sendable {
                     let from = section == "待核对" || section == "账户" ? "0001-01-01" : formatter.string(from: start)
                     let to = section == "待核对" ? "9999-12-31" : section == "账户" ? formatter.string(from: tomorrow) : formatter.string(from: end)
                     let summary: [String: ConnorJSONValue] = section == "流水" ? [:] : (try? service.summary(bookID: id,from: from,toExclusive: to)) ?? [:]
-                    return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,conflicts: conflicts)
+                    return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,reports: section == "账户" ? try service.store.list(collection: "finance_reports",bookID: id) : [],conflicts: conflicts)
                 }.value
                 guard let self, self.generation == expectedGeneration, self.runtime.scope == scope else { return }
-                self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.errorMessage = nil
+                self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.reports = data.reports; self.errorMessage = nil
             } catch { if let self, self.generation == expectedGeneration, self.runtime.scope == scope { self.errorMessage = error.localizedDescription } }
         }
     }
@@ -95,7 +97,7 @@ private struct AccountLedgerSnapshot: Sendable {
         let service = runtime.service; let scope = runtime.scope
         do {
             let created = try await Task.detached { guard service.store.scope == scope else { throw AccountLedgerError.invalid("账号已切换。") }; return try service.createBook(name: name, currency: currency, timeZone: zone, requestID: request) }.value
-            guard runtime.scope == scope else { return false }; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
+            guard runtime.scope == scope else { return false }; accounts = []; transactions = []; conflicts = []; reports = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
         } catch { if runtime.scope == scope { errorMessage = error.localizedDescription }; return false }
     }
 }

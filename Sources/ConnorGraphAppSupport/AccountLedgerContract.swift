@@ -47,6 +47,10 @@ public enum AccountLedgerContract {
             guard !text(value, "name").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   ["asset", "liability", "income", "expense", "equity"].contains(text(value, "accountType")) else { throw AccountLedgerError.invalid("账户名称或类型无效。") }
         }
+        if collection == "finance_reports", text(value,"kind") == "reconciliation" {
+            guard validID(text(value,"accountId")), text(value,"basis").range(of: #"^[0-9a-f]{64}$"#,options: .regularExpression) != nil, ["matched","difference","opening_unknown","pending"].contains(text(value,"status")), AccountLedgerReconciliation.validDate(text(value,"businessDate")) else { throw AccountLedgerError.invalid("核对记录无效。") }
+            _ = try minor(text(value,"observedMinor"))
+        }
         guard collection == "finance_transactions" else { return }
         let date = text(value, "businessDate")
         let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd"; formatter.isLenient = false
