@@ -127,7 +127,7 @@ final class AppCompositionRoot: ObservableObject {
                 self.bindCommandRouting(to: runtime)
                 runtime.prepareInteractive(snapshot: interactiveSnapshot)
                 if case .loaded(let snapshot) = coreOutcome {
-                    do { try self.bindLedgerIdentity(paths: snapshot.paths) }
+                    do { try self.bindLedgerIdentity(paths: snapshot.paths, graph: runtime.graph) }
                     catch { runtime.graph.errors.message = error.localizedDescription }
                 }
                 let noteImportModel = runtime.makeNoteImportModel()
@@ -195,8 +195,9 @@ final class AppCompositionRoot: ObservableObject {
     /// box, forward-to-AI closures bridged onto the chat actions, then installs
     /// the feature model on the runtime's graph. Mirrors the Android container
     /// wiring for `ImMessageCenter`.
-    private func bindLedgerIdentity(paths: AppStoragePaths) throws {
+    private func bindLedgerIdentity(paths: AppStoragePaths, graph: AppFeatureGraph) throws {
         let ledger = try AccountLedgerRuntime.shared(paths: paths)
+        graph.ledger = AccountLedgerFeatureModel(runtime: ledger)
         ledgerIdentityCancellable = identityStore.$authenticationState.sink { [weak self] state in
             guard let self else { return }
             if case .signedIn(let user) = state {

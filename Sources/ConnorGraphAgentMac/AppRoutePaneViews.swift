@@ -46,6 +46,9 @@ struct CraftListPaneView: View {
                 InteractiveWebListRouteView(model: graph.interactiveWeb)
             case .miniApps:
                 MiniAppListRouteView(model: graph.miniApps)
+            case .ledger:
+                if let model = graph.ledger { AccountLedgerListView(model: model, onBack: { _ = graph.shell.select(.agentChat) }) }
+                else { Text(graph.errors.message ?? "财务正在准备中…") }
             case .mail:
                 MailListRouteView(model: graph.mail, forwarding: makeListItemForwarding(graph: graph))
             case .knowledgeMarketplace:
@@ -145,6 +148,9 @@ struct CraftDetailPaneView: View {
                     graph.chatActions.composer.updateSelectedChatInputDraft("请调用 base.guide，appID 为 \(id)，mode 为 \(editing ? "authoring" : "usage")，然后\(editing ? "帮我修改" : "使用")这个小程序。")
                     _ = graph.shell.select(.agentChat)
                 }
+            case .ledger:
+                if let model = graph.ledger { AccountLedgerDetailView(model: model) }
+                else { Text(graph.errors.message ?? "财务正在准备中…") }
             case .knowledgeMarketplace:
                 CloudKnowledgeMarketplaceDetailPane(
                     store: graph.knowledgeMarketplace,

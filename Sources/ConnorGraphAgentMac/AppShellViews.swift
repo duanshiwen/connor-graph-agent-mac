@@ -485,6 +485,8 @@ struct AppShellView: View {
             return graph.interactiveWeb.selectedProjectID != nil
         case .miniApps:
             return graph.miniApps.selectedAppID != nil
+        case .ledger:
+            return graph.ledger?.detailActive == true
         case .contacts:
             return graph.contacts.selectedContactID != nil
         default:
@@ -510,6 +512,8 @@ struct AppShellView: View {
             return { graph.interactiveWeb.clearSelection() }
         case .miniApps:
             return { graph.miniApps.selectedAppID = nil }
+        case .ledger:
+            return { graph.ledger?.back() }
         case .contacts:
             return { graph.contacts.clearContactSelection() }
         default:

@@ -109,6 +109,7 @@ final class AppFeatureGraph {
     /// (requires the identity store, which the runtime never owns). Nil in
     /// placeholder/demo runtimes.
     var im: ImFeatureModel?
+    var ledger: AccountLedgerFeatureModel?
 
     init(
         shell: AppShellFeatureModel,

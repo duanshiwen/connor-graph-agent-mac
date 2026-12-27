@@ -60,6 +60,7 @@ struct SidebarRow: View {
             }
             .padding(.horizontal, AppShellLayout.spaceS)
             .padding(.vertical, AppShellLayout.spaceS)
+            .frame(minHeight: 48)
             .background(selectionBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
