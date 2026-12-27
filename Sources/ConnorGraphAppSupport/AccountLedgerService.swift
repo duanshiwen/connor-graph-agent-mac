@@ -5,6 +5,7 @@ public final class AccountLedgerService: @unchecked Sendable {
     @discardableResult public func saveCSVReview(bookID: String, draftID: String, mapping: [String: ConnorJSONValue], expectedBasis: String, decisions: [ConnorJSONValue], requestID: String) throws -> [String: ConnorJSONValue] {
         try store.inContext { try AccountLedgerCSVReview.save(service: self,bookID: bookID,draftID: draftID,config: mapping,basis: expectedBasis,input: decisions,requestID: requestID) }
     }
+    public func prepareCSVReviewEdit(bookID: String, id: String, expectedRevisionID: String) throws -> [String: ConnorJSONValue] { try store.inContext { try AccountLedgerCSVReview.prepare(service: self,bookID: bookID,id: id,expectedRevision: expectedRevisionID) } }
     public func csvReviewPreview(bookID: String, id: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
         try store.inContext { try AccountLedgerCSVReview.preview(service: self,bookID: bookID,id: id,offset: offset,limit: limit) }
     }

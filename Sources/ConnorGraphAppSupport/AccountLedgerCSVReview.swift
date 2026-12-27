@@ -97,8 +97,24 @@ enum AccountLedgerCSVReview {
                 }
                 var member = AccountLedgerContract.newRecord(id: "review_row_" + suffix + "_" + String(index),bookID: bookID); member["revisionId"] = .string("rev_review_row_" + suffix + "_" + String(index)); member["kind"] = .string("csv_review_row"); member["reviewId"] = .string(id); member["draftId"] = .string(draftID); member["rowIndex"] = number(index); member["startLine"] = row["startLine"]; member["sourceId"] = row["sourceId"]; member["sourceRevisionId"] = row["sourceRevisionId"]; member["status"] = .string(status); member["decision"] = .string(status == "new" ? "include" : status == "linked" ? "link" : status == "skip" ? "skip" : "pending"); member["decisionNote"] = .string(note); member["baseStatus"] = row["status"]; member["baseReason"] = .string(reason); member["proposal"] = row["proposal"]; if !target.isEmpty { member["linkedTransactionId"] = .string(target); member["linkedRevisionId"] = .string(revision) }; try AccountLedgerContract.validate(collection: "finance_sources",value: member); members.append(member)
             }
-            var root = AccountLedgerContract.newRecord(id: id,bookID: bookID); root["revisionId"] = .string("rev_review_" + suffix); root["kind"] = .string("csv_review"); root["state"] = .string("review"); root["draftId"] = .string(draftID); root["draftRevisionId"] = preview["draftRevisionId"]; root["mapping"] = .object(m); root["sourceBasis"] = .string(basis); root["requestDigest"] = .string(requestHash); root["rowCount"] = number(total); root["counts"] = .object(counts(members)); root["reviewDigest"] = .string(reviewDigest(root,rows: members)); try AccountLedgerContract.validate(collection: "finance_batches",value: root)
+            let recorded = ISO8601DateFormatter(); recorded.formatOptions = [.withInternetDateTime,.withFractionalSeconds]; recorded.timeZone = TimeZone(secondsFromGMT: 0)
+            var root = AccountLedgerContract.newRecord(id: id,bookID: bookID); root["revisionId"] = .string("rev_review_" + suffix); root["kind"] = .string("csv_review"); root["state"] = .string("review"); root["recordedAt"] = .string(recorded.string(from: Date())); root["draftId"] = .string(draftID); root["draftRevisionId"] = preview["draftRevisionId"]; root["mapping"] = .object(m); root["sourceBasis"] = .string(basis); root["requestDigest"] = .string(requestHash); root["rowCount"] = number(total); root["counts"] = .object(counts(members)); root["reviewDigest"] = .string(reviewDigest(root,rows: members)); try AccountLedgerContract.validate(collection: "finance_batches",value: root)
             try store.save(collection: "finance_batches",value: root,requestID: requestID); for member in members { try store.save(collection: "finance_sources",value: member,requestID: "review_row_request_" + suffix + "_" + String(AccountLedgerImportDraft.integer(member,"rowIndex")!)) }; return root
+        }
+    }
+    static func prepare(service: AccountLedgerService, bookID: String, id: String, expectedRevision: String) throws -> Record {
+        let store = service.store
+        return try store.transaction {
+            let current = try preview(service: service,bookID: bookID,id: id,offset: 0,limit: 1); let root = try object(current,"review")
+            guard current["complete"] == .bool(true), current["isCurrentBasis"] == .bool(true), text(root,"revisionId") == expectedRevision, let draft = try store.get(collection: "finance_batches",id: text(root,"draftId")) else { throw AccountLedgerError.invalid("核对或账务已变化，请重新读取或预览。") }
+            let mapping = try object(root,"mapping"); let mapped = try service.previewCSVMapping(bookID: bookID,id: text(draft,"id"),mapping: mapping)
+            guard text(mapped,"basis") == text(root,"sourceBasis") else { throw AccountLedgerError.invalid("账务已变化，请重新预览。") }
+            var choices: [ConnorJSONValue] = []
+            for row in try store.list(collection: "finance_sources",bookID: bookID) where text(row,"kind") == "csv_review_row" && text(row,"reviewId") == id {
+                let action = text(row,"decision"); if action == "pending" || action == "include" && text(row,"baseStatus") == "new" && text(row,"decisionNote").isEmpty { continue }
+                var d: Record = ["rowIndex": row["rowIndex"]!,"action": .string(action),"note": .string(text(row,"decisionNote"))]; if action == "link" { d["transactionId"] = row["linkedTransactionId"]; d["expectedRevisionId"] = row["linkedRevisionId"] }; choices.append(.object(d))
+            }
+            return ["draft": .object(draft),"mapping": .object(mapping),"preview": .object(mapped),"decisions": .array(choices)]
         }
     }
     static func preview(service: AccountLedgerService, bookID: String, id: String, offset: Int, limit: Int) throws -> Record {
