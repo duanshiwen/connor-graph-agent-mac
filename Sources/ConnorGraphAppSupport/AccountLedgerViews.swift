@@ -48,7 +48,7 @@ private let ledgerOperationHeight: CGFloat = 48
     private var transactionList: some View {
         VStack(alignment: .leading,spacing: 8) {
             Button("记一笔") { model.form = "record"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            TextField("搜索备注或日期",text: $model.query).textFieldStyle(.roundedBorder)
+            TextField("搜索备注或日期",text: $model.query).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)).textFieldStyle(.roundedBorder)
             let rows = model.transactions.filter { $0["voided"] != .bool(true) && (model.query.isEmpty || (ledgerText($0,"note") + ledgerText($0,"businessDate")).localizedCaseInsensitiveContains(model.query)) }.sorted { ledgerText($0,"businessDate") > ledgerText($1,"businessDate") }
             ForEach(Array(rows.prefix(200)),id: \.ledgerID) { tx in Button { model.showTransaction(ledgerText(tx,"id")) } label: { Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note") + " · " + ledgerText(tx,"kind")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
             if rows.isEmpty { Text("还没有符合条件的流水。").foregroundStyle(.secondary) }
@@ -211,17 +211,17 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         VStack(alignment: .leading, spacing: 12) {
             Text(kind == "book" ? "给这本账起个名字" : kind == "account" ? "新增资金账户" : "记一笔").font(.title2)
             if model.selectedBookID != nil { Button("← 返回") { model.back() }.frame(minHeight: ledgerOperationHeight) }
-            if kind == "book" || kind == "account" { TextField("名称", text: $name) }
+            if kind == "book" || kind == "account" { TextField("名称", text: $name).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)) }
             if kind == "book" {
-                Picker("记账币种", selection: $currency) { ForEach(["CNY", "USD", "HKD", "EUR", "JPY"], id: \.self) { Text($0) } }; TextField("账本时区", text: $zone)
+                Picker("记账币种", selection: $currency) { ForEach(["CNY", "USD", "HKD", "EUR", "JPY"], id: \.self) { Text($0) } }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("账本时区", text: $zone).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
             } else if kind == "account" {
-                Picker("类型", selection: $accountType) { Text("资产").tag("asset"); Text("负债").tag("liability") }; TextField("期初余额（留空表示未知；负债欠款填正数）", text: $amount); TextField("开通日期 yyyy-MM-dd", text: $date)
+                Picker("类型", selection: $accountType) { Text("资产").tag("asset"); Text("负债").tag("liability") }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("期初余额（留空表示未知；负债欠款填正数）", text: $amount).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("开通日期 yyyy-MM-dd", text: $date).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
             } else {
-                Picker("类型", selection: $transactionKind) { Text("支出").tag("expense"); Text("收入").tag("income"); Text("转账").tag("transfer"); Text("还款").tag("repayment"); Text("退款").tag("refund") }
-                TextField("金额（" + model.currency + "）", text: $amount); TextField("日期 yyyy-MM-dd", text: $date); TextField("备注", text: $note)
-                Picker("资金来源 / 贷方", selection: $from) { Text("请选择").tag(""); ForEach(model.accounts.filter { $0["archived"] != .bool(true) }, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }
-                Picker("资金去向 / 借方", selection: $to) { Text("请选择").tag(""); ForEach(model.accounts.filter { $0["archived"] != .bool(true) }, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }
-                if transactionKind == "refund" { TextField("原消费记录ID", text: $original) }
+                Picker("类型", selection: $transactionKind) { Text("支出").tag("expense"); Text("收入").tag("income"); Text("转账").tag("transfer"); Text("还款").tag("repayment"); Text("退款").tag("refund") }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+                TextField("金额（" + model.currency + "）", text: $amount).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("日期 yyyy-MM-dd", text: $date).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("备注", text: $note).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+                Picker("资金来源 / 贷方", selection: $from) { Text("请选择").tag(""); ForEach(model.accounts.filter { $0["archived"] != .bool(true) }, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+                Picker("资金去向 / 借方", selection: $to) { Text("请选择").tag(""); ForEach(model.accounts.filter { $0["archived"] != .bool(true) }, id: \.ledgerID) { Text(ledgerText($0, "name")).tag(ledgerText($0, "id")) } }.frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+                if transactionKind == "refund" { TextField("原消费记录ID", text: $original).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)) }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
             Button(model.saving ? "保存中…" : "保存") { save() }.disabled(model.saving).frame(minHeight: ledgerOperationHeight)
@@ -263,7 +263,7 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
         VStack(alignment: .leading,spacing: 12) {
             Text("核对余额").font(.title2)
             Button("← 返回账户") { model.form = ""; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            TextField("对账单截止日期（含当日）",text: $date); TextField("对账单余额（负债欠款填负数，可为零）",text: $amount); TextField("对账单或核对来源",text: $note)
+            TextField("对账单截止日期（含当日）",text: $date).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("对账单余额（负债欠款填负数，可为零）",text: $amount).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("对账单或核对来源",text: $note).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
             Text("只保存核对依据、余额与差额，不改动历史流水；处理差额需要单独调整。")
             if !preview.isEmpty { Text(ledgerReconciliationStatus(preview)); Text("已录入变动：" + ledgerMoney(ledgerText(preview,"movementMinor"),model.currency)); if preview["differenceMinor"] != .null { Text("差额：" + ledgerMoney(ledgerText(preview,"differenceMinor"),model.currency)) } }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
@@ -309,7 +309,7 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
         VStack(alignment: .leading,spacing: 12) {
             Text("补录期初 · " + accountName).font(.title2)
             Button("← 返回账户") { model.form = ""; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            TextField("已核实的期初余额（可为零；负债欠款填正数）",text: $amount); TextField("期初日期（不得晚于已有任何流水）",text: $date)
+            TextField("已核实的期初余额（可为零；负债欠款填正数）",text: $amount).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)); TextField("期初日期（不得晚于已有任何流水）",text: $date).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
             Text("账户与期初分录同次保存；已确认期初保留不改写，后续差额通过独立调整处理。")
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
             Button(model.saving ? "保存中…" : "确认期初") { save() }.disabled(model.saving).frame(minHeight: ledgerOperationHeight)
