@@ -46,6 +46,10 @@ private struct AccountLedgerSnapshot: Sendable {
         let id = AccountLedgerContract.text(tx,"id")
         return runtime.contextStamp == dataScope && AccountLedgerContract.text(tx,"bookId") == selectedBookID && AccountLedgerBusinessRules.canDiscardOpening(tx,accounts: accounts) && !conflicts.contains { ["finance_books","finance_accounts"].contains(AccountLedgerContract.text($0,"collection")) || AccountLedgerContract.text($0,"id") == id }
     }
+    public func canDiscardAdjustmentCandidate(_ tx: [String: ConnorJSONValue]) -> Bool {
+        guard runtime.contextStamp == dataScope, AccountLedgerContract.text(tx,"bookId") == selectedBookID else { return false }
+        return (try? AccountLedgerAdjustment.canDiscard(tx,accounts: accounts,transactions: transactions,conflicts: conflicts)) ?? false
+    }
     public func open(_ section: String) { self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
     public func showEntry() { listSection = nil; section = "总览"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = false; reload() }
     public func showTransaction(_ id: String) { section = "流水"; selectedTransactionID = id; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true }

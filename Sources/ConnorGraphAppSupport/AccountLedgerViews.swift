@@ -106,6 +106,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerOpeningView(model: model,account: account).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(account,"id")) }
                 else { Text("账户读取中，请稍后重试。") }
             }
+            else if model.form == "adjust", let accountID = model.selectedAccountID { AccountLedgerBalanceAdjustmentView(model: model,accountID: accountID).id("adjust|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
             else if model.form == "reconcile", let accountID = model.selectedAccountID { AccountLedgerReconciliationView(model: model,accountID: accountID).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + accountID) }
             else if model.form == "category" { AccountLedgerCategoryForm(model: model).id("category|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
             else if model.form == "category-rename" {
@@ -127,16 +128,19 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         }.padding(24).frame(maxWidth: 960,alignment: .leading).frame(maxWidth: .infinity,alignment: .topLeading) }
         .onChange(of: model.selectedBookID) { _, _ in pendingVoid = nil; pendingResolution = nil }
         .onChange(of: model.dataScope) { _, _ in pendingVoid = nil; pendingResolution = nil }
-        .confirmationDialog(ledgerText(pendingVoid,"kind") == "opening" ? "撤销未采用的期初候选？" : "撤销这笔流水？",isPresented: Binding(get: { pendingVoid != nil },set: { if !$0 { pendingVoid = nil } })) {
+        .onChange(of: model.selectedTransactionID) { _, _ in pendingVoid = nil; pendingResolution = nil }
+        .onChange(of: model.form) { _, _ in pendingVoid = nil; pendingResolution = nil }
+        .onChange(of: model.section) { _, _ in pendingVoid = nil; pendingResolution = nil }
+        .confirmationDialog(ledgerText(pendingVoid,"kind") == "adjustment" ? "撤销未采用的调整候选？" : ledgerText(pendingVoid,"kind") == "opening" ? "撤销未采用的期初候选？" : "撤销这笔流水？",isPresented: Binding(get: { pendingVoid != nil },set: { if !$0 { pendingVoid = nil } })) {
             if let tx = pendingVoid {
                 Button(ledgerText(tx,"kind") == "opening" ? "撤销候选" : "撤销流水",role: .destructive) {
-                    let opening = ledgerText(tx,"kind") == "opening"
+                    let opening = ledgerText(tx,"kind") == "opening"; let adjustment = ledgerText(tx,"kind") == "adjustment"
                     let id = ledgerText(tx,"id"); let revision = ledgerText(tx,"revisionId"); let request = UUID().uuidString; let owner = pendingVoidScope; let book = pendingVoidBook
-                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; if opening { try $0.discardOpeningCandidate(bookID: book ?? "",id: id,expectedRevision: revision,requestID: request) } else { try $0.void(id: id,expectedRevision: revision,requestID: request) } }) { model.back() }; pendingVoid = nil }
+                    Task { guard model.runtime.contextStamp == owner, model.selectedBookID == book, model.selectedTransactionID == id, model.section == "流水", model.form.isEmpty, model.detailActive else { pendingVoid = nil; return }; if await model.perform({ guard $0.store.contextStamp == owner else { throw AccountLedgerError.invalid("账号已切换。") }; if adjustment { try $0.discardAdjustmentCandidate(bookID: book ?? "",id: id,expectedRevision: revision,requestID: request) } else if opening { try $0.discardOpeningCandidate(bookID: book ?? "",id: id,expectedRevision: revision,requestID: request) } else { try $0.void(id: id,expectedRevision: revision,requestID: request) } }) { model.back() }; pendingVoid = nil }
                 }
             }
             Button("保留",role: .cancel) { pendingVoid = nil }
-        } message: { Text(ledgerText(pendingVoid,"kind") == "opening" ? "保留候选原记录和修订历史，不改动账户已采用的期初。" : "撤销后不再计入汇总，变更历史仍然保留。") }
+        } message: { Text(ledgerText(pendingVoid,"kind") == "adjustment" ? "保留候选原记录和修订历史，不改动账户已采用的余额调整链。" : ledgerText(pendingVoid,"kind") == "opening" ? "保留候选原记录和修订历史，不改动账户已采用的期初。" : "撤销后不再计入汇总，变更历史仍然保留。") }
         .confirmationDialog("采用已核对的版本？",isPresented: Binding(get: { pendingResolution != nil },set: { if !$0 { pendingResolution = nil } })) {
             if let choice = pendingResolution, case .number(let version)? = choice.conflict["version"], let expected = Int64(exactly: version) {
                 Button(choice.keepLocal ? "保留本机版本" : "采用云端版本") {
@@ -170,6 +174,11 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if ledgerText(tx,"kind") == "opening" {
                 if model.canDiscardOpeningCandidate(tx) { Button("撤销未采用的期初候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
                 else { Text("已采用的期初保留不改写；未采用候选须先完成账户版本核对。") }
+            } else if ledgerText(tx,"kind") == "adjustment" {
+                Text("调整前余额：" + ledgerMoney(ledgerText(tx,"ledgerMinor"),model.currency) + " · 对账单余额：" + ledgerMoney(ledgerText(tx,"observedMinor"),model.currency))
+                Text("核对依据：" + ledgerText(tx,"basis")).textSelection(.enabled)
+                if model.canDiscardAdjustmentCandidate(tx) { Button("撤销未采用的调整候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
+                else { Text("已采用调整保留不改写；候选须先核对账户版本，并从末端依次处置。") }
             } else { Button("撤销流水",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight).disabled(tx["voided"] == .bool(true)) }
         } else { Text("流水已变更或删除，请返回列表重新选择。") }
     }
@@ -200,7 +209,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("存在待核对流水，余额覆盖不完整。") }
             if ledgerText(account,"id") != (model.selectedBookID ?? "") + "_receivable" {
                 let archived = account["archived"] == .bool(true)
-                if !archived { Button("核对余额") { model.form = "reconcile"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
+                if !archived { Button("核对余额") { model.form = "reconcile"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight); Button("调整余额") { model.form = "adjust"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
                 if !archived && !known { Button("补录期初") { model.form = "opening"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight) }
                 Text("归档保留历史流水与余额，新的记账不能再选择该账户。")
                 Button(archived ? "重新启用账户" : "归档账户") {
@@ -279,7 +288,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
 }
 
 private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> String {
-    switch ledgerText(value,"status") { case "matched": return "当时账面一致"; case "difference": return "存在差额，尚未调整"; case "opening_unknown": return "期初未知，已记录对账单余额"; default: return "依赖待核对" }
+    switch ledgerText(value,"status") { case "matched": return "当时账面一致"; case "difference": return "当时存在差额"; case "opening_unknown": return "期初未知，已记录对账单余额"; default: return "依赖待核对" }
 }
 @MainActor private struct AccountLedgerReconciliationView: View {
     @Bindable var model: AccountLedgerFeatureModel
@@ -324,6 +333,68 @@ private func ledgerReconciliationStatus(_ value: [String: ConnorJSONValue]) -> S
                 if save { model.form = ""; model.showAccount(accountID) } else if self.date == date, self.amount.trimmingCharacters(in: .whitespacesAndNewlines) == amount { preview = result; model.errorMessage = nil }
             } catch { if model.runtime.contextStamp == owner, model.selectedBookID == bookID { model.errorMessage = error.localizedDescription } }
         }
+    }
+}
+
+@MainActor private struct AccountLedgerBalanceAdjustmentView: View {
+    @Bindable var model: AccountLedgerFeatureModel
+    private let owner: String
+    private let bookID: String
+    private let accountID: String
+    @State private var date: String
+    @State private var amount = ""
+    @State private var note = ""
+    @State private var preview: [String: ConnorJSONValue] = [:]
+    @State private var pending: [String: ConnorJSONValue]?
+    @State private var busy = false
+    @State private var request = UUID().uuidString
+    init(model: AccountLedgerFeatureModel, accountID: String) {
+        self.model = model; self.owner = model.runtime.contextStamp; self.bookID = model.selectedBookID ?? ""; self.accountID = accountID
+        _date = State(initialValue: ledgerToday(zone: ledgerText(model.selectedBook,"timeZone")))
+    }
+    private var isCurrent: Bool { model.runtime.contextStamp == owner && model.selectedBookID == bookID && model.selectedAccountID == accountID && model.form == "adjust" && model.detailActive }
+    var body: some View {
+        VStack(alignment: .leading,spacing: 12) {
+            Text("调整余额").font(.title2)
+            Button("← 返回账户") { model.form = ""; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            TextField("对账单截止日期（含当日）",text: $date).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+            TextField("对账单余额（负债欠款填负数，可为零）",text: $amount).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+            TextField("对账单或核对来源",text: $note).frame(minHeight: ledgerOperationHeight).font(.system(size: 14))
+            Text("先预览原余额、目标和差额，再确认新增独立调整分录。期初和原流水继续保留。")
+            if !preview.isEmpty {
+                Text(ledgerReconciliationStatus(preview))
+                if preview["ledgerMinor"] != .null { Text("原账面余额：" + ledgerMoney(ledgerText(preview,"ledgerMinor"),model.currency)) }
+                Text("目标余额：" + ledgerMoney(ledgerText(preview,"observedMinor"),model.currency))
+                if preview["differenceMinor"] != .null { Text("调整差额：" + ledgerMoney(ledgerText(preview,"differenceMinor"),model.currency)) }
+            }
+            if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
+            Button("预览调整") { previewBalance() }.disabled(busy || model.saving).frame(minHeight: ledgerOperationHeight)
+            Button("确认调整…") { var captured = preview; captured["note"] = .string(note); pending = captured }.disabled(busy || model.saving || ledgerText(preview,"status") != "difference").frame(minHeight: ledgerOperationHeight)
+        }.textFieldStyle(.roundedBorder)
+        .onChange(of: amount) { _, _ in preview = [:]; pending = nil }.onChange(of: date) { _, _ in preview = [:]; pending = nil }
+        .onChange(of: model.dataScope) { _, _ in pending = nil }.onDisappear { pending = nil }
+        .confirmationDialog("新增余额调整？",isPresented: Binding(get: { pending != nil },set: { if !$0 { pending = nil } })) {
+            if let captured = pending { Button("新增调整") { pending = nil; save(captured) } }
+            Button("返回核对",role: .cancel) { pending = nil }
+        } message: {
+            if let captured = pending { Text("截止：" + ledgerText(captured,"businessDate") + "\n原账面余额：" + ledgerMoney(ledgerText(captured,"ledgerMinor"),model.currency) + "\n目标余额：" + ledgerMoney(ledgerText(captured,"observedMinor"),model.currency) + "\n调整差额：" + ledgerMoney(ledgerText(captured,"differenceMinor"),model.currency) + "\n依据：" + ledgerText(captured,"note") + "\n新增独立分录，保留原流水和期初。") }
+        }
+    }
+    private func previewBalance() {
+        guard isCurrent, !busy else { return }; busy = true
+        let service = model.runtime.service; let date = date; let amount = amount; let currency = model.currency; let owner = owner; let bookID = bookID; let accountID = accountID
+        Task { defer { busy = false }; do {
+            let value = try await Task.detached { try service.store.inContext(expected: owner) { try service.reconciliationPreview(bookID: bookID,accountID: accountID,date: date,observedMinor: AccountLedgerContract.parseBalance(amount.trimmingCharacters(in: .whitespacesAndNewlines),currency: currency)) } }.value
+            guard isCurrent, self.date == date, self.amount == amount else { return }; preview = value; model.errorMessage = nil
+        } catch { if isCurrent { preview = [:]; model.errorMessage = error.localizedDescription } } }
+    }
+    private func save(_ captured: [String: ConnorJSONValue]) {
+        guard isCurrent, !busy, ledgerText(captured,"status") == "difference" else { return }; busy = true
+        let service = model.runtime.service; let owner = owner; let bookID = bookID; let accountID = accountID; let request = request
+        Task { defer { busy = false }; do {
+            try await Task.detached { try service.store.inContext(expected: owner) { try service.adjustBalance(bookID: bookID,accountID: accountID,date: ledgerText(captured,"businessDate"),observedMinor: ledgerText(captured,"observedMinor"),expectedBasis: ledgerText(captured,"basis"),note: ledgerText(captured,"note"),requestID: request) } }.value
+            guard isCurrent else { return }; model.form = ""; model.showAccount(accountID)
+        } catch { if isCurrent { model.errorMessage = error.localizedDescription } } }
     }
 }
 
