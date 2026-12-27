@@ -21,6 +21,9 @@ private struct AccountLedgerSnapshot: Sendable {
     public var conflicts: [[String: ConnorJSONValue]] = []
     public var summary: [String: ConnorJSONValue] = [:]
     public var selectedBookID: String?
+    public var listSection: String?
+    public var selectedAccountID: String?
+    public var selectedConflictKey: String?
     public var selectedTransactionID: String?
     public var section = "总览"
     public var form = ""
@@ -36,13 +39,24 @@ private struct AccountLedgerSnapshot: Sendable {
         observation.token = NotificationCenter.default.addObserver(forName: AccountLedgerRuntime.didChange, object: nil, queue: nil) { [weak self] _ in Task { @MainActor in self?.reload() } }
         reload()
     }
-    public func open(_ section: String) { self.section = section; form = ""; selectedTransactionID = nil; detailActive = true; reload() }
-    public func back() { if !form.isEmpty { form = "" } else if selectedTransactionID != nil { selectedTransactionID = nil } else { detailActive = false } }
+    public var dataScope: String { loadedScope }
+    public func open(_ section: String) { self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
+    public func showEntry() { listSection = nil; section = "总览"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = false; reload() }
+    public func showTransaction(_ id: String) { section = "流水"; selectedTransactionID = id; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true }
+    public func showAccount(_ id: String) { section = "账户"; selectedAccountID = id; selectedTransactionID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
+    public func showConflict(_ key: String) { section = "待核对"; selectedConflictKey = key; selectedTransactionID = nil; selectedAccountID = nil; form = ""; detailActive = true; reload() }
+    public func selectBook(_ id: String?) { selectedBookID = id; accounts = []; transactions = []; conflicts = []; summary = [:]; showEntry() }
+    public func back() {
+        if !form.isEmpty { form = ""; detailActive = listSection == nil && selectedBookID != nil }
+        else if detailActive { selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = false }
+        else if listSection != nil { showEntry() }
+    }
     public var selectedBook: [String: ConnorJSONValue]? { books.first { AccountLedgerContract.text($0, "id") == selectedBookID } }
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
-        generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let selectedID = selectedBookID; let service = runtime.service; let section = self.section
-        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; form = ""; detailActive = false }
+        generation += 1; let expectedGeneration = generation; let scope = runtime.scope; let service = runtime.service
+        if loadedScope != scope { loadedScope = scope; books = []; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
+        let selectedID = selectedBookID; let section = self.listSection ?? self.section
         Task { [weak self] in
             do {
                 let data = try await Task.detached(priority: .userInitiated) { () -> AccountLedgerSnapshot in
@@ -57,7 +71,11 @@ private struct AccountLedgerSnapshot: Sendable {
                         result["local"] = .object(try service.store.get(collection: AccountLedgerContract.text(conflict,"collection"),id: AccountLedgerContract.text(conflict,"id")) ?? [:])
                         return result
                     }
-                    return AccountLedgerSnapshot(books: books, selectedID: id, accounts: try service.store.list(collection: "finance_accounts", bookID: id), transactions: try service.store.list(collection: "finance_transactions", bookID: id), summary: (try? service.summary(bookID: id, from: section == "待核对" ? "0001-01-01" : formatter.string(from: start), toExclusive: section == "待核对" ? "9999-12-31" : formatter.string(from: end))) ?? [:],conflicts: conflicts)
+                    let tomorrow = calendar.date(byAdding: .day,value: 1,to: Date())!
+                    let from = section == "待核对" || section == "账户" ? "0001-01-01" : formatter.string(from: start)
+                    let to = section == "待核对" ? "9999-12-31" : section == "账户" ? formatter.string(from: tomorrow) : formatter.string(from: end)
+                    let summary: [String: ConnorJSONValue] = section == "流水" ? [:] : (try? service.summary(bookID: id,from: from,toExclusive: to)) ?? [:]
+                    return AccountLedgerSnapshot(books: books,selectedID: id,accounts: try service.store.list(collection: "finance_accounts",bookID: id),transactions: try service.store.list(collection: "finance_transactions",bookID: id),summary: summary,conflicts: conflicts)
                 }.value
                 guard let self, self.generation == expectedGeneration, self.runtime.scope == scope else { return }
                 self.books = data.books; self.selectedBookID = data.selectedID; self.accounts = data.accounts; self.transactions = data.transactions; self.summary = data.summary; self.conflicts = data.conflicts; self.errorMessage = nil
@@ -77,7 +95,7 @@ private struct AccountLedgerSnapshot: Sendable {
         let service = runtime.service; let scope = runtime.scope
         do {
             let created = try await Task.detached { guard service.store.scope == scope else { throw AccountLedgerError.invalid("账号已切换。") }; return try service.createBook(name: name, currency: currency, timeZone: zone, requestID: request) }.value
-            guard runtime.scope == scope else { return false }; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
+            guard runtime.scope == scope else { return false }; accounts = []; transactions = []; conflicts = []; summary = [:]; selectedBookID = AccountLedgerContract.text(created, "id"); reload(); return true
         } catch { if runtime.scope == scope { errorMessage = error.localizedDescription }; return false }
     }
 }
