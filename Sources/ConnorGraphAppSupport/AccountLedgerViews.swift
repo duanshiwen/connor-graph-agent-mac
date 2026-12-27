@@ -540,6 +540,7 @@ private func ledgerCSVFile(_ url: URL) throws -> String {
     private let owner: String
     private let bookID: String
     private let id: String
+    @State private var mappingOpen = false
     @State private var offset = 0
     @State private var retry = 0
     @State private var generation = 0
@@ -552,7 +553,8 @@ private func ledgerCSVFile(_ url: URL) throws -> String {
     private var reloadKey: String { String(model.dataRevision) + "|" + String(offset) + "|" + String(retry) }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
-            if let row = selectedRow { rawRow(row) }
+            if mappingOpen { AccountLedgerCSVMappingView(model: model,draft: draft,onBack: { mappingOpen = false }).id(ledgerText(draft,"revisionId")) }
+            else if let row = selectedRow { rawRow(row) }
             else {
                 Text(ledgerText(draft,"sourceName").isEmpty ? "导入草稿" : ledgerText(draft,"sourceName")).font(.title2)
                 Button("← 返回导入列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
@@ -563,6 +565,7 @@ private func ledgerCSVFile(_ url: URL) throws -> String {
                     Text(preview["readyForMapping"] == .bool(true) ? "原始行已齐备，可继续核对。" : "草稿尚未齐备或存在版本冲突，请等待同步或先核对版本。")
                     Text("草稿尚未产生正式流水；后续仍需映射字段、资金账户并确认入账。原件尚未保存为附件。")
                     Text("文本摘要：" + ledgerText(draft,"textSha256")).textSelection(.enabled); Text("来源记录：" + id).textSelection(.enabled)
+                    Button("映射字段与账户") { mappingOpen = true }.frame(minHeight: ledgerOperationHeight)
                     ForEach(ledgerCSVRows(preview),id: \.ledgerID) { row in
                         let first = ledgerCSVStrings(row,"cells").prefix(3).map { String($0.prefix(64)) + ($0.count > 64 ? "…" : "") }.joined(separator: " · ")
                         Button { selectedRow = row } label: { Text("第 " + ledgerJSON(row["startLine"]) + " 行" + (row["parseError"] == nil ? "" : " · 列数不符") + " · " + first).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) }
