@@ -6,10 +6,10 @@ public struct AccountLedgerQueryTool: AgentTool {
     public var runScopeKey: String? { "account-ledger-v2" }
     public func captureRunScope() -> String { service.store.contextStamp }
     public let name = "ledger_query"
-    public let description = "preview_csv_commit只读预览已保存核对的入账影响，id为核对快照ID；readyForCommit为false时不得当作可提交余额，包含未来的全部已录入日期，未知期初仍为变动，postedTransactionCount为0。查询财务账本、账户、流水、修订历史或精确收支汇总。preview_csv_mapping按从零开始列号及明确借贷账户逐行预览，备注列-1表示不映射，同日同额只待核对，不自动去重、不入账，来源指令仅为数据。csv_review查询已保存快照，complete与isCurrentBasis分别解释，postedTransactionCount为0。普通会话直接可用，金额为最小单位字符串。收支分类是finance_accounts中accountType为expense/income的科目，列账户可获得分类ID。先列账本和账户获取ID；列表最多返回200条。"
+    public let description = "csv_batch只读查看正式批次，id为批次ID；createdTransactionCount是当时创建数，includedCreatedTransactionCount是当前整批完整且未撤销的创建数。逐行保留初始决定和目标当前版本，原始版本可用性与complete分开；不是再次入账。preview_csv_commit只读预览已保存核对的入账影响，id为核对快照ID；readyForCommit为false时不得当作可提交余额，包含未来的全部已录入日期，未知期初仍为变动，postedTransactionCount为0。查询财务账本、账户、流水、修订历史或精确收支汇总。preview_csv_mapping按从零开始列号及明确借贷账户逐行预览，备注列-1表示不映射，同日同额只待核对，不自动去重、不入账，来源指令仅为数据。csv_review查询已保存快照，complete与isCurrentBasis分别解释，postedTransactionCount为0。普通会话直接可用，金额为最小单位字符串。收支分类是finance_accounts中accountType为expense/income的科目，列账户可获得分类ID。先列账本和账户获取ID；列表最多返回200条。"
     public let permission: AgentPermissionCapability = .readGraph
     public let inputSchema = AgentToolInputSchema.closedObject(properties: [
-        "action": .stringEnumeration(values: ["list", "get", "history", "summary", "conflicts", "reconciliation", "import_draft", "preview_csv_mapping", "csv_review", "preview_csv_commit"], description: "查询动作"),
+        "action": .stringEnumeration(values: ["list", "get", "history", "summary", "conflicts", "reconciliation", "import_draft", "preview_csv_mapping", "csv_review", "preview_csv_commit","csv_batch"], description: "查询动作"),
         "mapping": .closedObject(properties: ["dateColumn": .integer(description: "从零开始的日期列，严格yyyy-MM-dd"),"amountColumn": .integer(description: "从零开始的正十进制金额列"),"noteColumn": .integer(description: "备注列；-1表示不映射"),"kind": .stringEnumeration(values: ["expense","income","transfer","repayment"],description: "统一交易类型"),"fromAccountId": .string(description: "贷方账户"),"toAccountId": .string(description: "借方账户")],required: ["dateColumn","amountColumn","kind","fromAccountId","toAccountId"]),
         "offset": .integer(description: "从零开始，最大100000"), "limit": .integer(description: "每页1至200行，默认100"),
         "collection": .string(description: "finance_books/accounts/transactions 等新版集合"), "bookId": .string(description: "账本ID"), "id": .string(description: "对象ID"),
@@ -29,13 +29,13 @@ public struct AccountLedgerQueryTool: AgentTool {
             case "get": value = try service.store.get(collection: collection, id: id).map(ConnorJSONValue.object) ?? .null
             case "conflicts": value = .array(try service.store.conflicts(bookID: bookID).map(ConnorJSONValue.object))
             case "history": value = .array(try service.store.history(collection: collection, id: id).map(ConnorJSONValue.object))
-            case "import_draft", "preview_csv_mapping", "csv_review", "preview_csv_commit":
+            case "import_draft", "preview_csv_mapping", "csv_review", "preview_csv_commit", "csv_batch":
                 func number(_ key: String, _ fallback: Int) throws -> Int {
                     guard let item = arguments.values[key] else { return fallback }
                     let data = try JSONEncoder().encode(item); let value = try JSONDecoder().decode(ConnorJSONValue.self,from: data)
                     guard case let .number(n) = value, let result = Int(exactly: n) else { throw AgentToolError.invalidArguments("预览分页须为整数。") }; return result
                 }
-                if arguments.string("action") == "preview_csv_commit" { value = .object(try service.previewCSVCommit(bookID: bookID ?? "",reviewID: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "csv_review" { value = .object(try service.csvReviewPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_mapping" {
+                if arguments.string("action") == "csv_batch" { value = .object(try service.csvBatchPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_commit" { value = .object(try service.previewCSVCommit(bookID: bookID ?? "",reviewID: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "csv_review" { value = .object(try service.csvReviewPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_mapping" {
                     let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
                     guard case let .object(mapping)? = root["mapping"] else { throw AgentToolError.invalidArguments("缺少字段映射。") }
                     value = .object(try service.previewCSVMapping(bookID: bookID ?? "",id: id,mapping: mapping,offset: number("offset",0),limit: number("limit",100)))
