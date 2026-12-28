@@ -21,6 +21,8 @@ private enum ReminderUI {
     @State private var dirty = false
     @State private var posting = false
     @State private var failure: String?
+    @State private var notificationAllowed = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var generation = 0
     @State private var pending: ReminderUI.Record?
     @State private var requests: [String: String] = [:]
@@ -38,13 +40,15 @@ private enum ReminderUI {
             if let plan { Text("提前 \(AccountLedgerImportDraft.integer(plan,"leadDays") ?? 0) 天开始核对本期计划。") }
             Text("通知正文不显示金额、账户或备注。提醒只帮你核对，不自动付款或记账。配置启用不表示已经通知；实际投递还会核对当前归属、同步和系统通知权限。")
             if snapshot["hasVersionConflicts"] == .bool(true) { Text("提醒、计划或账本有版本争议，请先在待核对中处理。") }
+            Text(notificationAllowed ? "系统通知已允许；应用运行并完成普通同步后才尝试投递。" : "系统通知尚未允许，不影响手工记账和本期核对。可在系统设置的通知页面允许康纳同学。")
+            Button { Task { do { _ = try await AccountLedgerNotificationCoordinator.requestPermission(); notificationAllowed = await AccountLedgerNotificationCoordinator.notificationAllowed(); NotificationCenter.default.post(name: AccountLedgerRuntime.didChange,object: model.runtime) } catch { failure = "暂时无法申请系统通知权限，请检查系统通知设置。" } } } label: { Text("允许系统通知").frame(minHeight: ReminderUI.height) }
             TextField("补提醒天数0–365",text: Binding(get: { days },set: { days = $0; dirty = true })).textFieldStyle(.roundedBorder).frame(minHeight: ReminderUI.height).disabled(snapshot.isEmpty)
             Button { prepare(true) } label: { Text("由本机负责并启用").frame(minHeight: ReminderUI.height) }.disabled(device["available"] != .bool(true) || plan == nil)
             Button { prepare(false) } label: { Text("停用此计划提醒").frame(minHeight: ReminderUI.height) }.disabled(reminder == nil)
             Button { Task { await load(discard: true) } } label: { Text("放弃未保存设置并重新读取").frame(minHeight: ReminderUI.height) }
             if let failure { Text(failure).foregroundStyle(.red) }
-        }.disabled(posting).font(.system(size: 14)).task(id: model.dataRevision) { await load() }.onDisappear { generation &+= 1; pending = nil }
-        .confirmationDialog("保存提醒设置？",isPresented: Binding(get: { pending != nil },set: { if !$0 { pending = nil } })) { if let c = pending { Button("确认保存") { Task { await save(c) } } }; Button("返回",role: .cancel) {} } message: { Text("只变更提醒设置；保留本期核对和全部资金流水。已投递的通知仍保留，后续按当前归属核对。") }
+        }.task { notificationAllowed = await AccountLedgerNotificationCoordinator.notificationAllowed() }.onChange(of: scenePhase) { phase in if phase == .active { Task { notificationAllowed = await AccountLedgerNotificationCoordinator.notificationAllowed() } } }.disabled(posting).font(.system(size: 14)).task(id: model.dataRevision) { await load() }.onDisappear { generation &+= 1; pending = nil }
+        .confirmationDialog("保存提醒设置？",isPresented: Binding(get: { pending != nil },set: { if !$0 { pending = nil } })) { if let c = pending { Button("确认保存") { Task { await save(c) } } }; Button("返回",role: .cancel) {} } message: { Text("只变更提醒设置；保留本期核对和全部资金流水。本机将尽力移除不再有效的财务通知，已经显示的通知可能无法收回。后续按当前归属核对。") }
     }
     private func load(discard: Bool = false) async {
         guard current, !posting else { return }; generation &+= 1; let expected = generation; let service = model.runtime.service; let owner = owner; let book = book; let schedule = schedule

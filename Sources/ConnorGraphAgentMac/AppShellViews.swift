@@ -291,6 +291,9 @@ struct AppShellView: View {
         .onDisappear {
             removeTopSearchKeyMonitor()
         }
+        .onReceive(AccountLedgerNotificationInbox.shared.$pendingURL) { raw in
+            guard let raw, let url = URL(string: raw) else { return }; graph.chatActions.workspace.openDeepLink(url)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .connorSessionNotificationActivated)) { notification in
             guard let sessionID = notification.userInfo?["sessionID"] as? String else { return }
             sendCommand(.openSessionNotification(sessionID))

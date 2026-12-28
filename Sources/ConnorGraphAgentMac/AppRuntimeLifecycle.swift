@@ -517,6 +517,13 @@ final class AppRuntimeLifecycle {
     }
 
     func openDeepLink(_ url: URL) {
+        if url.scheme == "connor", url.host == "open", url.path == "/ledger" {
+            let raw = url.absoluteString
+            guard let target = AccountLedgerNotificationLink.parse(url) else { AccountLedgerNotificationInbox.shared.consume(raw); return }
+            guard let ledger = graph.ledger else { if AccountLedgerNotificationInbox.shared.pendingURL != raw { AccountLedgerNotificationInbox.shared.offer(raw) }; return }
+            Task { let opened = await ledger.openNotification(target); if opened { navigate(to: .ledger) }; AccountLedgerNotificationInbox.shared.consume(raw) }
+            return
+        }
         do {
             let resolution = try ConnorDeepLinkNavigator().resolve(url)
             navigate(to: resolution.item)

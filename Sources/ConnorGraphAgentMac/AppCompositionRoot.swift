@@ -25,6 +25,8 @@ final class AppCompositionRoot: ObservableObject {
     private var coreOutcome: CoreOutcome?
     private var imIdentityCancellable: AnyCancellable?
     private var ledgerIdentityCancellable: AnyCancellable?
+    private var ledgerNotificationCoordinator: AccountLedgerNotificationCoordinator?
+    private var ledgerNotificationIdentityCancellable: AnyCancellable?
 
     private init(
         runtime: AppRuntimeLifecycle,
@@ -196,6 +198,7 @@ final class AppCompositionRoot: ObservableObject {
     /// the feature model on the runtime's graph. Mirrors the Android container
     /// wiring for `ImMessageCenter`.
     private func bindLedgerIdentity(paths: AppStoragePaths, graph: AppFeatureGraph) throws {
+        ledgerNotificationCoordinator?.stop()
         let ledger = try AccountLedgerRuntime.shared(paths: paths)
         ledger.setReminderDeviceID(identityStore.syncDeviceID)
         graph.ledger = AccountLedgerFeatureModel(runtime: ledger)
@@ -205,6 +208,10 @@ final class AppCompositionRoot: ObservableObject {
                 ledger.setScope(AccountSyncScope.key(server: self.identityStore.accountSyncOrigin, userID: String(user.id)), sessionStamp: String(generation), available: !deleting)
             } else { ledger.setScope("local", sessionStamp: String(generation), available: !deleting && state != .restoring) }
         }
+        let coordinator = AccountLedgerNotificationCoordinator(runtime: ledger,identity: identityStore)
+        ledgerNotificationCoordinator = coordinator
+        ledgerNotificationIdentityCancellable = identityStore.$isDeviceSyncEnabled.sink { [weak coordinator] _ in Task { await coordinator?.refresh() } }
+        AccountLedgerNotificationInbox.shared.replay()
     }
 
     private func installImFeature(

@@ -74,6 +74,15 @@ private struct AccountLedgerSnapshot: Sendable {
         guard runtime.contextStamp == dataScope, AccountLedgerContract.text(tx,"bookId") == selectedBookID else { return false }
         return (try? AccountLedgerAdjustment.canDiscard(tx,accounts: accounts,transactions: transactions,conflicts: conflicts)) ?? false
     }
+    public func openNotification(_ target: AccountLedgerNotificationLink) async -> Bool {
+        guard runtime.scope == target.accountScope else { return false }; let scope = runtime.contextStamp; let service = runtime.service; generation &+= 1; let expected = generation
+        do {
+            let valid = try await Task.detached(priority: .userInitiated) { try service.store.inContext(expected: scope) { try service.store.transaction {
+                guard service.store.scope == target.accountScope, let n = try service.store.get(collection: "finance_plans",id: target.noticeID), let p = try service.store.get(collection: "finance_plans",id: target.scheduleID) else { return false }; return AccountLedgerContract.text(n,"kind") == "schedule_notice" && AccountLedgerContract.text(n,"bookId") == target.bookID && AccountLedgerContract.text(n,"scheduleId") == target.scheduleID && AccountLedgerContract.text(n,"dueDate") == target.dueDate && AccountLedgerContract.text(p,"kind") == "schedule" && AccountLedgerContract.text(p,"bookId") == target.bookID
+            } } }.value
+            guard valid, runtime.contextStamp == scope, generation == expected else { return false }; loadedScope = scope; selectBook(target.bookID); showSchedule(target.scheduleID); selectedOccurrenceDate = target.dueDate; detailActive = true; return true
+        } catch { if runtime.contextStamp == scope { errorMessage = "这项提醒的账号或计划资料已变化，请从财务入口重新查看。" }; return false }
+    }
     public func showSchedule(_ id: String) { scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = id; selectedBudgetID = nil; selectedBudgetContribution = nil; section = "周期计划"; listSection = "周期计划"; form = ""; detailActive = true; reload() }
     public func showBudget(_ id: String) { selectedBudgetID = id; selectedBudgetContribution = nil; section = "分类预算"; listSection = "分类预算"; form = ""; detailActive = true; reload() }
     public func showIdentityPlan(_ id: String) { selectedIdentityPlanID = id; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; section = "导入草稿"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }

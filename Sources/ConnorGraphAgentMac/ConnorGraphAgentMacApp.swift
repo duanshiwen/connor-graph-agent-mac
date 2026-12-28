@@ -284,13 +284,14 @@ private final class ConnorApplicationDelegate: NSObject, NSApplicationDelegate, 
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
+        let ledgerURL = userInfo["ledgerURL"] as? String
         let sessionID = userInfo["sessionID"] as? String
         let imConversationID = userInfo["imConversationID"] as? String
         let openContacts = userInfo["openContacts"] as? String == "true"
         DispatchQueue.main.async {
             NSApp.activate(ignoringOtherApps: true)
             self.orderExistingMainWindowToFront()
-            if let sessionID {
+            if let ledgerURL { AccountLedgerNotificationInbox.shared.offer(ledgerURL) } else if let sessionID {
                 NotificationCenter.default.post(
                     name: .connorSessionNotificationActivated,
                     object: nil,
