@@ -2,6 +2,20 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    @discardableResult public func withdrawCSVBatch(bookID: String, sourceID: String, expectedBasis: String, reason: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try store.transaction {
+            guard !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, requestID.utf16.count <= 128, !requestID.contains("\0") else { throw AccountLedgerError.invalid("缺少稳定请求标识。") }
+            if let receipt = try store.csvWithdrawalReceipt(bookID: bookID,sourceID: sourceID,basis: expectedBasis,reason: reason,requestID: requestID) { return receipt }
+            let preview = try previewCSVWithdrawal(bookID: bookID,id: sourceID)
+            guard preview["readyForWithdrawal"] == .bool(true), text(preview,"basis") == expectedBasis else { throw AccountLedgerError.invalid("撤回依据已变化或来源未齐备，请重新预览。") }
+            guard let source = try store.get(collection: "finance_batches",id: sourceID) else { throw AccountLedgerError.invalid("正式批次尚未到达。") }
+            let sources = try store.list(collection: "finance_sources",bookID: bookID); let rows = sources.filter { self.text($0,"kind") == "csv_commit_row" && self.text($0,"batchId") == sourceID }
+            let plan = try AccountLedgerCSVWithdrawal.build(book: book(bookID),sourceBatch: source,sourceRows: rows,transactions: store.list(collection: "finance_transactions",bookID: bookID),basis: expectedBasis,reason: reason,requestID: requestID)
+            try store.insertCSVWithdrawal(plan,requestID: requestID)
+            let admission = try AccountLedgerCSVWithdrawalAdmission.evaluate(book: bookID,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),batches: store.list(collection: "finance_batches",bookID: bookID),sources: store.list(collection: "finance_sources",bookID: bookID),conflicts: store.conflicts(bookID: bookID))
+            guard admission.readyBatches.contains(text(plan.root,"id")) else { throw AccountLedgerError.invalid("冲销组完整性复核未通过，整批撤回已回滚。") }; return plan.root
+        } }
+    }
     public func previewCSVWithdrawal(bookID: String, id: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
         try store.inContext { try store.transaction {
             guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("正式批次尚未到达。") }
