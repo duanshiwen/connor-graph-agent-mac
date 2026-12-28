@@ -73,14 +73,16 @@ private let ledgerOperationHeight: CGFloat = 48
     }
     private var importDraftList: some View {
         VStack(alignment: .leading,spacing: 8) {
-            Button("选择文件生成草稿") { model.selectedBatchID = nil; model.selectedReviewID = nil; model.selectedDraftID = nil; model.form = "csv-draft"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
+            Button("选择文件生成草稿") { model.selectedIdentityPlanID = nil; model.selectedBatchID = nil; model.selectedReviewID = nil; model.selectedDraftID = nil; model.form = "csv-draft"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
             Text("已保存核对决定").font(.headline)
             ForEach(Array(model.reviews.prefix(200)),id: \.ledgerID) { review in Button { model.showReview(ledgerText(review,"id")) } label: { Text(AccountLedgerReviewUI.time(ledgerText(review,"recordedAt")) + " · " + AccountLedgerReviewUI.counts(review)).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
+            Text("身份核对快照 · 不入账").font(.headline)
+            ForEach(Array(model.identityPlans.prefix(200)),id: \.ledgerID) { plan in Button { model.showIdentityPlan(ledgerText(plan,"id")) } label: { Text(AccountLedgerReviewUI.time(ledgerText(plan,"recordedAt")) + " · " + AccountLedgerIdentityPlanUI.counts(plan)).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
             Text("正式入账批次").font(.headline)
             ForEach(Array(model.batches.prefix(200)),id: \.ledgerID) { batch in Button { model.showBatch(ledgerText(batch,"id")) } label: { Text(AccountLedgerReviewUI.time(ledgerText(batch,"recordedAt")) + " · " + ledgerText(batch,"sourceName") + " · " + AccountLedgerBatchUI.counts(batch)).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
             Text("原始草稿").font(.headline)
             ForEach(Array(model.drafts.prefix(200)),id: \.ledgerID) { draft in Button { model.showDraft(ledgerText(draft,"id")) } label: { Text(ledgerText(draft,"sourceName") + " · " + ledgerJSON(draft["rowCount"]) + " 行 · 草稿").frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
-            if model.drafts.isEmpty && model.reviews.isEmpty && model.batches.isEmpty { Text("还没有导入草稿。可先读取 UTF-8 的 CSV 或分隔文本，再核对原始行。") }
+            if model.drafts.isEmpty && model.reviews.isEmpty && model.identityPlans.isEmpty && model.batches.isEmpty { Text("还没有导入草稿。可先读取 UTF-8 的 CSV 或分隔文本，再核对原始行。") }
         }
     }
     private var conflictList: some View {
@@ -134,7 +136,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 Text(ledgerText(model.selectedBook,"name") + " · " + model.section).font(.title2)
                 if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
                 switch model.section {
-                case "导入草稿": if let id = model.selectedBatchID { AccountLedgerCSVBatchDetailView(model: model,id: id).id("batch|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else if let id = model.selectedReviewID { AccountLedgerCSVReviewDetailView(model: model,id: id).id("review|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else if let id = model.selectedDraftID { AccountLedgerCSVDraftDetail(model: model,id: id).id("draft|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择导入列表中的一项查看草稿。") }
+                case "导入草稿": if let id = model.selectedIdentityPlanID { AccountLedgerCSVIdentityPlanDetailView(model: model,id: id).id("identity-plan|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else if let id = model.selectedBatchID { AccountLedgerCSVBatchDetailView(model: model,id: id).id("batch|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else if let id = model.selectedReviewID { AccountLedgerCSVReviewDetailView(model: model,id: id).id("review|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else if let id = model.selectedDraftID { AccountLedgerCSVDraftDetail(model: model,id: id).id("draft|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择导入列表中的一项查看草稿。") }
                 case "流水": transactionContent
                 case "账户": accountContent
                 case "收支分类": categoryContent

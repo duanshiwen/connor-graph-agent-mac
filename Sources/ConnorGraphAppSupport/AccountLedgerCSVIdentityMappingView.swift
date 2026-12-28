@@ -17,6 +17,7 @@ import SwiftUI
     let onBack: () -> Void
     private let owner: String
     private let book: String
+    private let originPlanID: String?
     @State private var platform = ""
     @State private var sourceAccount = ""
     @State private var eventType = ""
@@ -29,17 +30,27 @@ import SwiftUI
     @State private var busy = false
     @State private var generation = 0
     @State private var failure: String?
-    init(model: AccountLedgerFeatureModel, root: Record, onBack: @escaping () -> Void) { self.model = model; self.root = root; self.onBack = onBack; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
+    @State private var savedPlan: Record?
+    @State private var posting = false
+    @State private var saveRequest = UUID().uuidString
+    @State private var requestBasis = ""
+    init(model: AccountLedgerFeatureModel, root: Record, initial: Record? = nil, originPlanID: String? = nil, onBack: @escaping () -> Void) { self.model = model; self.root = root; self.onBack = onBack; self.originPlanID = originPlanID; owner = model.runtime.contextStamp; book = model.selectedBookID ?? ""; _platform = State(initialValue: AccountLedgerContract.text(initial ?? [:],"platform")); _sourceAccount = State(initialValue: AccountLedgerContract.text(initial ?? [:],"sourceAccount")); _eventType = State(initialValue: AccountLedgerContract.text(initial ?? [:],"eventType")); _column = State(initialValue: AccountLedgerImportDraft.integer(initial ?? [:],"transactionIdColumn") ?? -1) }
     private var height: CGFloat { AccountLedgerWithdrawalUI.height }
     private func text(_ v: Record,_ k: String) -> String { AccountLedgerContract.text(v,k) }
-    private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedReviewID == text(root,"id") && model.section == "导入草稿" && model.form.isEmpty && model.detailActive }
+    private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && (originPlanID.map { model.selectedIdentityPlanID == $0 } ?? (model.selectedReviewID == text(root,"id"))) && model.section == "导入草稿" && model.form.isEmpty && model.detailActive }
     var body: some View {
-        ScrollView { VStack(alignment: .leading,spacing: 12) {
-            Button(packet == nil ? "← 返回核对快照" : "← 返回来源映射") { generation &+= 1; busy = false; failure = nil; if packet != nil { packet = nil; offset = 0 } else { onBack() } }.frame(minHeight: height)
-            Text("核对交易号与来源").font(.title2); Text("仅核对资料，不保存身份、不创建流水。当前正式入账仍沿用原核对决定，不会自动使用这份强身份预览。")
+        Group {
+        if !current { Text("页面或账本已变化，请返回后重新打开。").font(.system(size: 14)) }
+        else if let savedPlan { let savedID = text(savedPlan,"id"); AccountLedgerCSVIdentityPlanDetailView(model: model,id: savedID,receipt: savedPlan,onBack: { self.savedPlan = nil },onResume: { review,config in
+            guard text(review,"id") == text(root,"id") else { self.savedPlan = nil; failure = "原核对引用已变化，请从当前快照重新打开。"; return }; generation &+= 1; self.savedPlan = nil; packet = nil; mapping = nil; platform = text(config,"platform"); sourceAccount = text(config,"sourceAccount"); eventType = text(config,"eventType"); column = AccountLedgerImportDraft.integer(config,"transactionIdColumn") ?? -1; saveRequest = UUID().uuidString; requestBasis = ""; offset = 0; busy = false
+        },routeCurrent: { current && self.savedPlan.map { text($0,"id") } == savedID }) }
+        else { ScrollView { VStack(alignment: .leading,spacing: 12) {
+            Button(packet != nil ? "← 返回来源映射" : originPlanID == nil ? "← 返回核对快照" : "← 返回身份快照") { generation &+= 1; busy = false; posting = false; failure = nil; if packet != nil { packet = nil; offset = 0 } else { onBack() } }.frame(minHeight: height)
+            Text("核对交易号与来源").font(.title2); Text("仅核对资料；可另存身份快照，不创建流水，也不授权入账。当前正式入账仍沿用原核对决定，不会自动使用这份强身份预览。")
             if let packet { previewView(packet) } else { formView }
             if busy { Text("正在核对…") }; if let failure { Text(failure).foregroundStyle(.red) }
-        }.font(.system(size: 14)).frame(maxWidth: .infinity,alignment: .leading) }.task { await loadHeaders() }.onDisappear { generation &+= 1 }.onChange(of: model.dataRevision) { _,_ in generation &+= 1; busy = false; packet = nil; Task { await loadHeaders() } }
+        }.font(.system(size: 14)).frame(maxWidth: .infinity,alignment: .leading) } }
+        }.task { await loadHeaders() }.onDisappear { generation &+= 1; busy = false; posting = false }.onChange(of: model.dataRevision) { _,_ in if !posting && savedPlan == nil { generation &+= 1; busy = false; packet = nil; Task { await loadHeaders() } } }
     }
     @ViewBuilder private var formView: some View {
         Text("从已有原始单元格提取交易号，保留前导零与原文。平台账户是来源身份，不是本机资金账户；同日同额不能据此合并。")
@@ -59,7 +70,7 @@ import SwiftUI
             if row["amountMinor"] != nil && !currency.isEmpty { Text("账单：" + text(row,"businessDate") + " · " + ledgerMoney(text(row,"amountMinor"),currency) + " " + currency) }
             if !text(row,"transactionId").isEmpty { Text("已有流水：" + text(row,"transactionBusinessDate") + " · " + text(row,"transactionId")).textSelection(.enabled) }
         }
-        if let mapping { if offset > 0 { Button("上一页") { Task { await preview(mapping,max(0,offset - 20)) } }.frame(minHeight: height).disabled(busy) }; if value["hasMore"] == .bool(true) { Button("下一页") { Task { await preview(mapping,offset + 20) } }.frame(minHeight: height).disabled(busy) }; Button("刷新身份核对") { Task { await preview(mapping,offset) } }.frame(minHeight: height).disabled(busy) }
+        if let mapping { Button("保存身份核对快照（不入账）") { Task { await save(mapping,value) } }.frame(minHeight: height).disabled(busy || value["readyForIdentityPlan"] != .bool(true)); if value["readyForIdentityPlan"] != .bool(true) { Text("核对成员、来源或依据尚不能保存，请返回处理后重新预览。") }; if offset > 0 { Button("上一页") { Task { await preview(mapping,max(0,offset - 20)) } }.frame(minHeight: height).disabled(busy) }; if value["hasMore"] == .bool(true) { Button("下一页") { Task { await preview(mapping,offset + 20) } }.frame(minHeight: height).disabled(busy) }; Button("刷新身份核对") { Task { await preview(mapping,offset) } }.frame(minHeight: height).disabled(busy) }
     }
     private func loadHeaders() async {
         guard current else { return }; generation &+= 1; let expected = generation; let service = model.runtime.service; let owner = owner; let book = book; let draftID = text(root,"draftId")
@@ -71,7 +82,13 @@ import SwiftUI
         guard current, !busy else { return }; generation &+= 1; let expected = generation; busy = true; failure = nil; defer { if generation == expected { busy = false } }
         let service = model.runtime.service; let owner = owner; let book = book; let id = text(root,"id")
         do { let value = try await Task.detached { try service.store.inContext(expected: owner) { try service.previewCSVIdentityMapping(bookID: book,reviewID: id,mapping: config,offset: start,limit: 20) } }.value
-            guard !Task.isCancelled, current, generation == expected else { return }; mapping = config; packet = value; offset = start
+            guard !Task.isCancelled, current, generation == expected else { return }; let basis = text(value,"basis"); if requestBasis != basis { saveRequest = UUID().uuidString; requestBasis = basis }; mapping = config; packet = value; offset = start
+        } catch { if current, generation == expected { failure = error.localizedDescription } }
+    }
+    private func save(_ config: Record,_ preview: Record) async {
+        guard current, !busy, preview["readyForIdentityPlan"] == .bool(true) else { return }; generation &+= 1; let expected = generation; busy = true; posting = true; failure = nil; defer { if generation == expected { busy = false; posting = false } }; let service = model.runtime.service; let owner = owner; let book = book; let id = text(root,"id"); let basis = text(preview,"basis"); let request = saveRequest
+        do { let receipt = try await Task.detached { try Task.checkCancellation(); return try service.store.inContext(expected: owner) { try Task.checkCancellation(); return try service.saveCSVIdentityPlan(bookID: book,reviewID: id,mapping: config,expectedBasis: basis,requestID: request) } }.value
+            guard !Task.isCancelled, current, generation == expected else { return }; savedPlan = receipt; model.reload()
         } catch { if current, generation == expected { failure = error.localizedDescription } }
     }
 }
