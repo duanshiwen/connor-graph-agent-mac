@@ -1,0 +1,2321 @@
+{
+  "contract": "schedule-reminder-preview-v1",
+  "notificationTitle": "康纳同学",
+  "notificationBody": "有一项财务计划需要核对。打开财务查看详情。",
+  "cases": [
+    {
+      "name": "lead_boundary_pending",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 1
+    },
+    {
+      "name": "before_lead_window",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-27",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 0,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "catch_up_within_seven_days",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-02-05",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 1
+    },
+    {
+      "name": "expired_catch_up_window",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-02-08",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 0,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "permission_denied",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": false,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "sync_unconfirmed",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": false,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "owned_by_another_device",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_android",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "disabled_route",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": false,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": false,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "paused_plan",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "paused_plan",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "paused",
+              "parentRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "matched_full_amount",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            },
+            {
+              "schemaVersion": 2,
+              "id": "occurrence_a7743af267d53fce6d6203c9",
+              "bookId": "book",
+              "revisionId": "rev_occurrence_9bed7aa63bce0ffc08769b0f",
+              "kind": "schedule_occurrence",
+              "occurrenceVersion": 1,
+              "occurrenceKey": "a7743af267d53fce6d6203c99206eec9db5ea01805073da1b02ffe9c3d5a2c09",
+              "creationKey": "9bed7aa63bce0ffc08769b0f481cf0d0b28fa86296e339c606422c55fea73332",
+              "occurrenceRevisionId": "rev_occurrence_9bed7aa63bce0ffc08769b0f",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "dueDate": "2026-01-31",
+              "state": "matched",
+              "reason": "明确核对本期计划",
+              "links": [
+                {
+                  "transactionId": "tx",
+                  "transactionRevisionId": "tx_revision",
+                  "amountMinor": "5000"
+                }
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "matched_partial_amount",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            },
+            {
+              "schemaVersion": 2,
+              "id": "occurrence_a7743af267d53fce6d6203c9",
+              "bookId": "book",
+              "revisionId": "rev_occurrence_8df2bf8ccce2f07aa780e311",
+              "kind": "schedule_occurrence",
+              "occurrenceVersion": 1,
+              "occurrenceKey": "a7743af267d53fce6d6203c99206eec9db5ea01805073da1b02ffe9c3d5a2c09",
+              "creationKey": "8df2bf8ccce2f07aa780e3118cf13a7e0859c0c8af569806b7b194110b2ca147",
+              "occurrenceRevisionId": "rev_occurrence_8df2bf8ccce2f07aa780e311",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "dueDate": "2026-01-31",
+              "state": "matched",
+              "reason": "明确核对本期计划",
+              "links": [
+                {
+                  "transactionId": "tx",
+                  "transactionRevisionId": "tx_revision",
+                  "amountMinor": "2500"
+                }
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 1
+    },
+    {
+      "name": "explicitly_skipped",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            },
+            {
+              "schemaVersion": 2,
+              "id": "occurrence_a7743af267d53fce6d6203c9",
+              "bookId": "book",
+              "revisionId": "rev_occurrence_ccae8d588b052acd1317be22",
+              "kind": "schedule_occurrence",
+              "occurrenceVersion": 1,
+              "occurrenceKey": "a7743af267d53fce6d6203c99206eec9db5ea01805073da1b02ffe9c3d5a2c09",
+              "creationKey": "ccae8d588b052acd1317be226009b40b2f958193fc4d2f3997a85efe414ae6e4",
+              "occurrenceRevisionId": "rev_occurrence_ccae8d588b052acd1317be22",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "dueDate": "2026-01-31",
+              "state": "skipped",
+              "reason": "明确核对本期计划",
+              "links": []
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "changed_actual_source",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            },
+            {
+              "schemaVersion": 2,
+              "id": "occurrence_a7743af267d53fce6d6203c9",
+              "bookId": "book",
+              "revisionId": "rev_occurrence_6ab8a936f17dd0acb4c44f94",
+              "kind": "schedule_occurrence",
+              "occurrenceVersion": 1,
+              "occurrenceKey": "a7743af267d53fce6d6203c99206eec9db5ea01805073da1b02ffe9c3d5a2c09",
+              "creationKey": "6ab8a936f17dd0acb4c44f94c8ac20b6303d473b31636e3bd87370a62ec3ab25",
+              "occurrenceRevisionId": "rev_occurrence_6ab8a936f17dd0acb4c44f94",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "dueDate": "2026-01-31",
+              "state": "matched",
+              "reason": "明确核对本期计划",
+              "links": [
+                {
+                  "transactionId": "tx",
+                  "transactionRevisionId": "tx_revision",
+                  "amountMinor": "2500"
+                }
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "source_changed",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ],
+              "parentRevisionId": "tx_revision"
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "future_offline_contender_blocks_current_notice",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            },
+            {
+              "schemaVersion": 2,
+              "id": "occurrence_a7743af267d53fce6d6203c9",
+              "bookId": "book",
+              "revisionId": "rev_occurrence_d118ab731550c3ffde1921f0",
+              "kind": "schedule_occurrence",
+              "occurrenceVersion": 1,
+              "occurrenceKey": "a7743af267d53fce6d6203c99206eec9db5ea01805073da1b02ffe9c3d5a2c09",
+              "creationKey": "d118ab731550c3ffde1921f0b5076c880772910bef08d3a79042c77f6740af87",
+              "occurrenceRevisionId": "rev_occurrence_d118ab731550c3ffde1921f0",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "dueDate": "2026-01-31",
+              "state": "matched",
+              "reason": "明确核对本期计划",
+              "links": [
+                {
+                  "transactionId": "tx",
+                  "transactionRevisionId": "tx_revision",
+                  "amountMinor": "3000"
+                }
+              ]
+            },
+            {
+              "schemaVersion": 2,
+              "id": "occurrence_379c31c69017b4aca6168d72",
+              "bookId": "book",
+              "revisionId": "rev_occurrence_556287973809ea47e265609d",
+              "kind": "schedule_occurrence",
+              "occurrenceVersion": 1,
+              "occurrenceKey": "379c31c69017b4aca6168d72b751f219482a13b7d366a798e10aa8ed9d41d482",
+              "creationKey": "556287973809ea47e265609d675175c29aacabf89d7587a06ece382f25909961",
+              "occurrenceRevisionId": "rev_occurrence_556287973809ea47e265609d",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "dueDate": "2026-02-28",
+              "state": "matched",
+              "reason": "明确核对本期计划",
+              "links": [
+                {
+                  "transactionId": "tx",
+                  "transactionRevisionId": "tx_revision",
+                  "amountMinor": "2500"
+                }
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "route_version_dispute",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "2026-01-31",
+              "untilExclusive": "2026-05-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": [
+            {
+              "collection": "finance_plans",
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "version": 2
+            }
+          ]
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "plan_not_received",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "2026-01-28",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 0,
+      "expectedEligibleCount": 0
+    },
+    {
+      "name": "final_calendar_day",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "9999-12-31",
+              "untilExclusive": "10000-01-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 3,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "9999-12-31",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 0,
+        "limit": 100
+      },
+      "expectedTotalCandidateCount": 1,
+      "expectedEligibleCount": 1
+    },
+    {
+      "name": "first_year_clips_and_counts_before_paging",
+      "input": {
+        "snapshot": {
+          "book": {
+            "schemaVersion": 2,
+            "id": "book",
+            "bookId": "book",
+            "revisionId": "book_revision",
+            "name": "个人",
+            "currency": "CNY",
+            "timeZone": "Asia/Shanghai"
+          },
+          "plans": [
+            {
+              "schemaVersion": 2,
+              "id": "schedule_0831c21fd53fcaad7d195da2",
+              "bookId": "book",
+              "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "kind": "schedule",
+              "scheduleVersion": 1,
+              "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+              "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+              "name": "月末订阅",
+              "currency": "CNY",
+              "scheduleType": "subscription",
+              "fromAccountId": "cash",
+              "toAccountId": "expense",
+              "startDate": "0001-01-31",
+              "untilExclusive": "0002-01-01",
+              "anchorDay": 31,
+              "intervalMonths": 1,
+              "leadDays": 365,
+              "expectedMinor": "5000",
+              "status": "active"
+            },
+            {
+              "schemaVersion": 2,
+              "id": "reminder_e1c5f822ed40f01c30058a71",
+              "bookId": "book",
+              "revisionId": "rev_reminder_15d135137ab29479865abad7",
+              "kind": "schedule_reminder",
+              "reminderVersion": 1,
+              "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+              "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+              "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+              "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+              "deviceId": "device_windows",
+              "enabled": true,
+              "catchUpDays": 7
+            }
+          ],
+          "accounts": [
+            {
+              "schemaVersion": 2,
+              "id": "cash",
+              "bookId": "book",
+              "revisionId": "cash_revision",
+              "name": "现金",
+              "accountType": "asset",
+              "openingKnown": false
+            },
+            {
+              "schemaVersion": 2,
+              "id": "expense",
+              "bookId": "book",
+              "revisionId": "expense_revision",
+              "name": "餐饮",
+              "accountType": "expense",
+              "openingKnown": true
+            }
+          ],
+          "transactions": [
+            {
+              "schemaVersion": 2,
+              "id": "tx",
+              "bookId": "book",
+              "revisionId": "tx_revision",
+              "kind": "expense",
+              "businessDate": "2026-01-01",
+              "note": "原消费",
+              "entries": [
+                {
+                  "accountId": "expense",
+                  "amountMinor": "5000"
+                },
+                {
+                  "accountId": "cash",
+                  "amountMinor": "-5000"
+                }
+              ]
+            }
+          ],
+          "batches": [],
+          "sources": [],
+          "conflicts": []
+        },
+        "reminder": {
+          "schemaVersion": 2,
+          "id": "reminder_e1c5f822ed40f01c30058a71",
+          "bookId": "book",
+          "revisionId": "rev_reminder_15d135137ab29479865abad7",
+          "kind": "schedule_reminder",
+          "reminderVersion": 1,
+          "reminderKey": "e1c5f822ed40f01c30058a7157f5d1625734fbe4151805828d999cdbca31b711",
+          "creationKey": "15d135137ab29479865abad76f194243340d91209924230e2ecd36e6fbca81f6",
+          "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+          "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+          "deviceId": "device_windows",
+          "enabled": true,
+          "catchUpDays": 7
+        },
+        "today": "0001-01-01",
+        "deviceId": "device_windows",
+        "notificationAllowed": true,
+        "syncConfirmed": true,
+        "offset": 1,
+        "limit": 1
+      },
+      "expectedTotalCandidateCount": 12,
+      "expectedEligibleCount": 12
+    }
+  ]
+}
