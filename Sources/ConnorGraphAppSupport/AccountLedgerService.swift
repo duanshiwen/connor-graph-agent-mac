@@ -200,7 +200,8 @@ public final class AccountLedgerService: @unchecked Sendable {
         }
     }
     public let store: AccountLedgerStore
-    public init(store: AccountLedgerStore) { self.store = store }
+    let reminderDeviceIDProvider: @Sendable () -> String
+    public init(store: AccountLedgerStore,reminderDeviceID: @escaping @Sendable () -> String = { "" }) { self.store = store; reminderDeviceIDProvider = reminderDeviceID }
     private func text(_ value: [String: ConnorJSONValue], _ key: String) -> String { AccountLedgerContract.text(value, key) }
     private func flag(_ value: [String: ConnorJSONValue], _ key: String) -> Bool { value[key] == .bool(true) }
     private func key(_ request: String) -> String { SHA256.hash(data: Data(request.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() }

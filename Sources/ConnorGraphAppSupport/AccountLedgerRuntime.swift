@@ -15,6 +15,7 @@ private final class AccountLedgerOwnerBox: @unchecked Sendable {
         value = next; self.session = session; self.available = available; generation &+= 1; return true
     }
 }
+private final class AccountLedgerReminderDeviceBox: @unchecked Sendable { private let lock = NSLock(); private var value = ""; func get() -> String { lock.lock(); defer { lock.unlock() }; return value }; func set(_ id: String) { lock.lock(); defer { lock.unlock() }; value = id } }
 private final class AccountLedgerRuntimeCache: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: AccountLedgerRuntime] = [:]
@@ -30,6 +31,8 @@ public final class AccountLedgerRuntime: @unchecked Sendable {
     private static let cache = AccountLedgerRuntimeCache()
     public static let didChange = Notification.Name("ConnorAccountLedgerV2Changed")
     private let owner = AccountLedgerOwnerBox()
+    private let reminderDevice = AccountLedgerReminderDeviceBox()
+    public func setReminderDeviceID(_ id: String) { reminderDevice.set(id) }
     public let service: AccountLedgerService
     public var scope: String { owner.get() }
     public var contextStamp: String { owner.stamp() }
@@ -37,7 +40,8 @@ public final class AccountLedgerRuntime: @unchecked Sendable {
     fileprivate init(paths: AppStoragePaths) throws {
         let owner = self.owner
         let store = try AccountLedgerStore(url: paths.graphDirectory.appendingPathComponent("account-ledger-v2.sqlite"), owner: { owner.get() }, context: { owner.stamp() })
-        service = AccountLedgerService(store: store)
+        let reminderDevice = self.reminderDevice
+        service = AccountLedgerService(store: store,reminderDeviceID: { reminderDevice.get() })
         store.onChanged = { [weak self] in
             NotificationCenter.default.post(name: Self.didChange, object: self)
             AppAccountSyncSignal.postLocalDataDidChange()

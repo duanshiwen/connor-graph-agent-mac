@@ -1,6 +1,8 @@
 import Foundation
 import CryptoKit
 extension AccountLedgerService {
+    public func reminderDevice() throws -> [String: ConnorJSONValue] { try store.inContext { let id = reminderDeviceIDProvider(); let available = !id.isEmpty && id.utf8.count <= 128 && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 || $0 == 45 }; return ["state": .string("reminder_device"),"available": .bool(available),"deviceId": available ? .string(id) : .null,"postedTransactionCount": .number(0)] } }
+
     private typealias ReminderRecord = [String: ConnorJSONValue]
     private func reminderText(_ v: ReminderRecord?,_ k: String) -> String { AccountLedgerContract.text(v ?? [:],k) }
     public func scheduleReminderSetting(bookID: String,scheduleID: String) throws -> [String: ConnorJSONValue] { try store.inContext { try store.transaction {

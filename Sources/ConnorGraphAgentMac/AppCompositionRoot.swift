@@ -197,6 +197,7 @@ final class AppCompositionRoot: ObservableObject {
     /// wiring for `ImMessageCenter`.
     private func bindLedgerIdentity(paths: AppStoragePaths, graph: AppFeatureGraph) throws {
         let ledger = try AccountLedgerRuntime.shared(paths: paths)
+        ledger.setReminderDeviceID(identityStore.syncDeviceID)
         graph.ledger = AccountLedgerFeatureModel(runtime: ledger)
         ledgerIdentityCancellable = Publishers.CombineLatest3(identityStore.$authenticationState, identityStore.$authenticationGeneration, identityStore.$isDeletingAccount).sink { [weak self] state, generation, deleting in
             guard let self else { return }
