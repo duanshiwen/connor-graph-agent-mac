@@ -112,6 +112,18 @@ public final class AccountLedgerStore: @unchecked Sendable {
     func sourceIdentityOccupied(_ id: String) throws -> Bool {
         try inContext { lock.lock(); defer { lock.unlock() }; return try !rows("SELECT id FROM records WHERE owner=? AND collection='finance_sources' AND id=?",[owner(),id]).isEmpty }
     }
+    func externalIdentityReceipt(expected: [String: ConnorJSONValue], requestID: String) throws -> [String: ConnorJSONValue]? {
+        guard let prior = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(prior)
+        guard prior["collection"] == "finance_sources", AccountLedgerExternalIdentity.isIdentity(collection: "finance_sources",value: value), AccountLedgerContract.text(value,"requestDigest") == AccountLedgerContract.text(expected,"requestDigest") else { throw AccountLedgerError.invalid("同一请求不能改变外部来源绑定内容。") }; try AccountLedgerContract.validate(collection: "finance_sources",value: value); return value
+    }
+    func insertExternalIdentity(_ value: [String: ConnorJSONValue], requestID: String) throws {
+        guard depth > 0, AccountLedgerExternalIdentity.isIdentity(collection: "finance_sources",value: value), AccountLedgerContract.text(value,"revisionId") == AccountLedgerContract.text(value,"identityRevisionId"), value["parentRevisionId"] == nil else { throw AccountLedgerError.invalid("来源绑定须在同一写事务内创建。") }; try validateBinding(); try AccountLedgerContract.validate(collection: "finance_sources",value: value)
+        let account = owner(); let id = AccountLedgerContract.text(value,"id"); let revision = AccountLedgerContract.text(value,"revisionId"); let payload = String(decoding: try JSONEncoder().encode(value),as: UTF8.self)
+        try execute("INSERT INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,'finance_sources',?,?,?,?,0)",[account,id,AccountLedgerContract.text(value,"bookId"),revision,payload])
+        try execute("INSERT INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,'finance_sources',?,?)",[account,revision,id,payload])
+        try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,'finance_sources',?,?)",[account,requestID,id,payload])
+        try execute("INSERT INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,'finance_sources',?,?,?,0)",[account,id,revision,requestID]); try validateBinding(); changed = true
+    }
     public func list(collection: String, bookID: String? = nil) throws -> [[String: ConnorJSONValue]] {
         return try inContext {
             lock.lock(); defer { lock.unlock() }
