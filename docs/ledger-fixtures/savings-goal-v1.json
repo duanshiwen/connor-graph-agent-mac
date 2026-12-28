@@ -1,0 +1,19 @@
+{
+  "requestId": "savings-travel-goal-v1",
+  "expectedGoal": {
+    "schemaVersion": 2,
+    "id": "goal_7936c7b7ac3b7b580ea45339",
+    "bookId": "book",
+    "revisionId": "rev_goal_7936c7b7ac3b7b580ea45339",
+    "kind": "savings_goal",
+    "goalVersion": 1,
+    "creationKey": "7936c7b7ac3b7b580ea45339806802d9434182acd7b03bbb9098a1793c9e327c",
+    "goalRevisionId": "rev_goal_7936c7b7ac3b7b580ea45339",
+    "name": "旅行储备",
+    "currency": "CNY",
+    "accountId": "cash",
+    "targetMinor": "100000",
+    "dueDate": "2027-12-31",
+    "status": "active"
+  }
+}
