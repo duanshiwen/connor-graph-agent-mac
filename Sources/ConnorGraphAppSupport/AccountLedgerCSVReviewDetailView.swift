@@ -20,6 +20,7 @@ import SwiftUI
     private let book: String
     @State private var snapshot: Record = [:]
     @State private var impactOpen = false
+    @State private var identityOpen = false
     @State private var selected: Record?
     @State private var evidence: Record?
     @State private var evidenceTitle = ""
@@ -39,7 +40,8 @@ import SwiftUI
     private var root: Record { if case let .object(r)? = snapshot["review"] { return r }; return [:] }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
-            if impactOpen { AccountLedgerCSVCommitView(model: model,reviewID: id,onBack: { impactOpen = false },onRow: { row in selected = row; impactOpen = false }) }
+            if identityOpen { AccountLedgerCSVIdentityMappingView(model: model,root: root,onBack: { identityOpen = false }).id(owner + "|" + book + "|" + id) }
+            else if impactOpen { AccountLedgerCSVCommitView(model: model,reviewID: id,onBack: { impactOpen = false },onRow: { row in selected = row; impactOpen = false }) }
             else if let edit, case let .object(draft)? = edit["draft"] {
                 AccountLedgerCSVMappingView(model: model,draft: draft,initial: edit,originReviewID: id) { self.edit = nil; Task { await load(0) } }
             } else {
@@ -60,6 +62,7 @@ import SwiftUI
         Button("刷新快照") { Task { await load(integer(snapshot,"offset")) } }.frame(minHeight: height).disabled(busy)
         Button("继续核对并另存新快照") { Task { await prepare(false) } }.frame(minHeight: height).disabled(busy || snapshot["complete"] != .bool(true) || snapshot["isCurrentBasis"] != .bool(true))
         Button("查看入账影响（不入账）") { impactOpen = true }.frame(minHeight: height).disabled(busy || root.isEmpty)
+        Button("核对交易号与来源（不入账）") { identityOpen = true }.frame(minHeight: height).disabled(busy || root.isEmpty)
         Button("重新映射（不沿用旧决定）") { Task { await prepare(true) } }.frame(minHeight: height).disabled(busy || root.isEmpty)
         let values = AccountLedgerReviewUI.rows(snapshot)
         ForEach(values.indices,id: \.self) { i in let row = values[i]; Button { selected = row } label: { Text("第 " + String(integer(row,"rowIndex")) + " 条 · " + AccountLedgerReviewUI.action(text(row,"decision")) + " · " + text(row,"status")).frame(maxWidth: .infinity,minHeight: height,alignment: .leading) } }
