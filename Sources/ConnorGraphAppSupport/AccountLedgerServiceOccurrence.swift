@@ -1,0 +1,24 @@
+import Foundation
+import CryptoKit
+extension AccountLedgerService {
+    private typealias OccurrenceRecord = [String: ConnorJSONValue]
+    private func occurrenceText(_ v: OccurrenceRecord?,_ k: String) -> String { AccountLedgerContract.text(v ?? [:],k) }
+    private func occurrencePlan(_ book: String,_ id: String) throws -> OccurrenceRecord { guard let p = try store.get(collection: "finance_plans",id: id), occurrenceText(p,"bookId") == book, AccountLedgerSchedule.isSchedule(collection: "finance_plans",value: p) else { throw AccountLedgerError.invalid("找不到当前账本的周期计划。") }; try AccountLedgerSchedule.validate(collection: "finance_plans",value: p); return p }
+    private func occurrenceSnapshot(_ book: String,plans: [OccurrenceRecord]? = nil) throws -> AccountLedgerOccurrenceProjection.Snapshot { guard let b = try store.get(collection: "finance_books",id: book) else { throw AccountLedgerError.invalid("找不到账本。") }; return try AccountLedgerOccurrenceProjection.Snapshot(book: b,plans: plans ?? store.list(collection: "finance_plans",bookID: book),accounts: store.list(collection: "finance_accounts",bookID: book),transactions: store.list(collection: "finance_transactions",bookID: book),batches: store.list(collection: "finance_batches",bookID: book),sources: store.list(collection: "finance_sources",bookID: book),conflicts: store.conflicts(bookID: book)) }
+    public func scheduleOccurrence(bookID: String,scheduleID: String,date: String) throws -> [String: ConnorJSONValue] { try store.inContext { try store.transaction { try AccountLedgerOccurrenceProjection.preview(occurrenceSnapshot(bookID),plan: occurrencePlan(bookID,scheduleID),date: date) } } }
+    public func setScheduleOccurrence(bookID: String,scheduleID: String,date: String,state: String,reason: String,links: [ConnorJSONValue],expectedPlanRevisionID: String,expectedOccurrenceRevisionID: String,requestID: String) throws -> [String: ConnorJSONValue] {
+        guard !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, requestID.utf16.count <= 128, !requestID.contains("\0") else { throw AccountLedgerError.invalid("缺少稳定发生项请求。") }; let revision = "rev_occurrence_" + SHA256.hash(data: Data(requestID.utf8)).map { String(format: "%02x",$0) }.joined().prefix(24)
+        return try store.inContext { try store.transaction {
+            if let receipt = try store.occurrenceReceipt(requestID: requestID) {
+                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; let originalReason = try encoder.encode(receipt["reason"]); let newReason = try encoder.encode(ConnorJSONValue.string(reason)); let originalLinks = try encoder.encode(receipt["links"]); let newLinks = try encoder.encode(ConnorJSONValue.array(links))
+                guard occurrenceText(receipt,"bookId") == bookID, occurrenceText(receipt,"scheduleId") == scheduleID, occurrenceText(receipt,"dueDate") == date, occurrenceText(receipt,"state") == state, originalReason == newReason, occurrenceText(receipt,"planRevisionId") == expectedPlanRevisionID, occurrenceText(receipt,"parentRevisionId") == expectedOccurrenceRevisionID, occurrenceText(receipt,"revisionId") == revision, originalLinks == newLinks else { throw AccountLedgerError.invalid("同一请求不能改变本期核对操作。") }; return receipt
+            }
+            let plan = try occurrencePlan(bookID,scheduleID); guard occurrenceText(plan,"revisionId") == expectedPlanRevisionID else { throw AccountLedgerError.invalid("计划已变化，请重新查看。") }; let key = try AccountLedgerScheduleOccurrence.key(book: bookID,schedule: scheduleID,date: date); let id = "occurrence_" + String(key.prefix(24)); let old = try store.get(collection: "finance_plans",id: id)
+            guard occurrenceText(old,"revisionId") == expectedOccurrenceRevisionID else { throw AccountLedgerError.invalid("本期核对已变化，请重新查看。") }; let conflicts = try store.conflicts(bookID: bookID)
+            guard !conflicts.contains(where: { occurrenceText($0,"collection") == "finance_books" && occurrenceText($0,"id") == bookID || occurrenceText($0,"collection") == "finance_plans" && [scheduleID,id].contains(occurrenceText($0,"id")) }) else { throw AccountLedgerError.invalid("计划或本期核对有版本争议。") }
+            let value = try AccountLedgerScheduleOccurrence.build(plan: plan,date: date,state: state,reason: reason,links: links,request: requestID,previous: old)
+            if state == "matched" { var plans = try store.list(collection: "finance_plans",bookID: bookID).filter { occurrenceText($0,"id") != id }; plans.append(value); let projection = try AccountLedgerOccurrenceProjection.preview(occurrenceSnapshot(bookID,plans: plans),plan: plan,date: date); guard projection["calculationAvailable"] == .bool(true) else { throw AccountLedgerError.invalid("实际来源已变化、尚未纳入统计或分配超额，请重新核对。") } }
+            _ = try occurrenceSnapshot(bookID); try store.save(collection: "finance_plans",value: value,requestID: requestID); return value
+        } }
+    }
+}
