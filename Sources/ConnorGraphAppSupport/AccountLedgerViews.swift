@@ -32,6 +32,7 @@ private let ledgerOperationHeight: CGFloat = 48
                 case "流水": transactionList
                 case "账户": accountList
                 case "收支分类": categoryList
+                case "分类预算": AccountLedgerBudgetListView(model: model).id("budget-list|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? ""))
                 case "导入草稿": importDraftList
                 default: conflictList
                 }
@@ -42,7 +43,7 @@ private let ledgerOperationHeight: CGFloat = 48
                     ForEach(model.books,id: \.ledgerID) { book in Text(ledgerText(book,"name")).tag(Optional(ledgerText(book,"id"))) }
                 }.frame(minHeight: ledgerOperationHeight)
                 Button("新建账本") { model.form = "book"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-                ForEach(["总览","流水","账户","收支分类","导入草稿","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
+                ForEach(["总览","流水","账户","收支分类","分类预算","导入草稿","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
                 if model.books.isEmpty { Text("给这本账起个名字，就能开始记账。也可以在普通会话里直接告诉我。").foregroundStyle(.secondary) }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
@@ -119,6 +120,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         ScrollView { VStack(alignment: .leading,spacing: 16) {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
             else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.contextStamp) }
+            else if model.form == "budget-new" || model.form == "budget-edit" { AccountLedgerBudgetForm(model: model).id(model.form + "|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + (model.selectedBudgetID ?? "")) }
             else if model.form == "csv-draft" { AccountLedgerCSVDraftForm(model: model).id("csv-draft|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
             else if model.form == "opening" {
                 if let account = model.accounts.first(where: { ledgerText($0,"id") == model.selectedAccountID }) { AccountLedgerOpeningView(model: model,account: account).id(model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + ledgerText(account,"id")) }
@@ -140,6 +142,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 case "流水": transactionContent
                 case "账户": accountContent
                 case "收支分类": categoryContent
+                case "分类预算": if let id = model.selectedBudgetID { AccountLedgerBudgetDetailView(model: model,id: id).id("budget-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择预算查看详情。") }
                 case "待核对": conflictContent
                 default: if model.summary.isEmpty { Text("当前暂时无法汇总，请等待依赖同步或核对账务记录。") } else { overview }
                 }
