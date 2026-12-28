@@ -89,4 +89,11 @@ struct AccountLedgerCSVBatchTests {
         context.runScopes = [:]; do { _ = try await tool.execute(arguments: AgentToolArguments(json: json),context: context); Issue.record("Missing original context accepted a commit") } catch { }; #expect(try s.store.syncRecords().count == count)
     }
 
+    @Test func extraImportedRowsCannotBorrowCompleteBatchWithoutNewMembership() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("batch-extra-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: url) }; let s = AccountLedgerService(store: try AccountLedgerStore(url: url.appendingPathComponent("a.sqlite"),owner: { "alice" })); let (_,_,p) = try prepared(s); try all(s,p)
+        var orphan = p.transactions[0]; orphan["id"] = .string("import_tx_" + String(repeating: "f",count: 24)); orphan["revisionId"] = .string("extra_origin"); try arrive(s,"finance_transactions",[orphan])
+        var linked = orphan; linked["id"] = .string("import_tx_" + String(repeating: "e",count: 24)); linked["revisionId"] = .string("linked_origin"); linked["importRowId"] = p.members[0]["id"]; linked["importRevisionId"] = .string("rev_import_tx_" + String(text(p.root,"id").dropFirst(13)) + "_1"); try arrive(s,"finance_transactions",[linked])
+        #expect(try expense(s) == "4801"); #expect(try s.store.conflicts(bookID: "book").isEmpty); #expect(try s.summary(bookID: "book",from: "2026-01-01",toExclusive: "2026-02-01")["pendingTransactionCount"] == .number(2)); let ids = Set(try s.store.projectionConflicts(bookID: "book").map { text($0,"id") }); #expect(ids == Set([text(orphan,"id"),text(linked,"id")]))
+    }
+
 }

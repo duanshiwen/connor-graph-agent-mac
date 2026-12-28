@@ -102,7 +102,10 @@ enum AccountLedgerCSVBatch {
                 }; if valid { ready.insert(id) }
             } catch { /* Inconsistent evidence remains pending, never a partial financial effect. */ }
         }
-        return Admission(readyBatches: ready,pendingTransactions: Set(transactions.filter { isImported($0) && !ready.contains(text($0,"importBatchId")) }.map { text($0,"id") }))
+        return Admission(readyBatches: ready,pendingTransactions: Set(transactions.filter { tx in
+            guard isImported(tx) else { return false }; guard ready.contains(text(tx,"importBatchId")), let member = sourceMap[text(tx,"importRowId")] else { return true }
+            return !isKind("finance_sources",member,"csv_commit_row") || text(member,"status") != "new" || text(member,"bookId") != book || text(member,"batchId") != text(tx,"importBatchId") || text(member,"transactionId") != text(tx,"id") || text(member,"initialRevisionId") != text(tx,"importRevisionId")
+        }.map { text($0,"id") }))
     }
     static func checkWrite(collection: String, value v: Record, old: Record?, deleted: Bool, allowCreation: Bool = false) throws {
         if isManifest(collection: collection,value: v) || isManifest(collection: collection,value: old) { guard old == nil, !deleted, allowCreation else { throw AccountLedgerError.invalid("正式批次来源保留不可改写，必须通过完整批次确认保存。") }; return }
