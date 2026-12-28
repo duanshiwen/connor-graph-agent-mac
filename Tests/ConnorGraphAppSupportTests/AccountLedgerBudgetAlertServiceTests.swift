@@ -1,6 +1,7 @@
 import Foundation
 import SQLite3
 import Testing
+import ConnorGraphAgent
 @testable import ConnorGraphAppSupport
 
 // Static source assertions only; no compiler, test runtime, app, simulator or device.
@@ -29,5 +30,15 @@ struct AccountLedgerBudgetAlertServiceTests {
     private final class Gate: @unchecked Sendable { private let lock = NSLock(); private var epoch = 0; func stamp() -> String { lock.lock(); defer { lock.unlock() }; return "alice|" + String(epoch) }; func advance() { lock.lock(); epoch += 1; lock.unlock() } }
     @Test func lateFourTableFailuresAndSameOwnerContextChangeRollback() throws {
         for table in ["records","revisions","requests","outbox"] { let x = try Database(); let before = try Self.sizes(x.url); try Self.sql(x.url,"CREATE TRIGGER fail_budget_alert BEFORE INSERT ON " + table + " WHEN NEW.collection='finance_plans' AND substr(NEW.id,1,9)='alertcfg_' BEGIN SELECT RAISE(ABORT,'late alert failure'); END;"); #expect(throws: (any Error).self) { try x.save("late-alert") }; #expect(try Self.sizes(x.url) == before) }; let gate = Gate(); let x = try Database(context: { gate.stamp() }); let before = try Self.sizes(x.url); #expect(throws: (any Error).self) { try x.store.transaction { _ = try x.save("late-context-alert"); gate.advance() } }; #expect(try Self.sizes(x.url) == before)
+    }
+
+    @Test func ordinaryChatSettingsUseStrictLiteralFieldsAndCapturedContext() async throws {
+        let x = try Database(); let query = AccountLedgerQueryTool(service: x.service),writer = AccountLedgerWriteTool(service: x.service); let registry = AgentToolRegistry(tools: [query,writer]); var captured = AgentToolExecutionContext(runID: "budget-alert",sessionID: "session",groupID: "default",userPrompt: "设置预算阈值",toolCallID: "alert-call",policyEngine: AgentPolicyEngine(permissionMode: .allowAll)); captured.runScopes = registry.captureRunScopes(); let context = captured
+        func arguments(_ row: Record) throws -> AgentToolArguments { try AgentToolArguments(json: String(decoding: JSONEncoder().encode(row),as: UTF8.self)) }
+        let input: Record = ["action": .string("set_budget_alert"),"bookId": .string("book"),"id": x.budget["id"] ?? .null,"deviceId": .string("device_a"),"enabled": .bool(true),"thresholdBasisPoints": .array([.number(8000),.number(10000)]),"expectedRevisionId": .string(""),"requestId": .string("chat-budget-alert")]; let money = try x.store.list(collection: "finance_transactions",bookID: "book"); let saved = try await writer.execute(arguments: arguments(input),context: context); let before = try Self.sizes(x.url); let retry = try await writer.execute(arguments: arguments(input),context: context); #expect(try JSONDecoder().decode(Record.self,from: Data(saved.contentText.utf8)) == JSONDecoder().decode(Record.self,from: Data(retry.contentText.utf8)))
+        for key in ["deviceId","enabled","thresholdBasisPoints","expectedRevisionId"] { for raw in [Optional<ConnorJSONValue>.none,.some(.null),.some(.number(1)),.some(.string("wrong"))] { var bad = input; bad[key] = raw; let badArguments = try arguments(bad); await #expect(throws: (any Error).self) { try await writer.execute(arguments: badArguments,context: context) } } }
+        for raw in ["[]","[8000,8000]","[10000,8000]","[8000.5]","[\"8000\"]","[0]","[100001]"] { var bad = input; bad["thresholdBasisPoints"] = try JSONDecoder().decode(ConnorJSONValue.self,from: Data(raw.utf8)); let badArguments = try arguments(bad); await #expect(throws: (any Error).self) { try await writer.execute(arguments: badArguments,context: context) } }
+        for action in ["budget_alert_setting","budget_alert_settings"] { let result = try await query.execute(arguments: arguments(["action": .string(action),"bookId": .string("book"),"id": x.budget["id"] ?? .null,"includeDisabled": .bool(true)]),context: context); let row = try JSONDecoder().decode(Record.self,from: Data(result.contentText.utf8)); if action == "budget_alert_setting" { #expect(try Self.object(row,"config")["enabled"] == .bool(true)) } else { #expect(row["totalCount"] == .number(1)) } }; #expect(try Self.sizes(x.url) == before)
+        var invalid = captured; invalid.runScopes = [:]; let expired = invalid; let writeArguments = try arguments(input); let queryArguments = try arguments(["action": .string("budget_alert_setting"),"bookId": .string("book"),"id": x.budget["id"] ?? .null]); await #expect(throws: (any Error).self) { try await writer.execute(arguments: writeArguments,context: expired) }; await #expect(throws: (any Error).self) { try await query.execute(arguments: queryArguments,context: expired) }; #expect(try Self.sizes(x.url) == before); #expect(try x.store.list(collection: "finance_transactions",bookID: "book") == money)
     }
 }
