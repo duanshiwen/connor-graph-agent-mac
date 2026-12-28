@@ -1,0 +1,178 @@
+{
+  "fixturePurpose": "shape-and-identity-only",
+  "book": {
+    "schemaVersion": 2,
+    "id": "book",
+    "bookId": "book",
+    "revisionId": "book_rev",
+    "name": "储蓄样本",
+    "currency": "CNY",
+    "timeZone": "Asia/Shanghai"
+  },
+  "accounts": [
+    {
+      "schemaVersion": 2,
+      "id": "cash",
+      "bookId": "book",
+      "revisionId": "cash_rev",
+      "name": "现金",
+      "accountType": "asset",
+      "currency": "CNY",
+      "openingKnown": true,
+      "openingMinor": "100000",
+      "openingDate": "2026-01-01",
+      "openingTransactionId": "opening_cash"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "book_opening",
+      "bookId": "book",
+      "revisionId": "equity_rev",
+      "name": "期初权益",
+      "accountType": "equity",
+      "currency": "CNY",
+      "openingKnown": false
+    }
+  ],
+  "transactions": [
+    {
+      "schemaVersion": 2,
+      "id": "opening_cash",
+      "bookId": "book",
+      "revisionId": "opening_rev",
+      "kind": "opening",
+      "currency": "CNY",
+      "businessDate": "2026-01-01",
+      "note": "期初",
+      "entries": [
+        {
+          "accountId": "cash",
+          "amountMinor": "100000"
+        },
+        {
+          "accountId": "book_opening",
+          "amountMinor": "-100000"
+        }
+      ]
+    }
+  ],
+  "goals": [
+    {
+      "schemaVersion": 2,
+      "id": "goal_7936c7b7ac3b7b580ea45339",
+      "bookId": "book",
+      "revisionId": "rev_goal_7936c7b7ac3b7b580ea45339",
+      "kind": "savings_goal",
+      "goalVersion": 1,
+      "creationKey": "7936c7b7ac3b7b580ea45339806802d9434182acd7b03bbb9098a1793c9e327c",
+      "goalRevisionId": "rev_goal_7936c7b7ac3b7b580ea45339",
+      "name": "旅行储备",
+      "currency": "CNY",
+      "accountId": "cash",
+      "targetMinor": "100000",
+      "dueDate": "2027-12-31",
+      "status": "active"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "goal_1bbc53c5e6aa569945239daa",
+      "bookId": "book",
+      "revisionId": "rev_goal_1bbc53c5e6aa569945239daa",
+      "kind": "savings_goal",
+      "goalVersion": 1,
+      "creationKey": "1bbc53c5e6aa569945239daaadb3218172978c2a6d8939f4605577a53c18409d",
+      "goalRevisionId": "rev_goal_1bbc53c5e6aa569945239daa",
+      "name": "应急储备",
+      "currency": "CNY",
+      "accountId": "cash",
+      "targetMinor": "50000",
+      "dueDate": "2027-12-31",
+      "status": "active"
+    }
+  ],
+  "report": {
+    "schemaVersion": 2,
+    "id": "reconciliation_allocation",
+    "bookId": "book",
+    "revisionId": "rev_reconciliation_allocation",
+    "kind": "reconciliation",
+    "accountId": "cash",
+    "businessDate": "2026-01-31",
+    "observedMinor": "100000",
+    "movementMinor": "100000",
+    "ledgerMinor": "100000",
+    "differenceMinor": "0",
+    "status": "matched",
+    "pendingTransactionCount": 0,
+    "basis": "40857e11f83544b8a455b18228daf616da88ccd226abd537009d08665f059349",
+    "note": "对账观察",
+    "recordedAt": "2026-01-31T12:00:00.000Z"
+  },
+  "requestId": "savings-allocation-root-v1",
+  "releaseRequestId": "savings-allocation-release-v1",
+  "expectedAllocation": {
+    "schemaVersion": 2,
+    "id": "allocation_5064f15ec506ab649705880c",
+    "bookId": "book",
+    "revisionId": "rev_allocation_03dd5064956869971f3b58e5",
+    "kind": "savings_allocation",
+    "allocationVersion": 1,
+    "allocationKey": "5064f15ec506ab649705880cb1451cf4951ded8cd27badb3f02a6ef4c6dea44d",
+    "creationKey": "03dd5064956869971f3b58e5174119632fc613c447087509bf0fc92a3cfe931f",
+    "allocationRevisionId": "rev_allocation_03dd5064956869971f3b58e5",
+    "accountId": "cash",
+    "currency": "CNY",
+    "reconciliationId": "reconciliation_allocation",
+    "reconciliationRevisionId": "rev_reconciliation_allocation",
+    "reconciliationBasis": "40857e11f83544b8a455b18228daf616da88ccd226abd537009d08665f059349",
+    "basis": "ee1c0d31af04bb685976e7c141b7777753f64a409ab2faf4e0d5443d2d20bd92",
+    "action": "set",
+    "reason": "",
+    "recordedAt": "2026-01-31T12:00:00.000Z",
+    "members": [
+      {
+        "goalId": "goal_1bbc53c5e6aa569945239daa",
+        "goalRevisionId": "rev_goal_1bbc53c5e6aa569945239daa",
+        "amountMinor": "30000"
+      },
+      {
+        "goalId": "goal_7936c7b7ac3b7b580ea45339",
+        "goalRevisionId": "rev_goal_7936c7b7ac3b7b580ea45339",
+        "amountMinor": "60000"
+      }
+    ]
+  },
+  "expectedRelease": {
+    "schemaVersion": 2,
+    "id": "allocation_5064f15ec506ab649705880c",
+    "bookId": "book",
+    "revisionId": "rev_allocation_release_d734063a38fad31d8069ca18",
+    "kind": "savings_allocation",
+    "allocationVersion": 1,
+    "allocationKey": "5064f15ec506ab649705880cb1451cf4951ded8cd27badb3f02a6ef4c6dea44d",
+    "creationKey": "03dd5064956869971f3b58e5174119632fc613c447087509bf0fc92a3cfe931f",
+    "allocationRevisionId": "rev_allocation_03dd5064956869971f3b58e5",
+    "accountId": "cash",
+    "currency": "CNY",
+    "reconciliationId": "reconciliation_allocation",
+    "reconciliationRevisionId": "rev_reconciliation_allocation",
+    "reconciliationBasis": "40857e11f83544b8a455b18228daf616da88ccd226abd537009d08665f059349",
+    "basis": "2d8016d0b898b1a8ee76a3b223fcb9b89b213dc3e372db6e38df78308854e2f7",
+    "action": "release",
+    "reason": "明确释放旅行额度",
+    "recordedAt": "2026-01-31T12:01:00.000Z",
+    "members": [
+      {
+        "goalId": "goal_1bbc53c5e6aa569945239daa",
+        "goalRevisionId": "rev_goal_1bbc53c5e6aa569945239daa",
+        "amountMinor": "30000"
+      },
+      {
+        "goalId": "goal_7936c7b7ac3b7b580ea45339",
+        "goalRevisionId": "rev_goal_7936c7b7ac3b7b580ea45339",
+        "amountMinor": "45000"
+      }
+    ],
+    "parentRevisionId": "rev_allocation_03dd5064956869971f3b58e5"
+  }
+}

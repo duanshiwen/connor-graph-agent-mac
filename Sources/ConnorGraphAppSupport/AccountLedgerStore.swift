@@ -176,6 +176,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleNotice.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
+                try AccountLedgerSavingsAllocation.checkGenericWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 if collection == "finance_transactions" { let financeBookID = AccountLedgerContract.text(value,"bookId"); try AccountLedgerCSVWithdrawalAdmission.checkSourceWrite(value,transactions: list(collection: "finance_transactions",bookID: financeBookID),batches: list(collection: "finance_batches",bookID: financeBookID),sources: list(collection: "finance_sources",bookID: financeBookID),conflicts: conflicts(bookID: financeBookID)) }
                 try AccountLedgerCSVReview.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,root: reviewRoot,source: reviewSource)
                 try AccountLedgerImportDraft.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,batch: rawBatch)
@@ -282,6 +283,7 @@ extension AccountLedgerStore {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
                     try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: remote)
+                    if AccountLedgerSavingsAllocation.isAllocation(collection: collection,value: value) || AccountLedgerSavingsAllocation.isAllocation(collection: collection,value: remote) { throw AccountLedgerError.invalid("分配清单请采用云端版本，再从实际预览核对。") }
                 }
                 try AccountLedgerContract.validate(collection: collection, value: value)
                 if collection == "finance_transactions" {
