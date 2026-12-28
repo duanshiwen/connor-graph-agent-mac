@@ -38,6 +38,7 @@ enum BudgetUI {
             if model.budgetListOffset > 0 { Button { model.budgetListOffset = max(0,model.budgetListOffset - 30) } label: { Text("上一页预算").frame(minHeight: BudgetUI.height) } }
             if snapshot["hasMore"] == .bool(true) { Button { model.budgetListOffset += 30 } label: { Text("下一页预算").frame(minHeight: BudgetUI.height) } }
             AccountLedgerCarryListView(model: model).id(owner + "|" + book)
+            AccountLedgerAlertListView(model: model).id(owner + "|" + book)
             if let failure { Text(failure).foregroundStyle(.red) }
         }.font(.system(size: 14)).task(id: "\(model.dataRevision)|\(model.budgetListOffset)|\(model.includeArchivedBudgets)") { await load() }.onDisappear { generation &+= 1 }
     }
@@ -76,6 +77,7 @@ enum BudgetUI {
                 Text(snapshot["usageBasisPoints"] == .null || snapshot["usageBasisPoints"] == nil ? "使用率：零额度或暂不可计算" : "使用率：" + BudgetUI.money(BudgetUI.text(snapshot,"usageBasisPoints"),"CNY") + "%")
                 Text(snapshot["recordedAmountsComplete"] == .bool(true) ? "当前接收流水已纳入；这不表示已导入全部外部账单。" : "当前账本有 \(BudgetUI.integer(snapshot,"pendingTransactionCount")) 条待资料或版本核对；以上只含已纳入部分。")
                 if case let .array(reasons)? = snapshot["blockingReasons"] { ForEach(reasons.indices,id: \.self) { index in if case let .string(code) = reasons[index] { Text(BudgetUI.reason(code)) } } }
+                Button { model.form = "budget-alert" } label: { Text("阈值提醒设置与历史").frame(minHeight: BudgetUI.height) }.disabled(posting)
                 Button { model.form = "budget-carry" } label: { Text("结转设置、停用与历史").frame(minHeight: BudgetUI.height) }.disabled(posting)
                 if !root.isEmpty {
                     if root["archived"] != .bool(true) { Button { model.form = "budget-edit" } label: { Text("调整预算").frame(minHeight: BudgetUI.height) }.disabled(posting) }
