@@ -14,6 +14,11 @@ private final class LedgerTestIdentity: @unchecked Sendable {
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func optionalStateFlagsRequireActualJSONBooleans() throws {
+        for field in ["openingKnown","archived","voided"] { let collection = field == "voided" ? "finance_transactions" : "finance_accounts"; let r: [String: ConnorJSONValue] = ["schemaVersion": .number(2),"id": .string("record"),"bookId": .string("book"),"revisionId": .string("revision"),"name": .string("分类"),"accountType": .string("expense"),"kind": .string("expense"),"businessDate": .string("2026-01-02"),"entries": .array([.object(["accountId": .string("cash"),"amountMinor": .string("-1")]),.object(["accountId": .string("expense"),"amountMinor": .string("1")])])]; try AccountLedgerContract.validate(collection: collection,value: r)
+            for flag in [false,true] { var value = r; value[field] = .bool(flag); try AccountLedgerContract.validate(collection: collection,value: value) }; let invalid: [ConnorJSONValue] = [.string("false"),.string("true"),.number(0),.number(1),.null,.array([]),.object([:])]; for flag in invalid { var value = r; value[field] = flag; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.validate(collection: collection,value: value) } }
+        }
+    }
     @Test func amountsAndIdentifiersRequireCompleteLiteralMatches() throws {
         for bad in ["1\n","-1\n","0\n","1\r\n","1\u{2028}"] { #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.minor(bad) } }
         for currency in ["CNY","JPY"] { #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseAmount("1\n",currency: currency) } }; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseAmount("1.23\n",currency: "CNY") }; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseBalance("0.00\n",currency: "CNY") }

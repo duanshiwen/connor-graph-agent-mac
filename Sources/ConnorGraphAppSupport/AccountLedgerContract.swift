@@ -38,6 +38,7 @@ public enum AccountLedgerContract {
         let n = try parseAmount(absolute,currency: currency); return negative ? "-" + n : n
     }
     public static func validate(collection: String, value: [String: ConnorJSONValue]) throws {
+        for key in ["openingKnown","archived","voided"] { if let flag = value[key] { guard case .bool = flag else { throw AccountLedgerError.invalid("账务状态字段须为JSON布尔值。") } } }
         func validID(_ id: String) -> Bool { id.range(of: #"\A[a-zA-Z0-9_-]{1,128}\z"#, options: .regularExpression) != nil }
         guard collections.contains(collection), value["schemaVersion"] == .number(2),
               ["id", "bookId", "revisionId"].allSatisfy({ validID(text(value, $0)) }) else { throw AccountLedgerError.invalid("账务版本或标识无效。") }
