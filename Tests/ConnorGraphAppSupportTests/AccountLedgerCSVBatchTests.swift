@@ -80,4 +80,13 @@ struct AccountLedgerCSVBatchTests {
         #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: text(p.root,"commitBasis"),requestID: "commit-batch") }; #expect(try s.store.syncRecords().count == before); #expect(try expense(s) == "3800")
     }
 
+    @Test func ordinaryToolPostsVerifiedReviewAndKeepsCapturedContext() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("batch-tool-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: url) }; let s = AccountLedgerService(store: try AccountLedgerStore(url: url.appendingPathComponent("a.sqlite"),owner: { "alice" })); let (_,review,p) = try prepared(s); let tool = AccountLedgerWriteTool(service: s); let registry = AgentToolRegistry(tools: [tool])
+        var context = AgentToolExecutionContext(runID: "run",sessionID: "session",groupID: "default",userPrompt: "按已核对影响正式入账",toolCallID: "call",policyEngine: AgentPolicyEngine(permissionMode: .allowAll)); context.runScopes = registry.captureRunScopes()
+        let request: Record = ["action": .string("commit_csv_review"),"bookId": .string("book"),"id": .string(text(review,"id")),"expectedBasis": .string(text(p.root,"commitBasis")),"requestId": .string("commit-batch")]; let json = String(decoding: try JSONEncoder().encode(request),as: UTF8.self)
+        let result = try await tool.execute(arguments: AgentToolArguments(json: json),context: context); let receipt = try JSONDecoder().decode(Record.self,from: Data(result.contentText.utf8)); #expect(text(try record(receipt,"result"),"kind") == "csv_commit"); #expect(try expense(s) == "4801"); let count = try s.store.syncRecords().count
+        let retry = try await tool.execute(arguments: AgentToolArguments(json: json),context: context); #expect(try JSONDecoder().decode(Record.self,from: Data(retry.contentText.utf8)) == receipt); #expect(try s.store.syncRecords().count == count)
+        context.runScopes = [:]; do { _ = try await tool.execute(arguments: AgentToolArguments(json: json),context: context); Issue.record("Missing original context accepted a commit") } catch { }; #expect(try s.store.syncRecords().count == count)
+    }
+
 }
