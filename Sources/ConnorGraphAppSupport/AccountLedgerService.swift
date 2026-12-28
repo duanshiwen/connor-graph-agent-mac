@@ -6,7 +6,7 @@ public final class AccountLedgerService: @unchecked Sendable {
         try store.inContext { try store.transaction {
             let book = try self.book(bookID); let view = try csvReviewPreview(bookID: bookID,id: reviewID,offset: 0,limit: 1)
             guard case let .object(root)? = view["review"], case let .object(mapping)? = root["mapping"] else { throw AccountLedgerError.invalid("核对快照字段缺失。") }
-            let sources = try store.list(collection: "finance_sources",bookID: bookID); let accounts = try store.list(collection: "finance_accounts",bookID: bookID); let transactions = try store.list(collection: "finance_transactions",bookID: bookID); let conflicts = try store.conflicts(bookID: bookID)
+            let sources = try store.list(collection: "finance_sources",bookID: bookID); let accounts = try store.list(collection: "finance_accounts",bookID: bookID); let transactions = try store.list(collection: "finance_transactions",bookID: bookID); let conflicts = try store.projectionConflicts(bookID: bookID)
             let rows = sources.filter { self.text($0,"kind") == "csv_review_row" && self.text($0,"reviewId") == reviewID }.sorted { (AccountLedgerImportDraft.integer($0,"rowIndex") ?? 0) < (AccountLedgerImportDraft.integer($1,"rowIndex") ?? 0) }
             var mapped: [String: ConnorJSONValue]?
             do { mapped = try AccountLedgerCSVMapping.preview(book: book,raw: importDraftPreview(bookID: bookID,id: text(root,"draftId")),sources: sources,accounts: accounts,transactions: transactions,conflicts: conflicts,mapping: mapping,offset: 0,limit: 100,allRows: true) } catch is AccountLedgerError { mapped = nil }
@@ -24,7 +24,7 @@ public final class AccountLedgerService: @unchecked Sendable {
         try store.inContext {
             try store.transaction {
                 let book = try self.book(bookID); let raw = try importDraftPreview(bookID: bookID,id: id)
-                return try AccountLedgerCSVMapping.preview(book: book,raw: raw,sources: store.list(collection: "finance_sources",bookID: bookID),accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID),mapping: mapping,offset: offset,limit: limit)
+                return try AccountLedgerCSVMapping.preview(book: book,raw: raw,sources: store.list(collection: "finance_sources",bookID: bookID),accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.projectionConflicts(bookID: bookID),mapping: mapping,offset: offset,limit: limit)
             }
         }
     }
@@ -81,7 +81,7 @@ public final class AccountLedgerService: @unchecked Sendable {
     public func canDiscardAdjustmentCandidate(bookID: String, id: String) throws -> Bool {
         try store.inContext {
             guard let value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { return false }
-            return try AccountLedgerAdjustment.canDiscard(value,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID))
+            return try AccountLedgerAdjustment.canDiscard(value,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.projectionConflicts(bookID: bookID))
         }
     }
     @discardableResult public func discardAdjustmentCandidate(bookID: String, id: String, expectedRevision: String, requestID: String) throws -> [String: ConnorJSONValue] {
@@ -126,7 +126,7 @@ public final class AccountLedgerService: @unchecked Sendable {
     public func canDiscardOpeningCandidate(bookID: String, id: String) throws -> Bool {
         return try store.inContext {
             guard let value = try store.get(collection: "finance_transactions",id: id), text(value,"bookId") == bookID else { return false }
-            let accounts = try store.list(collection: "finance_accounts",bookID: bookID); let conflicts = try store.conflicts(bookID: bookID)
+            let accounts = try store.list(collection: "finance_accounts",bookID: bookID); let conflicts = try store.projectionConflicts(bookID: bookID)
             return AccountLedgerBusinessRules.canDiscardOpening(value,accounts: accounts) && !conflicts.contains { ["finance_books","finance_accounts"].contains(text($0,"collection")) || text($0,"id") == id }
         }
     }
@@ -285,12 +285,12 @@ public final class AccountLedgerService: @unchecked Sendable {
         }
     }
     public func summary(bookID: String, from: String, toExclusive: String) throws -> [String: ConnorJSONValue] {
-        return try store.inContext {
+        return try store.inContext { try store.transaction {
             let b = try book(bookID); guard from < toExclusive else { throw AccountLedgerError.invalid("期间起始必须早于结束。") }
             let accounts = Dictionary(uniqueKeysWithValues: try store.list(collection: "finance_accounts", bookID: bookID).map { (text($0, "id"), $0) }); var balances: [String: Decimal] = [:]; var income = Decimal.zero; var expense = Decimal.zero
             let transactions = try store.list(collection: "finance_transactions",bookID: bookID)
-            let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
-            let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.conflicts(bookID: bookID))
+            let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.projectionConflicts(bookID: bookID))
+            let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.projectionConflicts(bookID: bookID))
             let excluded = transactions.filter { pending.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
             for value in transactions.filter({ !flag($0, "voided") && !pending.contains(text($0,"id")) && text($0, "businessDate") < toExclusive }) {
                 for entry in try entries(value) {
@@ -306,6 +306,6 @@ public final class AccountLedgerService: @unchecked Sendable {
             func money(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
             return ["bookId": .string(bookID), "currency": .string(text(b, "currency")), "from": .string(from), "toExclusive": .string(toExclusive), "incomeMinor": money(income), "expenseMinor": money(expense), "surplusMinor": money(income - expense), "netAssetsMinor": money(net), "unknownOpeningAccounts": .number(Double(unknown.count)), "unknownOpeningMovements": .object(movements.mapValues(money)), "pendingAccountCount": .number(Double(pendingAccounts.count)), "pendingAccountIds": .array(pendingAccounts.sorted().map(ConnorJSONValue.string)), "pendingTransactionCount": .number(Double(excluded.count)), "pendingTransactionIds": .array(excluded.prefix(200).map(ConnorJSONValue.string)), "coverage": .string("仅含已录入且无争议的有效记录"), "balances": .object(balances.mapValues(money))]
 
-        }
+        } }
     }
 }

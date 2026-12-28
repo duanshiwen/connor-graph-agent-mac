@@ -42,11 +42,11 @@ enum AccountLedgerReconciliation {
 
 extension AccountLedgerService {
     public func reconciliationPreview(bookID: String, accountID: String, date: String, observedMinor: String) throws -> [String: ConnorJSONValue] {
-        return try store.inContext {
+        return try store.inContext { try store.transaction {
             guard let book = try store.get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("找不到账本。") }
-            return try AccountLedgerReconciliation.preview(book: book,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.conflicts(bookID: bookID),accountID: accountID,date: date,observed: observedMinor)
+            return try AccountLedgerReconciliation.preview(book: book,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),conflicts: store.projectionConflicts(bookID: bookID),accountID: accountID,date: date,observed: observedMinor)
 
-        }
+        } }
     }
     @discardableResult public func reconcile(bookID: String, accountID: String, date: String, observedMinor: String, expectedBasis: String, note: String, requestID: String) throws -> [String: ConnorJSONValue] {
         return try store.inContext {

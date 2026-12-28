@@ -145,16 +145,17 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 let rawBatch = collection == "finance_sources" ? try get(collection: "finance_batches",id: AccountLedgerContract.text(value,"batchId")) : nil
                 let reviewRoot = collection == "finance_sources" ? try get(collection: "finance_batches",id: AccountLedgerContract.text(value,"reviewId")) : nil
                 let reviewSource = collection == "finance_sources" ? try get(collection: "finance_sources",id: AccountLedgerContract.text(value,"sourceId")) : nil
+                try AccountLedgerCSVBatch.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerCSVReview.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,root: reviewRoot,source: reviewSource)
                 try AccountLedgerImportDraft.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,batch: rawBatch)
                 if ["finance_accounts","finance_transactions"].contains(collection), let book = try get(collection: "finance_books",id: bookID) {
-                    try AccountLedgerAdjustment.validateWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
+                    try AccountLedgerAdjustment.validateWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: projectionConflicts(bookID: bookID))
                 }
                 if collection == "finance_transactions" { try AccountLedgerBusinessRules.validateOpeningDiscardContext(value,conflicts: conflicts(bookID: AccountLedgerContract.text(value,"bookId"))); try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID)) }
                 if collection == "finance_accounts", let old = try get(collection: collection,id: id) { try AccountLedgerBusinessRules.validateAccount(value,old: old,transactions: list(collection: "finance_transactions",bookID: bookID)) }
                 if collection == "finance_reports", AccountLedgerContract.text(value,"kind") == "reconciliation" {
                     guard prior == nil, !deleted, let book = try get(collection: "finance_books",id: bookID) else { throw AccountLedgerError.invalid("核对记录作为历史保留，请新建一次核对。") }
-                    try AccountLedgerReconciliation.check(value,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: conflicts(bookID: bookID))
+                    try AccountLedgerReconciliation.check(value,book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),conflicts: projectionConflicts(bookID: bookID))
                 }
                 try checkRevision(collection: collection, value: value)
                 try execute("INSERT OR IGNORE INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)", [account, revision, collection, id, payload])
@@ -252,7 +253,7 @@ extension AccountLedgerStore {
                 try AccountLedgerContract.validate(collection: collection, value: value)
                 if collection == "finance_transactions" {
                     let book = AccountLedgerContract.text(value,"bookId")
-                    try AccountLedgerAdjustment.validateResolution(value,old: get(collection: collection,id: id),deleted: deleted,accounts: list(collection: "finance_accounts",bookID: book),transactions: list(collection: "finance_transactions",bookID: book),conflicts: conflicts(bookID: book))
+                    try AccountLedgerAdjustment.validateResolution(value,old: get(collection: collection,id: id),deleted: deleted,accounts: list(collection: "finance_accounts",bookID: book),transactions: list(collection: "finance_transactions",bookID: book),conflicts: projectionConflicts(bookID: book))
                 }
                 if collection == "finance_transactions" { try AccountLedgerBusinessRules.validateOpeningDiscardContext(value,conflicts: conflicts(bookID: AccountLedgerContract.text(value,"bookId"))); try AccountLedgerBusinessRules.validate(value,accounts: list(collection: "finance_accounts",bookID: AccountLedgerContract.text(value,"bookId")),transactions: list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId"))) }
                 if deleted, collection == "finance_transactions", try list(collection: "finance_transactions",bookID: AccountLedgerContract.text(value,"bookId")).contains(where: { AccountLedgerContract.text($0,"originalTransactionId") == id && $0["voided"] != .bool(true) }) { throw AccountLedgerError.invalid("请先撤销关联退款，再采用删除版本。") }
