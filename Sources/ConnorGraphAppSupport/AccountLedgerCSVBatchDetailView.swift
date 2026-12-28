@@ -17,6 +17,9 @@ import SwiftUI
     @State private var generation = 0
     @State private var busy = false
     @State private var failure: String?
+    @State private var withdrawalID: String?
+    @State private var withdrawalOperation = false
+    @State private var withdrawalTarget: Bool?
     init(model: AccountLedgerFeatureModel, id: String) { self.model = model; self.id = id; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
     #if os(macOS)
     private let height: CGFloat = 40
@@ -31,7 +34,12 @@ import SwiftUI
     private func back() { guard current else { return }; generation &+= 1; busy = false; failure = nil; if selected != nil { selected = nil; raw = nil } else { model.back() } }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
-            if let selected { rowDetail(selected) }
+            if withdrawalOperation {
+                let operationID = withdrawalID ?? id; let target = withdrawalTarget
+                AccountLedgerCSVWithdrawalOperationView(model: model,id: operationID,parentID: id,active: target,isCurrent: { current && withdrawalOperation && (withdrawalID ?? id) == operationID && withdrawalTarget == target },onBack: { generation &+= 1; withdrawalOperation = false; if withdrawalID == nil { busy = false; Task { await load(offset) } } },onSaved: { saved in if current { generation &+= 1; withdrawalOperation = false; withdrawalID = saved; model.reload() } }).id(owner + "|" + book + "|" + operationID + "|" + (target == nil ? "withdraw" : target == true ? "active" : "cancelled"))
+            } else if let wid = withdrawalID {
+                AccountLedgerCSVWithdrawalDetailView(model: model,id: wid,parentID: id,isCurrent: { current && withdrawalID == wid && !withdrawalOperation },onBack: { generation &+= 1; busy = false; withdrawalID = nil; Task { await load(offset) } },onState: { target in if current { generation &+= 1; withdrawalTarget = target; withdrawalOperation = true } }).id(owner + "|" + book + "|" + wid)
+            } else if let selected { rowDetail(selected) }
             else {
                 Button("← 返回导入列表") { back() }.frame(minHeight: height)
                 Text("正式入账批次").font(.title2)
@@ -42,6 +50,10 @@ import SwiftUI
                     Text("当时创建 " + String(AccountLedgerReviewUI.integer(snapshot,"createdTransactionCount")) + " 条 · 当前有效创建 " + String(AccountLedgerReviewUI.integer(snapshot,"includedCreatedTransactionCount")) + " 条")
                     Text(snapshot["complete"] == .bool(true) ? "本次读取时正式资料与账务依赖完整。当前有效数量包含全部已录入日期，更正或撤销以当前流水为准。" : "正式成员、绑定、流水或账务依赖尚未齐备或有争议，本批新增暂不计入统计。")
                     Text("已收到成员 " + String(AccountLedgerReviewUI.integer(snapshot,"receivedRowCount")) + " / " + String(AccountLedgerReviewUI.integer(snapshot,"totalRowCount")) + " · 尚缺 " + String(AccountLedgerReviewUI.integer(snapshot,"missingRowCount")))
+                    Text("当前已整额冲销创建 " + String(AccountLedgerReviewUI.integer(snapshot,"compensatedCreatedTransactionCount")) + " 条；原流水仍保留")
+                    Button("预览整批撤回…") { if current { generation &+= 1; withdrawalID = nil; withdrawalTarget = nil; withdrawalOperation = true } }.frame(minHeight: height)
+                    let withdrawals = rows(snapshot,"withdrawals")
+                    ForEach(withdrawals.indices,id: \.self) { i in let related = withdrawals[i]; let withdrawal = object(related,"batch") ?? [:]; Button("查看撤回 · " + (text(withdrawal,"state") == "cancelled" ? "已取消" : related["financiallyActive"] == .bool(true) ? "当前生效" : "待资料或核对") + " · " + text(withdrawal,"reason")) { if current { generation &+= 1; withdrawalID = text(withdrawal,"id") } }.frame(minHeight: height) }
                     if snapshot["draftVersionAvailable"] == .bool(true) { Button("查看所引用的原始草稿") { guard current else { return }; model.showDraft(text(root,"draftId")) }.frame(minHeight: height) } else { Text("所引用的原始草稿版本不在当前记录中；正式成员与来源引用继续保留。") }
                     if snapshot["reviewVersionAvailable"] == .bool(true) { Button("查看当时的核对快照") { guard current else { return }; model.showReview(text(root,"reviewId")) }.frame(minHeight: height) } else { Text("所引用的核对快照版本不在当前记录中。") }
                     let packets = rows(snapshot)
@@ -52,7 +64,7 @@ import SwiftUI
                 }
             }
             if let failure { Text(failure).foregroundStyle(.red) }
-        }.font(.system(size: 14)).task { await load(0) }.onChange(of: model.dataRevision) { _,_ in generation &+= 1; busy = false; selected = nil; raw = nil; Task { await load(offset) } }.onDisappear { generation &+= 1 }
+        }.font(.system(size: 14)).task { await load(0) }.onChange(of: model.dataRevision) { _,_ in if !withdrawalOperation && withdrawalID == nil { generation &+= 1; busy = false; selected = nil; raw = nil; Task { await load(offset) } } }.onChange(of: id) { _,_ in generation &+= 1; busy = false; selected = nil; raw = nil; withdrawalOperation = false; withdrawalID = nil; withdrawalTarget = nil; Task { await load(0) } }.onDisappear { generation &+= 1 }
     }
     @ViewBuilder private func rowDetail(_ packet: Record) -> some View {
         let member = object(packet,"member") ?? [:]; let currency = text(snapshot,"currency")
