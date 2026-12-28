@@ -109,6 +109,9 @@ public final class AccountLedgerStore: @unchecked Sendable {
 
         }
     }
+    func sourceIdentityOccupied(_ id: String) throws -> Bool {
+        try inContext { lock.lock(); defer { lock.unlock() }; return try !rows("SELECT id FROM records WHERE owner=? AND collection='finance_sources' AND id=?",[owner(),id]).isEmpty }
+    }
     public func list(collection: String, bookID: String? = nil) throws -> [[String: ConnorJSONValue]] {
         return try inContext {
             lock.lock(); defer { lock.unlock() }

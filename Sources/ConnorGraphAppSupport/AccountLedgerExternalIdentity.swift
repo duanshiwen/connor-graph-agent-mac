@@ -40,4 +40,22 @@ enum AccountLedgerExternalIdentity {
     static func checkWrite(collection: String, value: Record, old: Record?) throws {
         guard !isIdentity(collection: collection,value: value), !isIdentity(collection: collection,value: old) else { throw AccountLedgerError.invalid("外部来源身份须通过专用绑定操作保存，保留原有绑定与审计。") }
     }
+    static func lookup(book: String, identity: Record, binding: Record?, occupied: Bool, transaction: Record?, bookConflict: Bool, identityConflict: Bool, transactionPending: Bool, compensated: Bool) throws -> Record {
+        if let binding { try AccountLedgerContract.validate(collection: "finance_sources",value: binding) }
+        let k = try key(book: book,identity: identity); let matches = binding.map { text($0,"identityKey") == k && text($0,"bookId") == book } ?? false; var status = "unbound"; var reason = ""
+        if bookConflict { status = "pending"; reason = "book_conflict" }
+        else if identityConflict { status = "pending"; reason = "identity_conflict" }
+        else if binding != nil && !matches { status = "collision"; reason = "identity_collision" }
+        else if binding == nil && occupied { status = "reserved"; reason = "identity_reserved" }
+        else if let binding {
+            if let transaction, text(transaction,"bookId") == book, text(transaction,"id") == text(binding,"transactionId") {
+                if transaction["voided"] == .bool(true) { status = "voided"; reason = "transaction_voided" }
+                else if transactionPending { status = "pending"; reason = "transaction_pending" }
+                else if compensated { status = "compensated"; reason = "transaction_compensated" }
+                else if text(transaction,"revisionId") != text(binding,"transactionRevisionId") { status = "changed"; reason = "transaction_changed" }
+                else { status = "bound" }
+            } else { status = "pending"; reason = "transaction_missing" }
+        }
+        return ["state": .string("external_identity_lookup"),"bookId": .string(book),"identity": .object(identity),"identityKey": .string(k),"bindingId": .string("external_source_" + k.prefix(24)),"status": .string(status),"blockingReason": .string(reason),"identityMatches": .bool(matches),"availableForBinding": .bool(status == "unbound"),"currentTransactionValid": .bool(status == "bound"),"binding": binding.map(ConnorJSONValue.object) ?? .null,"transaction": transaction.map(ConnorJSONValue.object) ?? .null,"postedTransactionCount": .number(0)]
+    }
 }
