@@ -2,6 +2,12 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    public func previewCSVWithdrawal(bookID: String, id: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try store.transaction {
+            guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("正式批次尚未到达。") }
+            return try AccountLedgerCSVWithdrawalPreview.preview(book: book(bookID),root: root,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),batches: store.list(collection: "finance_batches",bookID: bookID),sources: store.list(collection: "finance_sources",bookID: bookID),conflicts: store.conflicts(bookID: bookID),offset: offset,limit: limit)
+        } }
+    }
     public func csvBatchPreview(bookID: String, id: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
         try store.inContext { try store.transaction {
             guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("正式批次尚未到达。") }

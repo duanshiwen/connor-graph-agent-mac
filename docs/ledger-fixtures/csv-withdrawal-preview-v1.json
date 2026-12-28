@@ -1,0 +1,326 @@
+{
+  "book": {
+    "schemaVersion": 2,
+    "id": "book",
+    "bookId": "book",
+    "revisionId": "book_revision",
+    "name": "个人",
+    "currency": "CNY",
+    "timeZone": "Asia/Shanghai"
+  },
+  "accounts": [
+    {
+      "schemaVersion": 2,
+      "id": "cash",
+      "bookId": "book",
+      "revisionId": "cash_revision",
+      "name": "现金",
+      "accountType": "asset",
+      "openingKnown": false
+    },
+    {
+      "schemaVersion": 2,
+      "id": "expense",
+      "bookId": "book",
+      "revisionId": "expense_revision",
+      "name": "餐饮",
+      "accountType": "expense",
+      "openingKnown": true
+    }
+  ],
+  "transactions": [
+    {
+      "schemaVersion": 2,
+      "id": "tx",
+      "bookId": "book",
+      "revisionId": "tx_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-01",
+      "note": "原消费",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "3800"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-3800"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_tx_77a946456228e5372f8165f0",
+      "bookId": "book",
+      "revisionId": "rev_import_tx_b9168b66584e39776b270ee2_2",
+      "kind": "expense",
+      "businessDate": "2026-01-02",
+      "note": "第一杯",
+      "entries": [
+        {
+          "accountId": "cash",
+          "amountMinor": "-1000"
+        },
+        {
+          "accountId": "expense",
+          "amountMinor": "1000"
+        }
+      ],
+      "importVersion": 1,
+      "importBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "importRowId": "commit_row_b9168b66584e39776b270ee2_2",
+      "importRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_tx_90252b70b93f20d3a2aef486",
+      "bookId": "book",
+      "revisionId": "rev_import_tx_b9168b66584e39776b270ee2_5",
+      "kind": "expense",
+      "businessDate": "2026-01-03",
+      "note": "é和é",
+      "entries": [
+        {
+          "accountId": "cash",
+          "amountMinor": "-1"
+        },
+        {
+          "accountId": "expense",
+          "amountMinor": "1"
+        }
+      ],
+      "importVersion": 1,
+      "importBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "importRowId": "commit_row_b9168b66584e39776b270ee2_5",
+      "importRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5"
+    }
+  ],
+  "batches": [
+    {
+      "schemaVersion": 2,
+      "id": "import_batch_b9168b66584e39776b270ee2",
+      "bookId": "book",
+      "revisionId": "rev_import_batch_b9168b66584e39776b270ee2",
+      "kind": "csv_commit",
+      "state": "committed",
+      "commitVersion": 1,
+      "recordedAt": "2026-01-04T00:00:00.000Z",
+      "reviewDigest": "4e1e80d07990cef3b5567c766168b7b705741981ac1ef38583e10f335c322b5e",
+      "sourceBasis": "644c6f1d993f4799fa19fe5eeb969835c3bcd7e8a6a5601d4486118ce35953cf",
+      "reviewId": "import_review_a84c32f949144494bee4361b",
+      "reviewRevisionId": "rev_review_a84c32f949144494bee4361b",
+      "draftId": "import_draft_111111111111111111111111",
+      "draftRevisionId": "draft_revision",
+      "sourceName": "核对.csv",
+      "textSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "delimiter": ",",
+      "commitBasis": "8b4526d34ade56fba0c0363fa9a222ffc0491cf11d520b4f9cabfc31a7d74399",
+      "rowCount": 6,
+      "counts": {
+        "new": 2,
+        "linked": 1,
+        "skip": 3,
+        "review": 0,
+        "error": 0
+      },
+      "requestDigest": "f90895b79da0c78373b9dca544c23580890bdf1c54e95402a2ac955a5742fd06",
+      "manifestDigest": "34fdd9e6b10bf823650d477aa7000b9000ceea04d6ee94e84a2c2dc5bb75a608"
+    }
+  ],
+  "sources": [
+    {
+      "schemaVersion": 2,
+      "id": "commit_row_b9168b66584e39776b270ee2_1",
+      "bookId": "book",
+      "revisionId": "rev_commit_row_b9168b66584e39776b270ee2_1",
+      "kind": "csv_commit_row",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "rowIndex": 1,
+      "startLine": 2,
+      "sourceId": "import_row_111111111111111111111111_1",
+      "sourceRevisionId": "row_revision_1",
+      "status": "linked",
+      "decisionNote": "与已有消费同笔",
+      "fileRowKey": "bc46479901b89bdd0f6d4c53643bea2ee36d56389126d95034f540eae9d2bad4",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-01",
+        "amountMinor": "3800",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": " =1+1 "
+      },
+      "bindingId": "import_binding_bc46479901b89bdd0f6d4c53",
+      "transactionId": "tx",
+      "initialRevisionId": "tx_revision"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "commit_row_b9168b66584e39776b270ee2_2",
+      "bookId": "book",
+      "revisionId": "rev_commit_row_b9168b66584e39776b270ee2_2",
+      "kind": "csv_commit_row",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "rowIndex": 2,
+      "startLine": 3,
+      "sourceId": "import_row_111111111111111111111111_2",
+      "sourceRevisionId": "row_revision_2",
+      "status": "new",
+      "decisionNote": "核对为不同的一杯",
+      "fileRowKey": "77a946456228e5372f8165f07ef7749a60d99f2572efb67f34058d3962187cc2",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-02",
+        "amountMinor": "1000",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": "第一杯"
+      },
+      "bindingId": "import_binding_77a946456228e5372f8165f0",
+      "transactionId": "import_tx_77a946456228e5372f8165f0",
+      "initialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "commit_row_b9168b66584e39776b270ee2_3",
+      "bookId": "book",
+      "revisionId": "rev_commit_row_b9168b66584e39776b270ee2_3",
+      "kind": "csv_commit_row",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "rowIndex": 3,
+      "startLine": 4,
+      "sourceId": "import_row_111111111111111111111111_3",
+      "sourceRevisionId": "row_revision_3",
+      "status": "skip",
+      "decisionNote": "本次不导入",
+      "fileRowKey": "2cb3c1576fb688de87aa44aaf78e845cdd6634ee02289cdfb7f6e768ff3b95ee",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-02",
+        "amountMinor": "1000",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": "第二杯"
+      }
+    },
+    {
+      "schemaVersion": 2,
+      "id": "commit_row_b9168b66584e39776b270ee2_4",
+      "bookId": "book",
+      "revisionId": "rev_commit_row_b9168b66584e39776b270ee2_4",
+      "kind": "csv_commit_row",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "rowIndex": 4,
+      "startLine": 5,
+      "sourceId": "import_row_111111111111111111111111_4",
+      "sourceRevisionId": "row_revision_4",
+      "status": "skip",
+      "decisionNote": "日期无效，保留原文后补核对",
+      "fileRowKey": "88a16c3350ab8b4b267b4532c54a0aa5037af0eb47aa0f579ed2ece7ab66d8e9"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "commit_row_b9168b66584e39776b270ee2_5",
+      "bookId": "book",
+      "revisionId": "rev_commit_row_b9168b66584e39776b270ee2_5",
+      "kind": "csv_commit_row",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "rowIndex": 5,
+      "startLine": 6,
+      "sourceId": "import_row_111111111111111111111111_5",
+      "sourceRevisionId": "row_revision_5",
+      "status": "new",
+      "decisionNote": "",
+      "fileRowKey": "90252b70b93f20d3a2aef4860946fd754ca1e95525d85d027a5d879620c6284a",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-03",
+        "amountMinor": "1",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": "é和é"
+      },
+      "bindingId": "import_binding_90252b70b93f20d3a2aef486",
+      "transactionId": "import_tx_90252b70b93f20d3a2aef486",
+      "initialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "commit_row_b9168b66584e39776b270ee2_6",
+      "bookId": "book",
+      "revisionId": "rev_commit_row_b9168b66584e39776b270ee2_6",
+      "kind": "csv_commit_row",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "rowIndex": 6,
+      "startLine": 7,
+      "sourceId": "import_row_111111111111111111111111_6",
+      "sourceRevisionId": "row_revision_6",
+      "status": "skip",
+      "decisionNote": "空白行不入账",
+      "fileRowKey": "b23f385974d39f82bafe25ee68f9e9cf83532d7b72f1c7126f06bdd39244c944"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_binding_bc46479901b89bdd0f6d4c53",
+      "bookId": "book",
+      "revisionId": "rev_import_binding_b9168b66584e39776b270ee2_1",
+      "kind": "csv_binding",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "memberId": "commit_row_b9168b66584e39776b270ee2_1",
+      "transactionId": "tx",
+      "initialRevisionId": "tx_revision",
+      "fileRowKey": "bc46479901b89bdd0f6d4c53643bea2ee36d56389126d95034f540eae9d2bad4",
+      "textSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "delimiter": ",",
+      "rowIndex": 1
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_binding_77a946456228e5372f8165f0",
+      "bookId": "book",
+      "revisionId": "rev_import_binding_b9168b66584e39776b270ee2_2",
+      "kind": "csv_binding",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "memberId": "commit_row_b9168b66584e39776b270ee2_2",
+      "transactionId": "import_tx_77a946456228e5372f8165f0",
+      "initialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2",
+      "fileRowKey": "77a946456228e5372f8165f07ef7749a60d99f2572efb67f34058d3962187cc2",
+      "textSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "delimiter": ",",
+      "rowIndex": 2
+    },
+    {
+      "schemaVersion": 2,
+      "id": "import_binding_90252b70b93f20d3a2aef486",
+      "bookId": "book",
+      "revisionId": "rev_import_binding_b9168b66584e39776b270ee2_5",
+      "kind": "csv_binding",
+      "commitVersion": 1,
+      "batchId": "import_batch_b9168b66584e39776b270ee2",
+      "memberId": "commit_row_b9168b66584e39776b270ee2_5",
+      "transactionId": "import_tx_90252b70b93f20d3a2aef486",
+      "initialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5",
+      "fileRowKey": "90252b70b93f20d3a2aef4860946fd754ca1e95525d85d027a5d879620c6284a",
+      "textSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "delimiter": ",",
+      "rowIndex": 5
+    }
+  ],
+  "conflicts": [],
+  "expectedBasis": "1ead9a047707cf6988007fa515ee1ca2ee073b1acd218c9f15b367a9b4d9b591",
+  "expectedCounts": {
+    "reversed": 2,
+    "already_voided": 0,
+    "linked": 1,
+    "skipped": 3,
+    "blocked": 0
+  }
+}

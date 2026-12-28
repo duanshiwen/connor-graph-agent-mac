@@ -6,6 +6,26 @@ import ConnorGraphAgent
 // Source/static checks only on this host; no Swift compiler, test or device execution.
 @Suite("CSV batch complete visibility")
 struct AccountLedgerCSVBatchTests {
+    @Test func withdrawalPreviewHasIndependentBasisFullCountsAndNoWrites() throws {
+        let v = try fixture("csv-withdrawal-preview-v1"); let book = try record(v,"book"); let batches = records(v,"batches"); let accounts = records(v,"accounts"); let txs = records(v,"transactions"); let sources = records(v,"sources")
+        let p = try AccountLedgerCSVWithdrawalPreview.preview(book: book,root: batches[0],accounts: accounts,transactions: txs,batches: batches,sources: sources,conflicts: [],offset: 0,limit: 1)
+        #expect(p["basis"] == v["expectedBasis"]); #expect(p["counts"] == v["expectedCounts"]); #expect(p["readyForWithdrawal"] == .bool(true)); #expect(records(p,"rows").count == 1)
+        let reordered = try AccountLedgerCSVWithdrawalPreview.preview(book: book,root: batches[0],accounts: Array(accounts.reversed()),transactions: Array(txs.reversed()),batches: batches,sources: Array(sources.reversed()),conflicts: [],offset: 3,limit: 2); #expect(p["basis"] == reordered["basis"])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("withdraw-preview-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: url) }; let s = AccountLedgerService(store: try AccountLedgerStore(url: url.appendingPathComponent("a.sqlite"),owner: { "alice" })); let (_,_,plan) = try prepared(s); try all(s,plan); let before = try s.store.syncRecords().count
+        let ready = try s.previewCSVWithdrawal(bookID: "book",id: text(plan.root,"id")); #expect(ready["readyForWithdrawal"] == .bool(true)); #expect(try s.store.syncRecords().count == before); #expect(try expense(s) == "4801")
+        var changed = plan.transactions[0]; changed["parentRevisionId"] = changed["revisionId"]; changed["revisionId"] = .string("edited"); changed["note"] = .string("已更正"); try arrive(s,"finance_transactions",[changed],2)
+        let blocked = try s.previewCSVWithdrawal(bookID: "book",id: text(plan.root,"id"),offset: 0,limit: 1); #expect(blocked["readyForWithdrawal"] == .bool(false)); #expect(array(blocked,"blockingReasons").contains(.string("original_edited"))); #expect(ready["basis"] != blocked["basis"])
+        changed["parentRevisionId"] = changed["revisionId"]; changed["revisionId"] = .string("voided_edited"); changed["voided"] = .bool(true); try arrive(s,"finance_transactions",[changed],3); #expect(try record(s.previewCSVWithdrawal(bookID: "book",id: text(plan.root,"id")),"counts")["already_voided"] == .number(1))
+    }
+    @Test func withdrawalPreviewRejectsIncompleteDependenciesAndReservedIdentity() throws {
+        let v = try fixture("csv-withdrawal-preview-v1"); let book = try record(v,"book"); let batches = records(v,"batches"); let accounts = records(v,"accounts"); let txs = records(v,"transactions"); let sources = records(v,"sources")
+        func preview(_ t: [Record], _ s: [Record]) throws -> Record { try AccountLedgerCSVWithdrawalPreview.preview(book: book,root: batches[0],accounts: accounts,transactions: t,batches: batches,sources: s,conflicts: [],offset: 0,limit: 1) }
+        #expect(try preview(txs,Array(sources.dropLast()))["readyForWithdrawal"] == .bool(false))
+        let original = try #require(txs.first { $0["importVersion"] != nil }); var dep = original; dep["id"] = .string("refund"); dep["originalTransactionId"] = original["id"]; #expect(try array(preview(txs + [dep],sources),"blockingReasons").contains(.string("active_dependency")))
+        let member = try #require(sources.first { text($0,"kind") == "csv_commit_row" && $0["transactionId"] == original["id"] }); let binding: Record = ["id": .string("withdraw_binding_" + String(AccountLedgerCSVWithdrawalPreview.rowKey(book: "book",source: member).prefix(24))),"bookId": .string("book"),"revisionId": .string("reserved")]
+        #expect(try array(preview(txs,sources + [binding]),"blockingReasons").contains(.string("withdrawal_identity_reserved")))
+        #expect(throws: AccountLedgerError.self) { try AccountLedgerCSVWithdrawalPreview.preview(book: book,root: batches[0],accounts: accounts,transactions: txs,batches: batches,sources: sources,conflicts: [],offset: -1,limit: 100) }
+    }
     typealias Record = [String: ConnorJSONValue]
     private func text(_ v: Record, _ k: String) -> String { AccountLedgerContract.text(v,k) }
     private func record(_ v: Record, _ k: String) throws -> Record { guard case let .object(o)? = v[k] else { throw AccountLedgerError.invalid("样本字段缺失。") }; return o }
