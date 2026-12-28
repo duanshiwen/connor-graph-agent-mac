@@ -39,12 +39,12 @@ enum AccountLedgerBudget {
         let av = Array(a.utf8); let bv = Array(b.utf8); var i = av.count - 1; var j = bv.count - 1; var borrow = 0; var output: [UInt8] = []
         while i >= 0 { var n = Int(av[i]) - 48 - borrow - (j >= 0 ? Int(bv[j]) - 48 : 0); borrow = n < 0 ? 1 : 0; if n < 0 { n += 10 }; output.append(UInt8(n + 48)); i -= 1; j -= 1 }; return canonical(String(decoding: output.reversed(),as: UTF8.self))
     }
-    private static func negative(_ value: String) -> String { value == "0" ? "0" : value.hasPrefix("-") ? String(value.dropFirst()) : "-" + value }
-    private static func add(_ a: String,_ b: String) -> String {
+    static func negative(_ value: String) -> String { value == "0" ? "0" : value.hasPrefix("-") ? String(value.dropFirst()) : "-" + value }
+    static func add(_ a: String,_ b: String) -> String {
         let an = a.hasPrefix("-"); let bn = b.hasPrefix("-"); let av = an ? String(a.dropFirst()) : a; let bv = bn ? String(b.dropFirst()) : b
         if an == bn { let result = addUnsigned(av,bv); return an && result != "0" ? "-" + result : result }; let compared = compareUnsigned(av,bv); if compared == 0 { return "0" }; let result = compared > 0 ? subtractUnsigned(av,bv) : subtractUnsigned(bv,av); return (compared > 0 ? an : bn) ? "-" + result : result
     }
-    private static func usage(_ value: String,_ ceiling: String) -> String {
+    static func usage(_ value: String,_ ceiling: String) -> String {
         let isNegative = value.hasPrefix("-"); let numerator = canonical((isNegative ? String(value.dropFirst()) : value) + "0000"); var remainder = "0"; var output = ""
         for digit in numerator.utf8 { remainder = canonical((remainder == "0" ? "" : remainder) + String(decoding: [digit],as: UTF8.self)); var n = 0; while compareUnsigned(remainder,ceiling) >= 0 { remainder = subtractUnsigned(remainder,ceiling); n += 1 }; output += String(n) }; let result = canonical(output); return isNegative && result != "0" ? "-" + result : result
     }
