@@ -281,6 +281,7 @@ extension AccountLedgerStore {
                 if keepLocal {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
+                    try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: remote)
                 }
                 try AccountLedgerContract.validate(collection: collection, value: value)
                 if collection == "finance_transactions" {
