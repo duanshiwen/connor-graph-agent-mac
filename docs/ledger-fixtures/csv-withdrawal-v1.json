@@ -1,0 +1,267 @@
+{
+  "requestId": "withdraw-batch",
+  "reason": "撤回测试\n保留原始来源",
+  "recordedAt": "2026-01-05T00:00:00.000Z",
+  "basis": "1ead9a047707cf6988007fa515ee1ca2ee073b1acd218c9f15b367a9b4d9b591",
+  "expectedRoot": {
+    "schemaVersion": 2,
+    "id": "withdraw_batch_17de74f6428aeb0435e7f7be",
+    "bookId": "book",
+    "revisionId": "rev_withdraw_batch_17de74f6428aeb0435e7f7be",
+    "kind": "csv_withdrawal",
+    "withdrawalVersion": 1,
+    "state": "active",
+    "stateRevisionId": "rev_withdraw_batch_17de74f6428aeb0435e7f7be",
+    "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+    "sourceBatchRevisionId": "rev_import_batch_b9168b66584e39776b270ee2",
+    "sourceManifestDigest": "34fdd9e6b10bf823650d477aa7000b9000ceea04d6ee94e84a2c2dc5bb75a608",
+    "basis": "1ead9a047707cf6988007fa515ee1ca2ee073b1acd218c9f15b367a9b4d9b591",
+    "reason": "撤回测试\n保留原始来源",
+    "recordedAt": "2026-01-05T00:00:00.000Z",
+    "rowCount": 6,
+    "counts": {
+      "reversed": 2,
+      "already_voided": 0,
+      "linked": 1,
+      "skipped": 3
+    },
+    "requestDigest": "c8d982f6c676c97f9fb812ffe6d21874a93314ece8944047f2d78b332aa5900d",
+    "manifestDigest": "700cf8dc6975fe4ffda067429115bc3cbea96f89920c5ddc056a1a3be58a1f67"
+  },
+  "expectedMembers": [
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_row_17de74f6428aeb0435e7f7be_1",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_row_17de74f6428aeb0435e7f7be_1",
+      "kind": "csv_withdrawal_row",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_1",
+      "sourceMemberRevisionId": "rev_commit_row_b9168b66584e39776b270ee2_1",
+      "rowIndex": 1,
+      "status": "linked",
+      "originalTransactionId": "tx",
+      "originalRevisionId": "tx_revision",
+      "originalInitialRevisionId": "tx_revision",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-01",
+        "amountMinor": "3800",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": " =1+1 "
+      }
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_row_17de74f6428aeb0435e7f7be_2",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_row_17de74f6428aeb0435e7f7be_2",
+      "kind": "csv_withdrawal_row",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_2",
+      "sourceMemberRevisionId": "rev_commit_row_b9168b66584e39776b270ee2_2",
+      "rowIndex": 2,
+      "status": "reversed",
+      "originalTransactionId": "import_tx_77a946456228e5372f8165f0",
+      "originalRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2",
+      "originalInitialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-02",
+        "amountMinor": "1000",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": "第一杯"
+      },
+      "withdrawalKey": "a257c24fd3a8176950316534f7aeff6c436a38026de88079f6923e4ea074d02e",
+      "bindingId": "withdraw_binding_a257c24fd3a8176950316534",
+      "reversalId": "withdraw_tx_a257c24fd3a8176950316534",
+      "initialReversalRevisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_2"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_row_17de74f6428aeb0435e7f7be_3",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_row_17de74f6428aeb0435e7f7be_3",
+      "kind": "csv_withdrawal_row",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_3",
+      "sourceMemberRevisionId": "rev_commit_row_b9168b66584e39776b270ee2_3",
+      "rowIndex": 3,
+      "status": "skipped",
+      "originalTransactionId": "",
+      "originalRevisionId": "",
+      "originalInitialRevisionId": "",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-02",
+        "amountMinor": "1000",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": "第二杯"
+      }
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_row_17de74f6428aeb0435e7f7be_4",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_row_17de74f6428aeb0435e7f7be_4",
+      "kind": "csv_withdrawal_row",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_4",
+      "sourceMemberRevisionId": "rev_commit_row_b9168b66584e39776b270ee2_4",
+      "rowIndex": 4,
+      "status": "skipped",
+      "originalTransactionId": "",
+      "originalRevisionId": "",
+      "originalInitialRevisionId": ""
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_row_17de74f6428aeb0435e7f7be_5",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_row_17de74f6428aeb0435e7f7be_5",
+      "kind": "csv_withdrawal_row",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_5",
+      "sourceMemberRevisionId": "rev_commit_row_b9168b66584e39776b270ee2_5",
+      "rowIndex": 5,
+      "status": "reversed",
+      "originalTransactionId": "import_tx_90252b70b93f20d3a2aef486",
+      "originalRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5",
+      "originalInitialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5",
+      "proposal": {
+        "kind": "expense",
+        "businessDate": "2026-01-03",
+        "amountMinor": "1",
+        "fromAccountId": "cash",
+        "toAccountId": "expense",
+        "note": "é和é"
+      },
+      "withdrawalKey": "e7140d14ece2e90c4b3f843e9257b22f1af9bd4911fa2c1e0e7d5d2d410dd6cc",
+      "bindingId": "withdraw_binding_e7140d14ece2e90c4b3f843e",
+      "reversalId": "withdraw_tx_e7140d14ece2e90c4b3f843e",
+      "initialReversalRevisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_5"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_row_17de74f6428aeb0435e7f7be_6",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_row_17de74f6428aeb0435e7f7be_6",
+      "kind": "csv_withdrawal_row",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_6",
+      "sourceMemberRevisionId": "rev_commit_row_b9168b66584e39776b270ee2_6",
+      "rowIndex": 6,
+      "status": "skipped",
+      "originalTransactionId": "",
+      "originalRevisionId": "",
+      "originalInitialRevisionId": ""
+    }
+  ],
+  "expectedBindings": [
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_binding_a257c24fd3a8176950316534",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_binding_17de74f6428aeb0435e7f7be_2",
+      "kind": "csv_withdrawal_binding",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "memberId": "withdraw_row_17de74f6428aeb0435e7f7be_2",
+      "rowIndex": 2,
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_2",
+      "originalTransactionId": "import_tx_77a946456228e5372f8165f0",
+      "originalInitialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2",
+      "withdrawalKey": "a257c24fd3a8176950316534f7aeff6c436a38026de88079f6923e4ea074d02e",
+      "reversalId": "withdraw_tx_a257c24fd3a8176950316534",
+      "initialReversalRevisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_2"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_binding_e7140d14ece2e90c4b3f843e",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_binding_17de74f6428aeb0435e7f7be_5",
+      "kind": "csv_withdrawal_binding",
+      "withdrawalVersion": 1,
+      "batchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "memberId": "withdraw_row_17de74f6428aeb0435e7f7be_5",
+      "rowIndex": 5,
+      "sourceBatchId": "import_batch_b9168b66584e39776b270ee2",
+      "sourceMemberId": "commit_row_b9168b66584e39776b270ee2_5",
+      "originalTransactionId": "import_tx_90252b70b93f20d3a2aef486",
+      "originalInitialRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5",
+      "withdrawalKey": "e7140d14ece2e90c4b3f843e9257b22f1af9bd4911fa2c1e0e7d5d2d410dd6cc",
+      "reversalId": "withdraw_tx_e7140d14ece2e90c4b3f843e",
+      "initialReversalRevisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_5"
+    }
+  ],
+  "expectedTransactions": [
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_tx_a257c24fd3a8176950316534",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_2",
+      "kind": "reversal",
+      "withdrawalVersion": 1,
+      "businessDate": "2026-01-02",
+      "note": "第一杯",
+      "entries": [
+        {
+          "accountId": "cash",
+          "amountMinor": "1000"
+        },
+        {
+          "accountId": "expense",
+          "amountMinor": "-1000"
+        }
+      ],
+      "withdrawalBatchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "withdrawalRowId": "withdraw_row_17de74f6428aeb0435e7f7be_2",
+      "withdrawalRevisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_2",
+      "withdrawalOriginalId": "import_tx_77a946456228e5372f8165f0",
+      "withdrawalOriginalRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_2",
+      "withdrawalKey": "a257c24fd3a8176950316534f7aeff6c436a38026de88079f6923e4ea074d02e"
+    },
+    {
+      "schemaVersion": 2,
+      "id": "withdraw_tx_e7140d14ece2e90c4b3f843e",
+      "bookId": "book",
+      "revisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_5",
+      "kind": "reversal",
+      "withdrawalVersion": 1,
+      "businessDate": "2026-01-03",
+      "note": "é和é",
+      "entries": [
+        {
+          "accountId": "cash",
+          "amountMinor": "1"
+        },
+        {
+          "accountId": "expense",
+          "amountMinor": "-1"
+        }
+      ],
+      "withdrawalBatchId": "withdraw_batch_17de74f6428aeb0435e7f7be",
+      "withdrawalRowId": "withdraw_row_17de74f6428aeb0435e7f7be_5",
+      "withdrawalRevisionId": "rev_withdraw_tx_17de74f6428aeb0435e7f7be_5",
+      "withdrawalOriginalId": "import_tx_90252b70b93f20d3a2aef486",
+      "withdrawalOriginalRevisionId": "rev_import_tx_b9168b66584e39776b270ee2_5",
+      "withdrawalKey": "e7140d14ece2e90c4b3f843e9257b22f1af9bd4911fa2c1e0e7d5d2d410dd6cc"
+    }
+  ]
+}

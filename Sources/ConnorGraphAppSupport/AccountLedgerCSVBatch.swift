@@ -17,7 +17,7 @@ enum AccountLedgerCSVBatch {
     private static func tag(_ s: String, _ prefix: String) -> Bool { s.hasPrefix(prefix) && s.utf8.count == prefix.utf8.count + 24 && hex(String(s.dropFirst(prefix.count)),24) }
     private static func hash(_ fields: [String]) -> String { var h = SHA256(); for s in fields { h.update(data: Data((String(s.utf8.count) + ":").utf8)); h.update(data: Data(s.utf8)) }; return h.finalize().map { String(format: "%02x",$0) }.joined() }
     private static func same(_ a: Record, _ b: Record) throws -> Bool { let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; return try encoder.encode(a) == encoder.encode(b) }
-    private static func timestamp(_ s: String) -> Bool {
+    static func timestamp(_ s: String) -> Bool {
         let b = Array(s.utf8); guard b.count == 24, b[4] == 45, b[7] == 45, b[10] == 84, b[13] == 58, b[16] == 58, b[19] == 46, b[23] == 90, b.enumerated().allSatisfy({ [4,7,10,13,16,19,23].contains($0.offset) || (48...57).contains($0.element) }), AccountLedgerCSVMapping.validDate(String(decoding: b.prefix(10),as: UTF8.self)), let hour = Int(String(decoding: b[11..<13],as: UTF8.self)), let minute = Int(String(decoding: b[14..<16],as: UTF8.self)), let second = Int(String(decoding: b[17..<19],as: UTF8.self)) else { return false }; return hour <= 23 && minute <= 59 && second <= 59
     }
     private static func isKind(_ collection: String, _ v: Record?, _ kind: String) -> Bool { guard let v else { return false }; return (collection == "finance_batches" && kind == "csv_commit" || collection == "finance_sources" && ["csv_commit_row","csv_binding"].contains(kind)) && text(v,"kind") == kind }
@@ -33,7 +33,7 @@ enum AccountLedgerCSVBatch {
             fields += [String(try integer(row,"rowIndex",1,100000)),String(try integer(row,"startLine",2,20971521))]; fields += ["sourceId","sourceRevisionId","status","decisionNote","fileRowKey","bindingId","transactionId","initialRevisionId"].map { text(row,$0) }; let p = object(row,"proposal"); fields.append(p == nil ? "absent" : "proposal"); fields += ["kind","businessDate","amountMinor","fromAccountId","toAccountId","note"].map { text(p ?? [:],$0) }
         }; return hash(fields)
     }
-    private static func proposal(_ v: Record, required: Bool) throws {
+    static func proposal(_ v: Record, required: Bool) throws {
         guard let p = object(v,"proposal") else { guard !required, v["proposal"] == nil || v["proposal"] == .null else { throw AccountLedgerError.invalid("正式新增或关联须有拟记账依据。") }; return }
         guard p.count == 6, ["kind","businessDate","amountMinor","fromAccountId","toAccountId","note"].allSatisfy({ if case .string? = p[$0] { return true }; return false }), ["expense","income","transfer","repayment"].contains(text(p,"kind")), AccountLedgerCSVMapping.validDate(text(p,"businessDate")), try AccountLedgerContract.minor(text(p,"amountMinor")) > 0, id(text(p,"fromAccountId")), id(text(p,"toAccountId")), text(p,"fromAccountId") != text(p,"toAccountId") else { throw AccountLedgerError.invalid("批次拟记账内容无效。") }
         let note = text(p,"note"); guard !note.contains("\0"), note.utf8.count <= 64 * 1024 else { throw AccountLedgerError.invalid("批次原始备注含无效字符或超过上限。") }

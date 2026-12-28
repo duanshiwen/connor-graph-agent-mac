@@ -146,6 +146,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 let reviewRoot = collection == "finance_sources" ? try get(collection: "finance_batches",id: AccountLedgerContract.text(value,"reviewId")) : nil
                 let reviewSource = collection == "finance_sources" ? try get(collection: "finance_sources",id: AccountLedgerContract.text(value,"sourceId")) : nil
                 try AccountLedgerCSVBatch.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
+                try AccountLedgerCSVWithdrawal.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerCSVReview.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,root: reviewRoot,source: reviewSource)
                 try AccountLedgerImportDraft.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,batch: rawBatch)
                 if ["finance_accounts","finance_transactions"].contains(collection), let book = try get(collection: "finance_books",id: bookID) {
