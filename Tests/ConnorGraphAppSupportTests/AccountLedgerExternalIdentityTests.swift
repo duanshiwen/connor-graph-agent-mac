@@ -7,6 +7,12 @@ import ConnorGraphAgent
 @Suite("External source literal identity")
 struct AccountLedgerExternalIdentityTests {
     typealias Record = [String: ConnorJSONValue]
+    @Test func schemaAndParentDoNotCoerceJSONTypes() throws {
+        let base: Record = ["schemaVersion": .number(2),"id": .string("account"),"bookId": .string("book"),"revisionId": .string("revision"),"name": .string("分类"),"accountType": .string("expense")]
+        for parent in [ConnorJSONValue.null,.string(""),.string("parent")] { var valid = base; valid["parentRevisionId"] = parent; try AccountLedgerContract.validate(collection: "finance_accounts",value: valid) }
+        for parent in [ConnorJSONValue.bool(false),.bool(true),.number(0),.number(1),.array([]),.object([:]),.array([.string("parent")])] { var bad = base; bad["parentRevisionId"] = parent; #expect(throws: (any Error).self) { try AccountLedgerContract.validate(collection: "finance_accounts",value: bad) } }
+        var quoted = base; quoted["schemaVersion"] = .string("2"); #expect(throws: (any Error).self) { try AccountLedgerContract.validate(collection: "finance_accounts",value: quoted) }
+    }
     private func text(_ v: Record,_ k: String) -> String { AccountLedgerContract.text(v,k) }
     private func fixture() throws -> Record { let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent(); return try JSONDecoder().decode(Record.self,from: Data(contentsOf: root.appendingPathComponent("docs/ledger-fixtures/external-identity-v1.json"))) }
     private func object(_ v: Record,_ k: String) throws -> Record { guard case let .object(r)? = v[k] else { throw AccountLedgerError.invalid("fixture object") }; return r }

@@ -42,6 +42,7 @@ public enum AccountLedgerContract {
         func validID(_ id: String) -> Bool { id.range(of: #"\A[a-zA-Z0-9_-]{1,128}\z"#, options: .regularExpression) != nil }
         guard collections.contains(collection), value["schemaVersion"] == .number(2),
               ["id", "bookId", "revisionId"].allSatisfy({ validID(text(value, $0)) }) else { throw AccountLedgerError.invalid("账务版本或标识无效。") }
+        if let parent = value["parentRevisionId"] { switch parent { case .null, .string(_): break; default: throw AccountLedgerError.invalid("父版本须为文本或null。") } }
         guard text(value,"revisionId") != text(value,"parentRevisionId") else { throw AccountLedgerError.invalid("修订不能引用自身。") }
         try AccountLedgerCSVReview.validate(collection: collection,value: value)
         try AccountLedgerImportDraft.validate(collection: collection,value: value)
