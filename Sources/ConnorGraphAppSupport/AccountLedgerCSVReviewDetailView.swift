@@ -53,7 +53,7 @@ import SwiftUI
         }.font(.system(size: 14)).task { await load(0) }.onChange(of: model.dataRevision) { _,_ in if edit == nil { generation &+= 1; busy = false; selected = nil; evidence = nil; Task { await load(0) } } }.onDisappear { generation &+= 1 }
     }
     @ViewBuilder private var listView: some View {
-        Text("已保存的核对快照 · 尚未入账").font(.title2)
+        Text("已保存的核对快照 · 决定历史").font(.title2)
         Text(AccountLedgerReviewUI.time(text(root,"recordedAt"))); Text(AccountLedgerReviewUI.counts(root))
         Text("本次读取时：" + (snapshot["complete"] == .bool(true) ? "核对行完整" : "核对行未齐备或有争议") + " · " + (snapshot["isCurrentBasis"] == .bool(true) ? "依据仍一致" : "依据已变化，旧决定仅供查看"))
         Text(text(snapshot,"staleReason"))

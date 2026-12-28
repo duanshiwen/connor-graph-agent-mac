@@ -81,7 +81,7 @@ import Foundation
     private var previewView: some View {
         let values = rows(preview)
         return Group {
-            Text("导入映射预览").font(.title2); Text("尚未入账。同日同额只列待核对，不自动跳过或合并。")
+            Text("导入映射预览").font(.title2); Text("本页为映射预览，正式结果以入账批次为准。同日同额只列待核对，不自动跳过或合并。")
             if case let .object(counts)? = preview["counts"] { Text(["new","linked","skip","review","error"].map { status($0) + " " + String(integer(counts,$0)) }.joined(separator: " · ") + " · 总行数 " + String(integer(preview,"totalRowCount"))) }
             Text("统一类型：" + kind + " · 贷方：" + from + " · 借方：" + to)
             ForEach(values.indices,id: \.self) { index in let row = values[index]; Button { choose(row) } label: { Text("第 " + String(integer(row,"rowIndex")) + " 条 · " + status(text(row,"status")) + " · " + reason(text(row,"reason")) + choiceLabel(row)).frame(maxWidth: .infinity,minHeight: height,alignment: .leading) } }

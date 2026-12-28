@@ -74,7 +74,7 @@ private let ledgerOperationHeight: CGFloat = 48
     private var importDraftList: some View {
         VStack(alignment: .leading,spacing: 8) {
             Button("选择文件生成草稿") { model.selectedBatchID = nil; model.selectedReviewID = nil; model.selectedDraftID = nil; model.form = "csv-draft"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            Text("已保存核对 · 尚未入账").font(.headline)
+            Text("已保存核对决定").font(.headline)
             ForEach(Array(model.reviews.prefix(200)),id: \.ledgerID) { review in Button { model.showReview(ledgerText(review,"id")) } label: { Text(AccountLedgerReviewUI.time(ledgerText(review,"recordedAt")) + " · " + AccountLedgerReviewUI.counts(review)).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
             Text("正式入账批次").font(.headline)
             ForEach(Array(model.batches.prefix(200)),id: \.ledgerID) { batch in Button { model.showBatch(ledgerText(batch,"id")) } label: { Text(AccountLedgerReviewUI.time(ledgerText(batch,"recordedAt")) + " · " + ledgerText(batch,"sourceName") + " · " + AccountLedgerBatchUI.counts(batch)).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
@@ -584,7 +584,7 @@ private func ledgerCSVFile(_ url: URL) throws -> String {
     @ViewBuilder private func rawRow(_ row: [String: ConnorJSONValue]) -> some View {
         Text("原始第 " + ledgerJSON(row["startLine"]) + " 行").font(.title2)
         Button("← 返回草稿") { selectedRow = nil }.frame(minHeight: ledgerOperationHeight)
-        if row["parseError"] != nil { Text("该行列数与表头不符，已保留原始单元格，尚未入账。") }
+        if row["parseError"] != nil { Text("该行列数与表头不符，已保留原始单元格；预览不生成流水。") }
         let headers = ledgerCSVStrings(draft,"headers"); let cells = ledgerCSVStrings(row,"cells")
         ForEach(Array(cells.enumerated()),id: \.offset) { index, cell in Text("第 " + String(index + 1) + " 列 · " + (index < headers.count ? headers[index] : "额外列")); Text(cell).textSelection(.enabled) }
         Text("来源记录：" + ledgerText(row,"id")).textSelection(.enabled)

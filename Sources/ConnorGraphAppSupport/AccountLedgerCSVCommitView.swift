@@ -31,7 +31,7 @@ import SwiftUI
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
             Button("← 返回核对快照") { generation &+= 1; busy = false; onBack() }.frame(minHeight: height)
-            Text("入账影响预览 · 尚未入账").font(.title2)
+            Text("入账影响预览").font(.title2)
             Text("口径：全部已录入日期，包含未来日期；仅含有效、无争议的流水。未知期初账户继续显示已录入变动。")
             Button("重新读取影响") { Task { await load(offset) } }.frame(minHeight: height).disabled(busy || posting)
             if posting { Text("正在保存完整批次…") }
@@ -40,7 +40,7 @@ import SwiftUI
                 Text(AccountLedgerReviewUI.counts(snapshot))
                 if snapshot["readyForCommit"] == .bool(true) { impacts }
                 else { Text("当前仍有以下事项待处理，暂不能进入入账确认。"); if case let .array(codes)? = snapshot["blockingReasons"] { ForEach(codes.indices,id: \.self) { i in if case let .string(code) = codes[i] { Text(block(code)) } } } }
-                Text("核对行（尚未正式入账）").font(.headline)
+                Text("核对行（本次预览，正式结果以批次为准）").font(.headline)
                 let rows = AccountLedgerReviewUI.rows(snapshot)
                 ForEach(rows.indices,id: \.self) { i in let row = rows[i]; Button { generation &+= 1; onRow(row) } label: { Text("第 " + String(AccountLedgerReviewUI.integer(row,"rowIndex")) + " 条 · " + AccountLedgerReviewUI.action(text(row,"decision")) + " · " + text(row,"decisionNote")).frame(maxWidth: .infinity,minHeight: height,alignment: .leading) } }
                 if offset > 0 { Button("上一页") { Task { await load(max(0,offset - 100)) } }.frame(minHeight: height) }
