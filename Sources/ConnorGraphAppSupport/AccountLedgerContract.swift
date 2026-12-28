@@ -70,6 +70,7 @@ public enum AccountLedgerContract {
             _ = try minor(text(value,"observedMinor"))
         }
         try AccountLedgerBudget.validate(collection: collection,value: value)
+        try AccountLedgerSchedule.validate(collection: collection,value: value)
         try AccountLedgerCSVBatch.validate(collection: collection,value: value)
         try AccountLedgerCSVWithdrawal.validate(collection: collection,value: value)
         try AccountLedgerExternalIdentity.validate(collection: collection,value: value)

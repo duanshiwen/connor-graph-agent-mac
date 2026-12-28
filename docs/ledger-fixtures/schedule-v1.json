@@ -1,0 +1,25 @@
+{
+  "requestId": "schedule-calendar",
+  "expectedPlan": {
+    "schemaVersion": 2,
+    "id": "schedule_0831c21fd53fcaad7d195da2",
+    "bookId": "book",
+    "revisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+    "kind": "schedule",
+    "scheduleVersion": 1,
+    "creationKey": "0831c21fd53fcaad7d195da21c645733ead681f1b11a4855e379f81ab076ead6",
+    "scheduleRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+    "name": "月末订阅",
+    "currency": "CNY",
+    "scheduleType": "subscription",
+    "fromAccountId": "cash",
+    "toAccountId": "expense",
+    "startDate": "2026-01-31",
+    "untilExclusive": "2026-05-01",
+    "anchorDay": 31,
+    "intervalMonths": 1,
+    "leadDays": 3,
+    "expectedMinor": "5000",
+    "status": "active"
+  }
+}
