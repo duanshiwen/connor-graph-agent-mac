@@ -1,0 +1,55 @@
+{
+  "baseFixture": "savings-allocation-v1.json",
+  "context": "fixture_context",
+  "today": "2026-01-31",
+  "cases": [
+    {
+      "id": "fresh_set",
+      "existing": false,
+      "action": "set",
+      "basis": "48fd2d28eb94c1753aa1d3ea431bbdbef8779780f7155723c6fe58a06516b168",
+      "canSubmit": true,
+      "beforeMinor": "0",
+      "afterMinor": "90000",
+      "availableAfterMinor": "10000",
+      "blockingReasons": []
+    },
+    {
+      "id": "existing_set",
+      "existing": true,
+      "action": "set",
+      "basis": "76d532cc8a79eb18b183f439faba7e5f115ce14fee2654a919131f284637e977",
+      "canSubmit": true,
+      "beforeMinor": "90000",
+      "afterMinor": "90000",
+      "availableAfterMinor": "10000",
+      "blockingReasons": []
+    },
+    {
+      "id": "future_observation",
+      "existing": false,
+      "today": "2026-01-30",
+      "action": "set",
+      "basis": "1e25424ec72a9b60778564c1d0375ce8278f62b3c88a99183f43ad0f9c167833",
+      "canSubmit": false,
+      "beforeMinor": "0",
+      "afterMinor": "90000",
+      "availableAfterMinor": null,
+      "blockingReasons": [
+        "future_reconciliation"
+      ]
+    },
+    {
+      "id": "release_missing_dependencies",
+      "existing": true,
+      "missingDependencies": true,
+      "action": "release",
+      "basis": "0e1b389a74e4fef8f824a9a0af26ad5b80de6740220c2812cf9deea7251f0a54",
+      "canSubmit": true,
+      "beforeMinor": "90000",
+      "afterMinor": "75000",
+      "availableAfterMinor": null,
+      "blockingReasons": []
+    }
+  ]
+}
