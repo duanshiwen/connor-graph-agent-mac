@@ -425,3 +425,11 @@ extension AccountLedgerStore {
         try validateBinding(); changed = true
     }
 }
+
+// Same-file access keeps budget receipts in the ordinary request history.
+extension AccountLedgerStore {
+    func budgetReceipt(requestID: String) throws -> [String: ConnorJSONValue]? {
+        guard let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(row)
+        guard row["collection"] == "finance_plans", AccountLedgerBudget.isBudget(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerBudget.validate(collection: "finance_plans",value: value); return value
+    }
+}

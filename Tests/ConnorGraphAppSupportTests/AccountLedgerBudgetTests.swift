@@ -47,4 +47,19 @@ struct AccountLedgerBudgetTests {
         var changed = root; changed["creationKey"] = .string(AccountLedgerContract.text(root,"creationKey") + "a")
         #expect(throws: (any Error).self) { try AccountLedgerBudget.checkWrite(collection: "finance_plans",value: changed,old: root) }
     }
+    @Test func serviceLifecycleKeepsOriginalReceiptsAfterDeletionWithoutPostingMoney() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("budget-service-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: directory) }; let store = try AccountLedgerStore(url: directory.appendingPathComponent("a.sqlite"),owner: { "alice" }); let s = AccountLedgerService(store: store); let f = try fixture()
+        for (collection,values) in [("finance_books",[try object(f,"book")]),("finance_accounts",rows(f,"accounts")),("finance_transactions",rows(f,"transactions"))] { for value in values { _ = try store.applyRemote(collection: collection,id: AccountLedgerContract.text(value,"id"),value: value,deleted: false,version: 1) } }
+        let money = try store.list(collection: "finance_transactions",bookID: "book")
+        let root = try s.createBudget(bookID: "book",name: "餐饮预算",currency: "CNY",categoryID: "expense",from: "2026-01-01",toExclusive: "2026-02-01",limitMinor: "5000",requestID: "budget-food-january"); let id = AccountLedgerContract.text(root,"id"); let revision = AccountLedgerContract.text(root,"revisionId")
+        let edit = try s.updateBudget(bookID: "book",id: id,name: "餐饮调整",categoryID: "expense",from: "2026-01-01",toExclusive: "2026-02-01",limitMinor: "6000",expectedRevisionID: revision,requestID: "adjust-budget")
+        #expect(throws: (any Error).self) { try s.updateBudget(bookID: "book",id: id,name: "过期",categoryID: "expense",from: "2026-01-01",toExclusive: "2026-02-01",limitMinor: "6000",expectedRevisionID: revision,requestID: "stale-budget") }
+        let archive = try s.setBudgetArchived(bookID: "book",id: id,archived: true,expectedRevisionID: AccountLedgerContract.text(edit,"revisionId"),requestID: "archive-budget")
+        #expect(try s.budgets(bookID: "book")["totalCount"] == .number(0)); #expect(try s.budgets(bookID: "book",includeArchived: true)["totalCount"] == .number(1)); #expect(try s.budgetPreview(bookID: "book",id: id)["calculationAvailable"] == .bool(true))
+        var deleted = archive; deleted["parentRevisionId"] = archive["revisionId"]; deleted["revisionId"] = .string("delete_budget_service"); try store.save(collection: "finance_plans",value: deleted,requestID: "delete-budget",deleted: true)
+        #expect(try s.createBudget(bookID: "book",name: "餐饮预算",currency: "CNY",categoryID: "expense",from: "2026-01-01",toExclusive: "2026-02-01",limitMinor: "5000",requestID: "budget-food-january") == root)
+        #expect(try s.updateBudget(bookID: "book",id: id,name: "餐饮调整",categoryID: "expense",from: "2026-01-01",toExclusive: "2026-02-01",limitMinor: "6000",expectedRevisionID: revision,requestID: "adjust-budget") == edit)
+        #expect(try store.get(collection: "finance_plans",id: id) == nil); #expect(try store.list(collection: "finance_transactions",bookID: "book") == money)
+    }
+
 }
