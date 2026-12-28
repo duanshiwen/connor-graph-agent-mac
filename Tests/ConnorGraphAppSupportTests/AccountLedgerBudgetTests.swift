@@ -1,0 +1,50 @@
+import Foundation
+import Testing
+import ConnorGraphAgent
+@testable import ConnorGraphAppSupport
+
+// Source/static checks only on this host; no Swift compilation or test execution.
+@Suite("Ordinary category budget")
+struct AccountLedgerBudgetTests {
+    typealias Record = [String: ConnorJSONValue]
+    private func fixture() throws -> Record {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try JSONDecoder().decode(Record.self,from: Data(contentsOf: root.appendingPathComponent("docs/ledger-fixtures/budget-v1.json")))
+    }
+    private func object(_ v: Record,_ k: String) throws -> Record { guard case let .object(r)? = v[k] else { throw AccountLedgerError.invalid("fixture object") }; return r }
+    private func rows(_ v: Record,_ k: String) -> [Record] { guard case let .array(values)? = v[k] else { return [] }; return values.compactMap { if case let .object(r) = $0 { return r }; return nil } }
+    private func snapshot(_ f: Record,plan: Record? = nil,transactions: [Record]? = nil,conflicts: [Record]? = nil) throws -> AccountLedgerBudget.Snapshot {
+        try .init(book: object(f,"book"),plan: plan ?? object(f,"expectedBudget"),accounts: rows(f,"accounts"),transactions: transactions ?? rows(f,"transactions"),batches: rows(f,"batches"),sources: rows(f,"sources"),conflicts: conflicts ?? rows(f,"conflicts"))
+    }
+    @Test func goldenAndPagingPreserveFullNetExpense() throws {
+        let f = try fixture(); let root = try object(f,"expectedBudget")
+        let built = try AccountLedgerBudget.build(book: "book",name: "餐饮预算",currency: "CNY",category: "expense",from: "2026-01-01",to: "2026-02-01",limit: "5000",request: AccountLedgerContract.text(f,"requestId"))
+        #expect(built == root)
+        let value = try AccountLedgerBudget.preview(snapshot(f))
+        #expect(value["usedMinor"] == .string("4500")); #expect(value["remainingMinor"] == .string("500")); #expect(value["usageBasisPoints"] == .string("9000")); #expect(value["rows"] == f["expectedRows"])
+        #expect(value["recordedAmountsComplete"] == .bool(false)); #expect(value["pendingTransactionCount"] == .number(1)); #expect(value["postedTransactionCount"] == .number(0))
+        let page = try AccountLedgerBudget.preview(snapshot(f),offset: 1,limit: 1)
+        #expect(page["usedMinor"] == value["usedMinor"]); #expect(page["totalContributionCount"] == .number(3)); #expect(rows(page,"rows").count == 1)
+    }
+    @Test func refundDayAndZeroLimitHaveExactSignedMeaning() throws {
+        let f = try fixture(); var root = try object(f,"expectedBudget"); root["fromDate"] = .string("2026-01-02")
+        let later = try AccountLedgerBudget.preview(snapshot(f,plan: root)); #expect(later["usedMinor"] == .string("-300")); #expect(later["remainingMinor"] == .string("5300")); #expect(later["usageBasisPoints"] == .string("-600"))
+        root = try object(f,"expectedBudget"); root["limitMinor"] = .string("0")
+        let zero = try AccountLedgerBudget.preview(snapshot(f,plan: root)); #expect(zero["usageBasisPoints"] == .null); #expect(zero["remainingMinor"] == .string("-4500")); #expect(zero["overspentMinor"] == .string("4500"))
+    }
+    @Test func wideIntegerUsageAndFinalDayStayExact() throws {
+        let f = try fixture(); var txs = rows(f,"transactions"); let template = try #require(txs.first)
+        for id in ["large_a","large_b"] { var tx = template; tx["id"] = .string(id); tx["revisionId"] = .string(id + "_revision"); tx["kind"] = .string("expense"); tx["businessDate"] = .string("2026-01-20"); tx["entries"] = .array([.object(["accountId": .string("expense"),"amountMinor": .string("9223372036854775807")]),.object(["accountId": .string("cash"),"amountMinor": .string("-9223372036854775807")])]); txs.append(tx) }
+        let wide = try AccountLedgerBudget.preview(snapshot(f,transactions: txs)); #expect(wide["usedMinor"] == .string("18446744073709556114")); #expect(wide["usageBasisPoints"] == .string("36893488147419112228"))
+        var root = try object(f,"expectedBudget"); root["fromDate"] = .string("9999-12-31"); root["toExclusive"] = .string("10000-01-01"); var last = template; last["businessDate"] = .string("9999-12-31")
+        let end = try AccountLedgerBudget.preview(snapshot(f,plan: root,transactions: [last],conflicts: [])); #expect(end["usedMinor"] == .string("3800")); #expect(end["recordedAmountsComplete"] == .bool(true))
+    }
+    @Test func metadataDisputesDoNotProduceFalseZeroAndCreationCannotChange() throws {
+        let f = try fixture(); let root = try object(f,"expectedBudget")
+        let blocked = try AccountLedgerBudget.preview(snapshot(f,conflicts: [["collection": .string("finance_plans"),"id": root["id"] ?? .null,"version": .number(3)]]))
+        #expect(blocked["calculationAvailable"] == .bool(false)); #expect(blocked["usedMinor"] == .null); #expect(rows(blocked,"rows").isEmpty)
+        for field in ["budgetVersion","archived","limitMinor","name"] { var bad = root; bad[field] = .null; #expect(throws: (any Error).self) { try AccountLedgerBudget.validate(collection: "finance_plans",value: bad) } }
+        var changed = root; changed["creationKey"] = .string(AccountLedgerContract.text(root,"creationKey") + "a")
+        #expect(throws: (any Error).self) { try AccountLedgerBudget.checkWrite(collection: "finance_plans",value: changed,old: root) }
+    }
+}
