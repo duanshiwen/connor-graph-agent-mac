@@ -283,6 +283,7 @@ extension AccountLedgerStore {
                 if keepLocal {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
+                    try AccountLedgerBudget.checkWrite(collection: collection,value: value,old: remote)
                     try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: remote)
                     try checkSavingsGoalOccupation(collection: collection,value: value,old: remote,deleted: false)
                     if AccountLedgerSavingsAllocation.isAllocation(collection: collection,value: value) || AccountLedgerSavingsAllocation.isAllocation(collection: collection,value: remote) { throw AccountLedgerError.invalid("分配清单请采用云端版本，再从实际预览核对。") }
