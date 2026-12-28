@@ -55,9 +55,10 @@ private enum ScheduleUI {
     @State private var failure: String?
     @State private var requests: [String: String] = [:]
     init(model: AccountLedgerFeatureModel,id: String) { self.model = model; self.id = id; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
-    private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedScheduleID == id && model.section == "周期计划" && model.detailActive && model.form.isEmpty }
+    private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedScheduleID == id && model.section == "周期计划" && model.detailActive && model.form.isEmpty && model.selectedOccurrenceDate == nil }
     private var root: ScheduleUI.Record { ScheduleUI.object(snapshot,"plan") ?? [:] }
-    var body: some View {
+    var body: some View { Group { if let date = model.selectedOccurrenceDate { AccountLedgerOccurrenceView(model: model,schedule: id,date: date).id("occurrence|" + owner + "|" + book + "|" + id + "|" + date) } else { calendarContent } } }
+    private var calendarContent: some View {
         VStack(alignment: .leading,spacing: 12) {
             Button { model.back() } label: { Text("← 返回计划列表").frame(minHeight: ScheduleUI.height) }
             Text(ScheduleUI.text(root,"name")).font(.title2); Text(ScheduleUI.status(ScheduleUI.text(root,"status")) + " · " + (ScheduleUI.text(root,"scheduleType") == "repayment" ? "还款计划" : "订阅计划"))
@@ -69,7 +70,7 @@ private enum ScheduleUI {
             TextField("日历含起日 yyyy-MM-dd",text: $first).frame(minHeight: ScheduleUI.height).textFieldStyle(.roundedBorder); TextField("日历不含止日",text: $stop).frame(minHeight: ScheduleUI.height).textFieldStyle(.roundedBorder)
             Button { from = first; to = stop; Task { await load(0) } } label: { Text("按期间重新读取").frame(minHeight: ScheduleUI.height) }.disabled(posting)
             Text("原定事项 · 共 \(ScheduleUI.integer(snapshot,"totalCount")) 期").font(.headline)
-            ForEach(Array(ScheduleUI.rows(snapshot).enumerated()),id: \.offset) { _,r in Text(ScheduleUI.text(r,"businessDate") + " · 原定第 \(ScheduleUI.integer(r,"ordinal") + 1) 期") }
+            ForEach(Array(ScheduleUI.rows(snapshot).enumerated()),id: \.offset) { _,r in Button { model.selectedOccurrenceDate = ScheduleUI.text(r,"businessDate") } label: { Text(ScheduleUI.text(r,"businessDate") + " · 原定第 \(ScheduleUI.integer(r,"ordinal") + 1) 期 · 查看本期").frame(minHeight: ScheduleUI.height) }.disabled(posting) }
             if offset > 0 { Button { Task { await load(max(0,offset - 20)) } } label: { Text("上一页日期").frame(minHeight: ScheduleUI.height) }.disabled(posting) }
             if snapshot["hasMore"] == .bool(true) { Button { Task { await load(offset + 20) } } label: { Text("下一页日期").frame(minHeight: ScheduleUI.height) }.disabled(posting) }
             if let failure { Text(failure).foregroundStyle(.red) }
