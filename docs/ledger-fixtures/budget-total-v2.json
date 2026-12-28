@@ -1,0 +1,246 @@
+{
+  "requestId": "budget-total-january",
+  "book": {
+    "schemaVersion": 2,
+    "id": "book",
+    "bookId": "book",
+    "revisionId": "book_revision",
+    "name": "个人",
+    "currency": "CNY",
+    "timeZone": "Asia/Shanghai"
+  },
+  "accounts": [
+    {
+      "schemaVersion": 2,
+      "id": "cash",
+      "bookId": "book",
+      "revisionId": "cash_revision",
+      "name": "现金",
+      "accountType": "asset",
+      "openingKnown": false
+    },
+    {
+      "schemaVersion": 2,
+      "id": "expense",
+      "bookId": "book",
+      "revisionId": "expense_revision",
+      "name": "餐饮",
+      "accountType": "expense",
+      "openingKnown": true
+    },
+    {
+      "schemaVersion": 2,
+      "id": "travel",
+      "bookId": "book",
+      "revisionId": "travel_revision",
+      "name": "交通",
+      "accountType": "expense",
+      "openingKnown": true,
+      "archived": true
+    }
+  ],
+  "transactions": [
+    {
+      "schemaVersion": 2,
+      "id": "tx",
+      "bookId": "book",
+      "revisionId": "tx_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-01",
+      "note": "原消费",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "3800"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-3800"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "known_other",
+      "bookId": "book",
+      "revisionId": "known_other_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-01",
+      "note": "另一份账单已记录的交易",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "1000"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-1000"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "refund_budget",
+      "bookId": "book",
+      "revisionId": "refund_budget_revision",
+      "kind": "refund",
+      "businessDate": "2026-01-10",
+      "note": "到账退款",
+      "originalTransactionId": "tx",
+      "originalRevisionId": "tx_revision",
+      "originalBasis": "[\"expense\",\"2026-01-01\",[[\"cash\",\"-3800\"],[\"expense\",\"3800\"]]]",
+      "entries": [
+        {
+          "accountId": "cash",
+          "amountMinor": "300"
+        },
+        {
+          "accountId": "expense",
+          "amountMinor": "-300"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "outside_budget",
+      "bookId": "book",
+      "revisionId": "outside_budget_revision",
+      "kind": "expense",
+      "businessDate": "2025-12-31",
+      "note": "outside_budget",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "200"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-200"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "voided_budget",
+      "bookId": "book",
+      "revisionId": "voided_budget_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-15",
+      "note": "voided_budget",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "400"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-400"
+        }
+      ],
+      "voided": true
+    },
+    {
+      "schemaVersion": 2,
+      "id": "pending_budget",
+      "bookId": "book",
+      "revisionId": "pending_budget_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-16",
+      "note": "pending_budget",
+      "entries": [
+        {
+          "accountId": "expense",
+          "amountMinor": "600"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-600"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 2,
+      "id": "travel_expense",
+      "bookId": "book",
+      "revisionId": "travel_expense_revision",
+      "kind": "expense",
+      "businessDate": "2026-01-05",
+      "note": "归档分类历史",
+      "entries": [
+        {
+          "accountId": "travel",
+          "amountMinor": "2100"
+        },
+        {
+          "accountId": "cash",
+          "amountMinor": "-2100"
+        }
+      ]
+    }
+  ],
+  "conflicts": [
+    {
+      "collection": "finance_transactions",
+      "id": "pending_budget",
+      "version": 3
+    }
+  ],
+  "expectedBudget": {
+    "schemaVersion": 2,
+    "id": "budget_a8c999eadc95b86d32843130",
+    "bookId": "book",
+    "revisionId": "rev_budget_a8c999eadc95b86d32843130",
+    "kind": "budget",
+    "budgetVersion": 2,
+    "creationKey": "a8c999eadc95b86d32843130c4a3dd352230e39e9aaabd0fdc4d8b55c76e207c",
+    "budgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+    "name": "一月总预算",
+    "currency": "CNY",
+    "categoryId": "",
+    "fromDate": "2026-01-01",
+    "toExclusive": "2026-02-01",
+    "limitMinor": "10000",
+    "rolloverPolicy": "none",
+    "archived": false,
+    "scope": "total"
+  },
+  "expectedUsedMinor": "6600",
+  "expectedRemainingMinor": "3400",
+  "expectedOverspentMinor": "0",
+  "expectedUsageBasisPoints": "6600",
+  "expectedRows": [
+    {
+      "businessDate": "2026-01-01",
+      "kind": "expense",
+      "note": "另一份账单已记录的交易",
+      "transactionId": "known_other",
+      "revisionId": "known_other_revision",
+      "netExpenseMinor": "1000"
+    },
+    {
+      "businessDate": "2026-01-01",
+      "kind": "expense",
+      "note": "原消费",
+      "transactionId": "tx",
+      "revisionId": "tx_revision",
+      "netExpenseMinor": "3800"
+    },
+    {
+      "transactionId": "travel_expense",
+      "revisionId": "travel_expense_revision",
+      "businessDate": "2026-01-05",
+      "kind": "expense",
+      "note": "归档分类历史",
+      "netExpenseMinor": "2100"
+    },
+    {
+      "businessDate": "2026-01-10",
+      "kind": "refund",
+      "note": "到账退款",
+      "transactionId": "refund_budget",
+      "revisionId": "refund_budget_revision",
+      "netExpenseMinor": "-300"
+    }
+  ],
+  "expectedPendingTransactionCount": 1
+}
