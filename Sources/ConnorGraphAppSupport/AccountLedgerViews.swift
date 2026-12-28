@@ -107,6 +107,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
 @MainActor public struct AccountLedgerDetailView: View {
     @Bindable private var model: AccountLedgerFeatureModel
     @State private var hidden = false
+    @State private var externalSources = false
     @State private var pendingVoid: [String: ConnorJSONValue]?
     @State private var pendingVoidScope = ""
     @State private var pendingVoidBook: String?
@@ -142,11 +143,11 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 }
             }
         }.padding(24).frame(maxWidth: 960,alignment: .leading).frame(maxWidth: .infinity,alignment: .topLeading) }
-        .onChange(of: model.selectedBookID) { _, _ in pendingVoid = nil; pendingResolution = nil }
-        .onChange(of: model.dataScope) { _, _ in pendingVoid = nil; pendingResolution = nil }
-        .onChange(of: model.selectedTransactionID) { _, _ in pendingVoid = nil; pendingResolution = nil }
-        .onChange(of: model.form) { _, _ in pendingVoid = nil; pendingResolution = nil }
-        .onChange(of: model.section) { _, _ in pendingVoid = nil; pendingResolution = nil }
+        .onChange(of: model.selectedBookID) { _, _ in pendingVoid = nil; pendingResolution = nil; externalSources = false }
+        .onChange(of: model.dataScope) { _, _ in pendingVoid = nil; pendingResolution = nil; externalSources = false }
+        .onChange(of: model.selectedTransactionID) { _, _ in pendingVoid = nil; pendingResolution = nil; externalSources = false }
+        .onChange(of: model.form) { _, _ in pendingVoid = nil; pendingResolution = nil; externalSources = false }
+        .onChange(of: model.section) { _, _ in pendingVoid = nil; pendingResolution = nil; externalSources = false }
         .confirmationDialog(ledgerText(pendingVoid,"kind") == "adjustment" ? "撤销未采用的调整候选？" : ledgerText(pendingVoid,"kind") == "opening" ? "撤销未采用的期初候选？" : "撤销这笔流水？",isPresented: Binding(get: { pendingVoid != nil },set: { if !$0 { pendingVoid = nil } })) {
             if let tx = pendingVoid {
                 Button(ledgerText(tx,"kind") == "opening" ? "撤销候选" : "撤销流水",role: .destructive) {
@@ -181,22 +182,27 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
         }
     }
     @ViewBuilder private var transactionContent: some View {
-        Button("← 返回列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
-        if let tx = model.transactions.first(where: { ledgerText($0,"id") == model.selectedTransactionID }) {
-            let owner = model.dataScope; let book = model.selectedBookID
-            Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note"))
-            if case .array(let entries)? = tx["entries"] { ForEach(Array(entries.enumerated()),id: \.offset) { _, value in if case .object(let entry) = value { Text(ledgerText(model.accounts.first { ledgerText($0,"id") == ledgerText(entry,"accountId") },"name") + "  " + ledgerMoney(ledgerText(entry,"amountMinor"),model.currency)) } } }
-            Text("来源记录：" + ledgerText(tx,"id")).textSelection(.enabled)
-            if ledgerText(tx,"kind") == "opening" {
-                if model.canDiscardOpeningCandidate(tx) { Button("撤销未采用的期初候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
-                else { Text("已采用的期初保留不改写；未采用候选须先完成账户版本核对。") }
-            } else if ledgerText(tx,"kind") == "adjustment" {
-                Text("调整前余额：" + ledgerMoney(ledgerText(tx,"ledgerMinor"),model.currency) + " · 对账单余额：" + ledgerMoney(ledgerText(tx,"observedMinor"),model.currency))
-                Text("核对依据：" + ledgerText(tx,"basis")).textSelection(.enabled)
-                if model.canDiscardAdjustmentCandidate(tx) { Button("撤销未采用的调整候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
-                else { Text("已采用调整保留不改写；候选须先核对账户版本，并从末端依次处置。") }
-            } else { Button("撤销流水",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight).disabled(tx["voided"] == .bool(true)) }
-        } else { Text("流水已变更或删除，请返回列表重新选择。") }
+        if externalSources, let id = model.selectedTransactionID {
+            AccountLedgerExternalSourcesView(model: model,transactionID: id,isCurrent: { externalSources && model.selectedTransactionID == id && model.detailActive && model.form.isEmpty },onBack: { externalSources = false },onOpenTransaction: { id in externalSources = false; model.showTransaction(id) }).id("sources|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id)
+        } else {
+            Button("← 返回列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
+            if let tx = model.transactions.first(where: { ledgerText($0,"id") == model.selectedTransactionID }) {
+                let owner = model.dataScope; let book = model.selectedBookID
+                Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note"))
+                Button("查看或核对账单来源") { externalSources = true }.frame(minHeight: ledgerOperationHeight)
+                if case .array(let entries)? = tx["entries"] { ForEach(Array(entries.enumerated()),id: \.offset) { _, value in if case .object(let entry) = value { Text(ledgerText(model.accounts.first { ledgerText($0,"id") == ledgerText(entry,"accountId") },"name") + "  " + ledgerMoney(ledgerText(entry,"amountMinor"),model.currency)) } } }
+                Text("来源记录：" + ledgerText(tx,"id")).textSelection(.enabled)
+                if ledgerText(tx,"kind") == "opening" {
+                    if model.canDiscardOpeningCandidate(tx) { Button("撤销未采用的期初候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
+                    else { Text("已采用的期初保留不改写；未采用候选须先完成账户版本核对。") }
+                } else if ledgerText(tx,"kind") == "adjustment" {
+                    Text("调整前余额：" + ledgerMoney(ledgerText(tx,"ledgerMinor"),model.currency) + " · 对账单余额：" + ledgerMoney(ledgerText(tx,"observedMinor"),model.currency))
+                    Text("核对依据：" + ledgerText(tx,"basis")).textSelection(.enabled)
+                    if model.canDiscardAdjustmentCandidate(tx) { Button("撤销未采用的调整候选",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight) }
+                    else { Text("已采用调整保留不改写；候选须先核对账户版本，并从末端依次处置。") }
+                } else { Button("撤销流水",role: .destructive) { pendingVoidScope = owner; pendingVoidBook = book; pendingVoid = tx }.frame(minHeight: ledgerOperationHeight).disabled(tx["voided"] == .bool(true)) }
+            } else { Text("流水已变更或删除，请返回列表重新选择。") }
+        }
     }
     @ViewBuilder private var categoryContent: some View {
         Button("← 返回分类列表") { model.back() }.frame(minHeight: ledgerOperationHeight)
