@@ -174,6 +174,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 try AccountLedgerSchedule.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleOccurrence.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
+                try AccountLedgerScheduleNotice.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 if collection == "finance_transactions" { let financeBookID = AccountLedgerContract.text(value,"bookId"); try AccountLedgerCSVWithdrawalAdmission.checkSourceWrite(value,transactions: list(collection: "finance_transactions",bookID: financeBookID),batches: list(collection: "finance_batches",bookID: financeBookID),sources: list(collection: "finance_sources",bookID: financeBookID),conflicts: conflicts(bookID: financeBookID)) }
                 try AccountLedgerCSVReview.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,root: reviewRoot,source: reviewSource)
                 try AccountLedgerImportDraft.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,batch: rawBatch)

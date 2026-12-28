@@ -73,6 +73,7 @@ public enum AccountLedgerContract {
         try AccountLedgerSchedule.validate(collection: collection,value: value)
         try AccountLedgerScheduleOccurrence.validate(collection: collection,value: value)
         try AccountLedgerScheduleReminder.validate(collection: collection,value: value)
+        try AccountLedgerScheduleNotice.validate(collection: collection,value: value)
         try AccountLedgerCSVBatch.validate(collection: collection,value: value)
         try AccountLedgerCSVWithdrawal.validate(collection: collection,value: value)
         try AccountLedgerExternalIdentity.validate(collection: collection,value: value)

@@ -1,0 +1,48 @@
+import Foundation
+import CryptoKit
+/// Ordinary synced receipts. Submitted describes OS API acceptance, never delivery or payment.
+enum AccountLedgerScheduleNotice {
+    typealias Record = [String: ConnorJSONValue]
+    private static let fields = ["schemaVersion","id","bookId","revisionId","parentRevisionId","kind","noticeVersion","noticeKey","creationKey","noticeRevisionId","scheduleId","dueDate","reminderId","reminderRevisionId","planRevisionId","occurrenceRevisionId","deviceId","attemptNo","state","retryReason","lastError","recordedAt"]
+    private static let immutable = ["id","bookId","kind","noticeVersion","noticeKey","creationKey","noticeRevisionId","scheduleId","dueDate","reminderId"]
+    private static let attemptFields = ["reminderRevisionId","planRevisionId","occurrenceRevisionId","deviceId","retryReason"]
+    private static func t(_ v: Record?,_ k: String) -> String { AccountLedgerContract.text(v ?? [:],k) }
+    private static func require(_ c: Bool) throws { guard c else { throw AccountLedgerError.invalid("周期提醒投递回执或状态转换无效。") } }
+    private static func id(_ s: String) -> Bool { !s.isEmpty && s.utf8.count <= 128 && s.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 || $0 == 45 } }
+    private static func hex(_ s: String) -> Bool { s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
+    private static func sha(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x",$0) }.joined() }
+    private static func integer(_ v: Record,_ k: String) -> Int? { guard case let .number(n)? = v[k] else { return nil }; return Int(exactly: n) }
+    private static func day(_ s: String) -> Bool {
+        let b = Array(s.utf8); guard b.count == 10, b[4] == 45, b[7] == 45, b.enumerated().allSatisfy({ $0.offset == 4 || $0.offset == 7 || (48...57).contains($0.element) }) else { return false }
+        let p = s.split(separator: "-"); guard let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]), (1...9999).contains(y), (1...12).contains(m) else { return false }; let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0); return (1...[31,leap ? 29 : 28,31,30,31,30,31,31,30,31,30,31][m-1]).contains(d)
+    }
+    private static func time(_ s: String) -> Bool {
+        let b = Array(s.utf8); guard b.count == 24, day(String(s.prefix(10))), b[10] == 84, b[13] == 58, b[16] == 58, b[19] == 46, b[23] == 90 else { return false }; let indexes = [11,12,14,15,17,18,20,21,22]; guard indexes.allSatisfy({ (48...57).contains(b[$0]) }) else { return false }; return Int(b[11]-48)*10+Int(b[12]-48) < 24 && Int(b[14]-48)*10+Int(b[15]-48) < 60 && Int(b[17]-48)*10+Int(b[18]-48) < 60
+    }
+    private static func message(_ s: String) -> Bool { !s.contains("\0") && s.utf8.count <= 4096 }
+    private static func nonblank(_ s: String) -> Bool { s.utf8.contains { ![32,9,13,10].contains($0) } }
+    static func isNotice(collection: String,value: Record?) -> Bool { guard collection == "finance_plans", let value else { return false }; return t(value,"kind") == "schedule_notice" || t(value,"id").hasPrefix("notice_") || value["noticeVersion"] != nil }
+    static func key(book: String,schedule: String,date: String) throws -> String { try require(id(book) && id(schedule) && day(date)); return sha(["schedule-notice-v1",book,schedule,date].map { String($0.utf8.count) + ":" + $0 }.joined()) }
+    static func validate(collection: String,value v: Record) throws {
+        guard isNotice(collection: collection,value: v) else { return }; try require(v.allSatisfy { fields.contains($0.key) && $0.value != .null } && fields.filter { $0 != "parentRevisionId" }.allSatisfy { v[$0] != nil } && integer(v,"schemaVersion") == 2 && integer(v,"noticeVersion") == 1); guard let n = integer(v,"attemptNo"), (0...1000).contains(n) else { throw AccountLedgerError.invalid("尝试次数无效。") }
+        try require(fields.filter { !["schemaVersion","noticeVersion","attemptNo","parentRevisionId"].contains($0) }.allSatisfy { if case .string? = v[$0] { return true }; return false } && ["id","bookId","revisionId","scheduleId","reminderId","reminderRevisionId","planRevisionId","deviceId"].allSatisfy { id(t(v,$0)) } && (t(v,"occurrenceRevisionId").isEmpty || id(t(v,"occurrenceRevisionId"))))
+        try require(t(v,"kind") == "schedule_notice" && day(t(v,"dueDate")) && time(t(v,"recordedAt")) && hex(t(v,"noticeKey")) && hex(t(v,"creationKey"))); let k = t(v,"noticeKey"); let expected = try key(book: t(v,"bookId"),schedule: t(v,"scheduleId"),date: t(v,"dueDate")); try require(k == expected && t(v,"id") == "notice_" + k.prefix(24) && t(v,"noticeRevisionId") == "rev_notice_" + t(v,"creationKey").prefix(24))
+        let state = t(v,"state"); let reason = t(v,"retryReason"); let error = t(v,"lastError"); try require(["reserved","attempted","submitted","failed","cancelled"].contains(state) && message(reason) && message(error) && (n == 0 ? reason.isEmpty : nonblank(reason)) && (state == "failed" ? nonblank(error) : error.isEmpty))
+        if let parent = v["parentRevisionId"] { guard case let .string(p) = parent, id(p), p != t(v,"revisionId") else { throw AccountLedgerError.invalid("投递父版本无效。") } }; try require(t(v,"revisionId") == t(v,"noticeRevisionId") ? v["parentRevisionId"] == nil && n == 0 && state == "reserved" : v["parentRevisionId"] != nil)
+    }
+    static func checkWrite(collection: String,value v: Record,old: Record?,deleted: Bool = false) throws {
+        guard isNotice(collection: collection,value: v) || isNotice(collection: collection,value: old) else { return }; try require(isNotice(collection: collection,value: v)); try validate(collection: collection,value: v); guard let old else { try require(!deleted && t(v,"revisionId") == t(v,"noticeRevisionId")); return }; try require(isNotice(collection: collection,value: old)); try validate(collection: collection,value: old); try require(immutable.allSatisfy { v[$0] == old[$0] } && t(v,"parentRevisionId") == t(old,"revisionId"))
+        let a = integer(v,"attemptNo")!; let previous = integer(old,"attemptNo")!; let state = t(v,"state"); let before = t(old,"state")
+        if deleted { try require(a == previous && (attemptFields + ["state","lastError"]).allSatisfy { v[$0] == old[$0] }); return }; if a == previous + 1 { try require(state == "reserved" && nonblank(t(v,"retryReason"))); return }
+        try require(a == previous && attemptFields.allSatisfy { v[$0] == old[$0] } && ((before == "reserved" && ["attempted","cancelled"].contains(state)) || (before == "attempted" && ["submitted","failed","cancelled"].contains(state)) || (["submitted","failed"].contains(before) && state == "cancelled")))
+    }
+    static func reserve(reminder: Record,plan: Record,date: String,occurrenceRevision: String,request: String,recordedAt: String) throws -> Record {
+        try require(AccountLedgerScheduleReminder.isReminder(collection: "finance_plans",value: reminder) && AccountLedgerSchedule.isSchedule(collection: "finance_plans",value: plan)); try AccountLedgerScheduleReminder.validate(collection: "finance_plans",value: reminder); try AccountLedgerSchedule.validate(collection: "finance_plans",value: plan); try require(t(reminder,"bookId") == t(plan,"bookId") && t(reminder,"scheduleId") == t(plan,"id") && !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && request.utf16.count <= 128 && !request.contains("\0")); let k = try key(book: t(plan,"bookId"),schedule: t(plan,"id"),date: date); let creation = sha(request); let revision = "rev_notice_" + creation.prefix(24)
+        let v: Record = ["schemaVersion": .number(2),"id": .string("notice_" + k.prefix(24)),"bookId": .string(t(plan,"bookId")),"revisionId": .string(revision),"kind": .string("schedule_notice"),"noticeVersion": .number(1),"noticeKey": .string(k),"creationKey": .string(creation),"noticeRevisionId": .string(revision),"scheduleId": .string(t(plan,"id")),"dueDate": .string(date),"reminderId": .string(t(reminder,"id")),"reminderRevisionId": .string(t(reminder,"revisionId")),"planRevisionId": .string(t(plan,"revisionId")),"occurrenceRevisionId": .string(occurrenceRevision),"deviceId": .string(t(reminder,"deviceId")),"attemptNo": .number(0),"state": .string("reserved"),"retryReason": .string(""),"lastError": .string(""),"recordedAt": .string(recordedAt)]; try validate(collection: "finance_plans",value: v); return v
+    }
+    struct Retry { let reminder: Record; let plan: Record; let occurrenceRevision: String; let reason: String }
+    static func transition(old: Record,state: String,request: String,recordedAt: String,error: String = "",retry: Retry? = nil) throws -> Record {
+        try require(isNotice(collection: "finance_plans",value: old) && !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && request.utf16.count <= 128 && !request.contains("\0")); try validate(collection: "finance_plans",value: old); var v = old; v["revisionId"] = .string("rev_notice_" + sha(request).prefix(24)); v["parentRevisionId"] = old["revisionId"]; v["state"] = .string(state); v["recordedAt"] = .string(recordedAt); v["lastError"] = .string(error)
+        if let retry { let fresh = try reserve(reminder: retry.reminder,plan: retry.plan,date: t(old,"dueDate"),occurrenceRevision: retry.occurrenceRevision,request: request,recordedAt: recordedAt); try require(t(fresh,"id") == t(old,"id") && t(fresh,"reminderId") == t(old,"reminderId")); for k in attemptFields where k != "retryReason" { v[k] = fresh[k] }; v["retryReason"] = .string(retry.reason); v["attemptNo"] = .number(Double(integer(old,"attemptNo")! + 1)) }; try checkWrite(collection: "finance_plans",value: v,old: old); return v
+    }
+}
