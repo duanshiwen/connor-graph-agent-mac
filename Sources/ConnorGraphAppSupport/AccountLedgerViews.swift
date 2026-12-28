@@ -34,7 +34,7 @@ private let ledgerOperationHeight: CGFloat = 48
                 case "收支分类": categoryList
                 case "周期计划": AccountLedgerScheduleListView(model: model).id("schedule-list|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? ""))
                 case "储蓄目标": AccountLedgerGoalListView(model: model).id("goal-list|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? ""))
-                case "分类预算": AccountLedgerBudgetListView(model: model).id("budget-list|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? ""))
+                case "预算": AccountLedgerBudgetListView(model: model).id("budget-list|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? ""))
                 case "导入草稿": importDraftList
                 default: conflictList
                 }
@@ -45,7 +45,7 @@ private let ledgerOperationHeight: CGFloat = 48
                     ForEach(model.books,id: \.ledgerID) { book in Text(ledgerText(book,"name")).tag(Optional(ledgerText(book,"id"))) }
                 }.frame(minHeight: ledgerOperationHeight)
                 Button("新建账本") { model.form = "book"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-                ForEach(["总览","流水","账户","收支分类","分类预算","储蓄目标","周期计划","导入草稿","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
+                ForEach(["总览","流水","账户","收支分类","预算","储蓄目标","周期计划","导入草稿","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
                 if model.books.isEmpty { Text("给这本账起个名字，就能开始记账。也可以在普通会话里直接告诉我。").foregroundStyle(.secondary) }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
@@ -149,7 +149,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 case "收支分类": categoryContent
                 case "周期计划": if let id = model.selectedScheduleID { AccountLedgerScheduleDetailView(model: model,id: id).id("schedule-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择计划查看详情。") }
                 case "储蓄目标": if let id = model.selectedGoalID { AccountLedgerGoalDetailView(model: model,id: id).id("goal-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) }
-                case "分类预算": if let id = model.selectedBudgetID { AccountLedgerBudgetDetailView(model: model,id: id).id("budget-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择预算查看详情。") }
+                case "预算": if let id = model.selectedBudgetID { AccountLedgerBudgetDetailView(model: model,id: id).id("budget-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择预算查看详情。") }
                 case "待核对": conflictContent
                 default: if model.summary.isEmpty { Text("当前暂时无法汇总，请等待依赖同步或核对账务记录。") } else { overview }
                 }
