@@ -61,7 +61,7 @@ private enum BudgetUI {
     init(model: AccountLedgerFeatureModel,id: String) { self.model = model; self.id = id; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedBudgetID == id && model.section == "分类预算" && model.detailActive && model.form.isEmpty }
     private var root: BudgetUI.Record { BudgetUI.object(snapshot,"plan") ?? [:] }
-    private var currency: String { BudgetUI.text(snapshot,"currency") }
+    private var currency: String { BudgetUI.text(root,"currency") }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
             if let row = model.selectedBudgetContribution {
