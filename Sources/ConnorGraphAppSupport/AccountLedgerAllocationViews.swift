@@ -53,7 +53,7 @@ private enum AllocationUI {
     init(model: AccountLedgerFeatureModel) { self.model = model; owner = model.runtime.contextStamp; book = model.selectedBookID ?? ""; account = model.selectedAllocationAccountID ?? ""; goalID = model.selectedGoalID }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
-            Button { if current { model.back() } } label: { Text("← 返回目标（保留草稿）").frame(minHeight: AllocationUI.height) }; Text("账户储蓄用途分配").font(.title2); Text("只记录资金用途，不转账、不创造资产。对账是用户保存的账面观察，不是机构实时余额或全部外部账单。")
+            Button { if current { model.back() } } label: { Text("← 返回（保留草稿）").frame(minHeight: AllocationUI.height) }; Text("账户储蓄用途分配").font(.title2); Text("只记录资金用途，不转账、不创造资产。对账是用户保存的账面观察，不是机构实时余额或全部外部账单。")
             if let view = AllocationUI.object(data,"view"),let draft {
                 Text("已记录占用：" + AllocationUI.money(AllocationUI.text(view,"recordedAllocationMinor"),draft.currency) + " " + draft.currency).font(.headline); Text("当前可分配：" + (view["availableMinor"] == .null ? "未知，需核对依据" : AllocationUI.money(AllocationUI.text(view,"availableMinor"),draft.currency) + " " + draft.currency)); if !AllocationUI.reasons(view).isEmpty { Text("当前依据：" + AllocationUI.reasons(view)) }
                 if draft.expected != AllocationUI.text(AllocationUI.object(view,"allocation"),"revisionId") || AllocationUI.rows(data,"goals").contains(where: { g in draft.goals.contains { AllocationUI.text($0,"id") == AllocationUI.text(g,"id") && AllocationUI.text($0,"revisionId") != AllocationUI.text(g,"revisionId") } }) { Text("清单或目标版本已变化，草稿仍保留；请放弃草稿并重新读取后核对。") }
