@@ -441,6 +441,10 @@ extension AccountLedgerStore {
 }
 
 extension AccountLedgerStore {
+    func goalReceipt(requestID: String) throws -> [String: ConnorJSONValue]? {
+        guard let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(row)
+        guard row["collection"] == "finance_plans", AccountLedgerSavingsGoal.isGoal(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerContract.validate(collection: "finance_plans",value: value); return value
+    }
     func noticeReceipt(requestID: String) throws -> [String: ConnorJSONValue]? {
         guard let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(row)
         guard row["collection"] == "finance_plans", AccountLedgerScheduleNotice.isNotice(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerContract.validate(collection: "finance_plans",value: value); return value
