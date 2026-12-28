@@ -23,6 +23,7 @@ import SwiftUI
     @State private var busy = false
     @State private var generation = 0
     @State private var failure: String?
+    @State private var commitOpen = false
     @State private var editor: Record?
     @State private var editorMapping: Record?
     init(model: AccountLedgerFeatureModel,id: String,receipt: Record? = nil,onBack: (() -> Void)? = nil,onResume: ((Record,Record) -> Void)? = nil,routeCurrent: (() -> Bool)? = nil) { self.model = model; self.id = id; self.receipt = receipt; self.onBack = onBack; self.onResume = onResume; self.routeCurrent = routeCurrent; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
@@ -33,6 +34,7 @@ import SwiftUI
     var body: some View {
         Group {
             if !current { Text("页面或账本已变化，请返回后重新打开。").font(.system(size: 14)) }
+            else if commitOpen { AccountLedgerCSVIdentityCommitView(model: model,planID: id,onBack: { commitOpen = false; Task { await load(offset) } },routeCurrent: { current && commitOpen }).id(owner + "|" + book + "|" + id + "|commit") }
             else if let editor { AccountLedgerCSVIdentityMappingView(model: model,root: editor,initial: editorMapping,originPlanID: model.selectedIdentityPlanID,onBack: { self.editor = nil; Task { await load(offset) } }).id(owner + "|" + book + "|" + id + "|mapping") }
             else { ScrollView { VStack(alignment: .leading,spacing: 12) {
                 Button("← 返回") { generation &+= 1; busy = false; if let onBack { onBack() } else { model.back() } }.frame(minHeight: height)
@@ -42,12 +44,13 @@ import SwiftUI
                 Button("刷新快照") { Task { await load(offset) } }.frame(minHeight: height).disabled(busy)
                 if busy { Text("正在核对…") }; if let failure { Text(failure).foregroundStyle(.red); if receipt != nil { Text("当前计划暂不可用；原保存回执继续保留，不会据此重建快照或流水。") } }
             }.font(.system(size: 14)).frame(maxWidth: .infinity,alignment: .leading) } }
-        }.task { await load(0) }.onChange(of: model.dataRevision) { _,_ in if editor == nil { Task { await load(offset) } } }.onDisappear { generation &+= 1 }
+        }.task { await load(0) }.onChange(of: model.dataRevision) { _,_ in if editor == nil && !commitOpen { Task { await load(offset) } } }.onDisappear { generation &+= 1 }
     }
     @ViewBuilder private func detail(_ root: Record) -> some View {
         Text(AccountLedgerReviewUI.time(text(root,"recordedAt")) + " · 设备记录的保存时间")
         Text(value["manifestComplete"] == .bool(true) ? "保存清单完整。" : "保存清单未齐备或内容核对不通过。").font(.headline)
         Text(AccountLedgerIdentityPlanUI.reason(text(value,"staleReason"))); Text("保存时：" + AccountLedgerIdentityPlanUI.counts(value)); Text("本机已接收：" + AccountLedgerIdentityPlanUI.counts(value,"observedIdentityCounts"))
+        Button("预览整批入账影响…") { generation &+= 1; busy = false; commitOpen = true }.frame(minHeight: height).disabled(busy)
         Text("逻辑行 \(AccountLedgerReviewUI.integer(value,"declaredRowCount")) · 已接收 \(AccountLedgerReviewUI.integer(value,"receivedRowCount")) · 未到达 \(AccountLedgerReviewUI.integer(value,"missingRowCount"))")
         if case let .object(mapping)? = root["identityMapping"] { Text("平台：" + text(mapping,"platform") + "\n来源账户：" + text(mapping,"sourceAccount") + "\n事件类型：" + text(mapping,"eventType") + "\n交易号列：第 \(AccountLedgerReviewUI.integer(mapping,"transactionIdColumn") + 1) 列").textSelection(.enabled); Button("重新预览并另存快照") { Task { await resume(root,mapping) } }.frame(minHeight: height).disabled(busy) }
         let members = AccountLedgerReviewUI.rows(value); ForEach(members.indices,id: \.self) { i in member(members[i]) }
