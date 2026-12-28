@@ -46,7 +46,7 @@ import SwiftUI
         },routeCurrent: { current && self.savedPlan.map { text($0,"id") } == savedID }) }
         else { ScrollView { VStack(alignment: .leading,spacing: 12) {
             Button(packet != nil ? "← 返回来源映射" : originPlanID == nil ? "← 返回核对快照" : "← 返回身份快照") { generation &+= 1; busy = false; posting = false; failure = nil; if packet != nil { packet = nil; offset = 0 } else { onBack() } }.frame(minHeight: height)
-            Text("核对交易号与来源").font(.title2); Text("仅核对资料；可另存身份快照，不创建流水，也不授权入账。当前正式入账仍沿用原核对决定，不会自动使用这份强身份预览。")
+            Text("核对交易号与来源").font(.title2); Text("仅核对资料；可另存身份快照，不创建流水，也不授权入账。先保存身份快照，再查看完整身份入账影响；原核对提案不直接等于最终分类。")
             if let packet { previewView(packet) } else { formView }
             if busy { Text("正在核对…") }; if let failure { Text(failure).foregroundStyle(.red) }
         }.font(.system(size: 14)).frame(maxWidth: .infinity,alignment: .leading) } }
