@@ -69,6 +69,7 @@ public enum AccountLedgerContract {
             guard validID(text(value,"accountId")), text(value,"basis").range(of: #"\A[0-9a-f]{64}\z"#,options: .regularExpression) != nil, ["matched","difference","opening_unknown","pending"].contains(text(value,"status")), AccountLedgerReconciliation.validDate(text(value,"businessDate")) else { throw AccountLedgerError.invalid("核对记录无效。") }
             _ = try minor(text(value,"observedMinor"))
         }
+        try AccountLedgerBudgetCarry.validate(collection: collection,value: value)
         try AccountLedgerBudget.validate(collection: collection,value: value)
         try AccountLedgerSchedule.validate(collection: collection,value: value)
         try AccountLedgerScheduleOccurrence.validate(collection: collection,value: value)

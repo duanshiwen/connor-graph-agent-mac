@@ -170,6 +170,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 try AccountLedgerCSVWithdrawal.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerExternalIdentity.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerCSVIdentityPlan.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
+                try AccountLedgerBudgetCarry.checkGenericWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerBudget.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerSchedule.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleOccurrence.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
@@ -283,6 +284,7 @@ extension AccountLedgerStore {
                 if keepLocal {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
+                    try AccountLedgerBudgetCarry.checkGenericWrite(collection: collection,value: value,old: remote)
                     try AccountLedgerBudget.checkWrite(collection: collection,value: value,old: remote)
                     try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: remote)
                     try checkSavingsGoalOccupation(collection: collection,value: value,old: remote,deleted: false)
