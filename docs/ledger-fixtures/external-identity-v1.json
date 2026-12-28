@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "bookId": "book",
+  "identity": {
+    "platform": "wechat",
+    "sourceAccount": "钱包:用户甲",
+    "externalTransactionId": "000012345678901234567890",
+    "eventType": "payment"
+  },
+  "requestId": "external-bind-v1",
+  "expectedRecord": {
+    "schemaVersion": 2,
+    "id": "external_source_71a77cd0bf1dc192894e0f86",
+    "bookId": "book",
+    "kind": "external_identity",
+    "sourceIdentityVersion": 1,
+    "identityKey": "71a77cd0bf1dc192894e0f867d4725859611703f4f3bf43201e994886bcc53c3",
+    "creationKey": "4bdc33a9664110a17674c2e1d0c4da8a6db0c1195132085ac89013138bd87d07",
+    "identityRevisionId": "rev_external_4bdc33a9664110a17674c2e1",
+    "revisionId": "rev_external_4bdc33a9664110a17674c2e1",
+    "transactionId": "expense_tx",
+    "transactionRevisionId": "expense_rev",
+    "reason": "核对钱包与银行卡来源\n保留同一消费",
+    "platform": "wechat",
+    "sourceAccount": "钱包:用户甲",
+    "externalTransactionId": "000012345678901234567890",
+    "eventType": "payment",
+    "requestDigest": "e3fa06707ce6bd474eb40a7f68f0558b74017ffefaf07a88377d8c07230a19ae"
+  },
+  "variants": [
+    {
+      "identity": {
+        "platform": "bank",
+        "sourceAccount": "钱包:用户甲",
+        "externalTransactionId": "000012345678901234567890",
+        "eventType": "payment"
+      },
+      "expectedKey": "0b066811420522ea6db7ee01079c0be155dbb72562b09327cc2d38d8dda806c5"
+    },
+    {
+      "identity": {
+        "platform": "wechat",
+        "sourceAccount": "钱包:用户乙",
+        "externalTransactionId": "000012345678901234567890",
+        "eventType": "payment"
+      },
+      "expectedKey": "84f3b175c23c0ef376cb981ab1c43c1ec501a9ed018a964217069f69e213c0ad"
+    },
+    {
+      "identity": {
+        "platform": "wechat",
+        "sourceAccount": "钱包:用户甲",
+        "externalTransactionId": "12345678901234567890",
+        "eventType": "payment"
+      },
+      "expectedKey": "d07c1e27d0b2c8130614f37a5f85a58f880906c7737d3e23b4e157f5e5bd1077"
+    },
+    {
+      "identity": {
+        "platform": "wechat",
+        "sourceAccount": "钱包:用户甲",
+        "externalTransactionId": "000012345678901234567890",
+        "eventType": "refund"
+      },
+      "expectedKey": "2f2da6e0d56cb2f82319a260f1d228ffaf966b3e387a2631ccdddfd191d8b1d1"
+    },
+    {
+      "identity": {
+        "platform": "wechat",
+        "sourceAccount": "钱包:用户甲",
+        "externalTransactionId": "é",
+        "eventType": "payment"
+      },
+      "expectedKey": "4eb8510dd1b1a2d7889d5b527dbc6ae38fa7091393d81f55725d477fca136926"
+    },
+    {
+      "identity": {
+        "platform": "wechat",
+        "sourceAccount": "钱包:用户甲",
+        "externalTransactionId": "é",
+        "eventType": "payment"
+      },
+      "expectedKey": "460059c08902f45b9a87e519c7db66d8adddde5803a0edd48de1bba7726b4c31"
+    }
+  ],
+  "otherBookKey": "fd2b3c135613220133c8eefb6245f59ba05ca0d631a9798e2831d9540c3296e2"
+}

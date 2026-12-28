@@ -70,6 +70,7 @@ public enum AccountLedgerContract {
         }
         try AccountLedgerCSVBatch.validate(collection: collection,value: value)
         try AccountLedgerCSVWithdrawal.validate(collection: collection,value: value)
+        try AccountLedgerExternalIdentity.validate(collection: collection,value: value)
         guard collection == "finance_transactions" else { return }
         let date = text(value, "businessDate")
         let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd"; formatter.isLenient = false
