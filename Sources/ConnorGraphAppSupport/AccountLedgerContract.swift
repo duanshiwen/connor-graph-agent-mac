@@ -12,14 +12,14 @@ public enum AccountLedgerContract {
         if case let .string(result)? = value[key] { return result }; return ""
     }
     public static func minor(_ value: String) throws -> Decimal {
-        guard value.utf8.count <= 20, value.range(of: #"^(0|-?[1-9][0-9]*)$"#, options: .regularExpression) != nil,
+        guard value.utf8.count <= 20, value.range(of: #"\A(0|-?[1-9][0-9]*)\z"#, options: .regularExpression) != nil,
               let n = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")),
               abs(n) <= Decimal(string: "9223372036854775807")! else { throw AccountLedgerError.invalid("金额格式或范围无效。") }
         return n
     }
     public static func parseAmount(_ value: String, currency: String) throws -> String {
         let precision = currency == "JPY" ? 0 : 2
-        let pattern = precision == 0 ? #"^[1-9][0-9]*$"# : #"^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$"#
+        let pattern = precision == 0 ? #"\A[1-9][0-9]*\z"# : #"\A(0|[1-9][0-9]*)(\.[0-9]{1,2})?\z"#
         guard value.range(of: pattern, options: .regularExpression) != nil else { throw AccountLedgerError.invalid("金额精度或格式无效。") }
         let parts = value.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         let fraction = parts.count > 1 ? parts[1] : ""
@@ -38,7 +38,7 @@ public enum AccountLedgerContract {
         let n = try parseAmount(absolute,currency: currency); return negative ? "-" + n : n
     }
     public static func validate(collection: String, value: [String: ConnorJSONValue]) throws {
-        func validID(_ id: String) -> Bool { id.range(of: #"^[a-zA-Z0-9_-]{1,128}$"#, options: .regularExpression) != nil }
+        func validID(_ id: String) -> Bool { id.range(of: #"\A[a-zA-Z0-9_-]{1,128}\z"#, options: .regularExpression) != nil }
         guard collections.contains(collection), value["schemaVersion"] == .number(2),
               ["id", "bookId", "revisionId"].allSatisfy({ validID(text(value, $0)) }) else { throw AccountLedgerError.invalid("账务版本或标识无效。") }
         guard text(value,"revisionId") != text(value,"parentRevisionId") else { throw AccountLedgerError.invalid("修订不能引用自身。") }
@@ -64,7 +64,7 @@ public enum AccountLedgerContract {
             guard needsOpening ? validID(ref) : ref.isEmpty else { throw AccountLedgerError.invalid("账户期初来源无效。") }
         }
         if collection == "finance_reports", text(value,"kind") == "reconciliation" {
-            guard validID(text(value,"accountId")), text(value,"basis").range(of: #"^[0-9a-f]{64}$"#,options: .regularExpression) != nil, ["matched","difference","opening_unknown","pending"].contains(text(value,"status")), AccountLedgerReconciliation.validDate(text(value,"businessDate")) else { throw AccountLedgerError.invalid("核对记录无效。") }
+            guard validID(text(value,"accountId")), text(value,"basis").range(of: #"\A[0-9a-f]{64}\z"#,options: .regularExpression) != nil, ["matched","difference","opening_unknown","pending"].contains(text(value,"status")), AccountLedgerReconciliation.validDate(text(value,"businessDate")) else { throw AccountLedgerError.invalid("核对记录无效。") }
             _ = try minor(text(value,"observedMinor"))
         }
         try AccountLedgerCSVBatch.validate(collection: collection,value: value)

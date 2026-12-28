@@ -14,6 +14,11 @@ private final class LedgerTestIdentity: @unchecked Sendable {
 
 @Suite("Ordinary account ledger reconciliation")
 struct AccountLedgerReconciliationTests {
+    @Test func amountsAndIdentifiersRequireCompleteLiteralMatches() throws {
+        for bad in ["1\n","-1\n","0\n","1\r\n","1\u{2028}"] { #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.minor(bad) } }
+        for currency in ["CNY","JPY"] { #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseAmount("1\n",currency: currency) } }; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseAmount("1.23\n",currency: "CNY") }; #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.parseBalance("0.00\n",currency: "CNY") }
+        for field in ["id","bookId","revisionId","parentRevisionId"] { var r = AccountLedgerContract.newRecord(id: "acct",bookID: "book"); r["name"] = .string("现金"); r["accountType"] = .string("asset"); r["openingKnown"] = .bool(false); r[field] = .string("bad\n"); #expect(throws: AccountLedgerError.self) { try AccountLedgerContract.validate(collection: "finance_accounts",value: r) } }
+    }
     @Test func categoryLifecyclePreservesPostingAmountsAndHistory() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("connor-ledger-category-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
