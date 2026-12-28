@@ -22,11 +22,12 @@ enum AccountLedgerCSVBatch {
     }
     private static func isKind(_ collection: String, _ v: Record?, _ kind: String) -> Bool { guard let v else { return false }; return (collection == "finance_batches" && kind == "csv_commit" || collection == "finance_sources" && ["csv_commit_row","csv_binding"].contains(kind)) && text(v,"kind") == kind }
     static func isManifest(collection: String, value: Record?) -> Bool { isKind(collection,value,"csv_commit") || isKind(collection,value,"csv_commit_row") || isKind(collection,value,"csv_binding") }
-    static func isImported(_ v: Record?) -> Bool { guard let v else { return false }; return text(v,"id").hasPrefix("import_tx_") || ["importVersion","importBatchId","importRowId","importRevisionId"].contains(where: { v[$0] != nil }) }
+    static func isImported(_ v: Record?) -> Bool { guard let v else { return false }; return text(v,"id").hasPrefix("import_tx_") || text(v,"id").hasPrefix("external_tx_") || ["importVersion","importBatchId","importRowId","importRevisionId","importIdentityKey"].contains(where: { v[$0] != nil }) }
     static func fileRowKey(book: String, sha: String, delimiter: String, row: Int) -> String { hash(["csv-file-row-v1",book,sha,delimiter,String(row)]) }
     static func requestDigest(_ root: Record) -> String { hash(["csv-commit-request-v1"] + ["bookId","reviewId","reviewRevisionId","reviewDigest","commitBasis"].map { text(root,$0) }) }
     private static func counts(_ rows: [Record]) -> Record { var result = ["new": 0,"linked": 0,"skip": 0,"review": 0,"error": 0]; for r in rows { result[text(r,"status"),default: 0] += 1 }; return result.mapValues(number) }
     static func manifestDigest(_ root: Record, rows: [Record]) throws -> String {
+        if AccountLedgerCSVIdentityBatch.isVersion2(collection: "finance_batches",value: root) { return try AccountLedgerCSVIdentityBatch.manifestDigest(root,members: rows) }
         guard tag(text(root,"id"),"import_batch_") else { throw AccountLedgerError.invalid("正式批次标识无效。") }; let suffix = String(text(root,"id").dropFirst(13))
         var fields = ["csv-commit-manifest-v1",text(root,"bookId"),text(root,"id"),"rev_import_batch_" + suffix] + ["reviewId","reviewRevisionId","reviewDigest","draftId","draftRevisionId","textSha256","delimiter","sourceBasis","commitBasis"].map { text(root,$0) }; fields.append(String(try integer(root,"rowCount",0,100000)))
         for row in rows.sorted(by: { index($0) < index($1) }) {
@@ -39,6 +40,7 @@ enum AccountLedgerCSVBatch {
         let note = text(p,"note"); guard !note.contains("\0"), note.utf8.count <= 64 * 1024 else { throw AccountLedgerError.invalid("批次原始备注含无效字符或超过上限。") }
     }
     static func validate(collection: String, value v: Record) throws {
+        if AccountLedgerCSVIdentityBatch.isVersion2(collection: collection,value: v) { try AccountLedgerCSVIdentityBatch.validate(collection: collection,value: v); return }
         if isManifest(collection: collection,value: v) || collection == "finance_transactions" && isImported(v) {
             _ = try integer(v,"schemaVersion",2,2); guard ["id","bookId","revisionId"].allSatisfy({ id(text(v,$0)) }), v["parentRevisionId"] == nil || v["parentRevisionId"] == .null || id(text(v,"parentRevisionId")) else { throw AccountLedgerError.invalid("正式批次来源标识须为完整的ASCII标识。") }
         }
@@ -65,6 +67,7 @@ enum AccountLedgerCSVBatch {
         }
     }
     static func initialTransaction(_ member: Record) throws -> Record {
+        if AccountLedgerCSVIdentityBatch.isVersion2(collection: "finance_sources",value: member) { return try AccountLedgerCSVIdentityBatch.initialTransaction(member) }
         guard let p = object(member,"proposal") else { throw AccountLedgerError.invalid("拟记账依据缺失。") }; let n = text(p,"amountMinor")
         return ["schemaVersion": .number(2),"id": .string(text(member,"transactionId")),"bookId": .string(text(member,"bookId")),"revisionId": .string(text(member,"initialRevisionId")),"kind": .string(text(p,"kind")),"businessDate": .string(text(p,"businessDate")),"note": .string(text(p,"note")),"entries": .array([.object(["accountId": .string(text(p,"fromAccountId")),"amountMinor": .string("-" + n)]),.object(["accountId": .string(text(p,"toAccountId")),"amountMinor": .string(n)])]),"importVersion": .number(1),"importBatchId": .string(text(member,"batchId")),"importRowId": .string(text(member,"id")),"importRevisionId": .string(text(member,"initialRevisionId"))]
     }
@@ -86,15 +89,15 @@ enum AccountLedgerCSVBatch {
     }
     static func evaluate(book: String, accounts: [Record], transactions: [Record], batches: [Record], sources: [Record], conflicts: [Record]) throws -> Admission {
         var ready = Set<String>(); let sourceMap = Dictionary(uniqueKeysWithValues: sources.map { (text($0,"id"),$0) }); let txMap = Dictionary(uniqueKeysWithValues: transactions.map { (text($0,"id"),$0) }); let disputes = Set(conflicts.map { text($0,"collection") + "|" + text($0,"id") }); let groups = Dictionary(grouping: sources.filter { isKind("finance_sources",$0,"csv_commit_row") },by: { text($0,"batchId") }); let dependencyPending = try AccountLedgerProjection.pending(book: book,accounts: accounts,transactions: transactions,conflicts: conflicts)
-        for root in batches where isKind("finance_batches",root,"csv_commit") {
+        for root in batches where isKind("finance_batches",root,"csv_commit") && !AccountLedgerCSVIdentityBatch.isVersion2(collection: "finance_batches",value: root) {
             do {
                 try validate(collection: "finance_batches",value: root); let id = text(root,"id"); let rows = (groups[id] ?? []).sorted { index($0) < index($1) }; let total = try integer(root,"rowCount",0,100000)
                 guard text(root,"bookId") == book, !disputes.contains("finance_books|" + book), !disputes.contains("finance_batches|" + id), rows.count == total, rows.enumerated().allSatisfy({ index($0.element) == $0.offset + 1 }), root["counts"] == .object(counts(rows)), try manifestDigest(root,rows: rows) == text(root,"manifestDigest") else { continue }
                 var valid = true
                 for member in rows {
-                    try validate(collection: "finance_sources",value: member); let i = try integer(member,"rowIndex",1,100000); let key = fileRowKey(book: book,sha: text(root,"textSha256"),delimiter: text(root,"delimiter"),row: i)
+                    try validate(collection: "finance_sources",value: member); guard member["commitVersion"] == .number(1) else { valid = false; break }; let i = try integer(member,"rowIndex",1,100000); let key = fileRowKey(book: book,sha: text(root,"textSha256"),delimiter: text(root,"delimiter"),row: i)
                     guard text(member,"bookId") == book, text(member,"sourceId") == "import_row_" + String(text(root,"draftId").dropFirst(13)) + "_" + String(i), text(member,"fileRowKey") == key, !disputes.contains("finance_sources|" + text(member,"id")) else { valid = false; break }; if text(member,"status") == "skip" { continue }
-                    guard let binding = sourceMap[text(member,"bindingId")], isKind("finance_sources",binding,"csv_binding"), !disputes.contains("finance_sources|" + text(binding,"id")), text(binding,"bookId") == book, text(binding,"batchId") == id, text(binding,"memberId") == text(member,"id"), ["fileRowKey","transactionId","initialRevisionId"].allSatisfy({ text(binding,$0) == text(member,$0) }), text(binding,"textSha256") == text(root,"textSha256"), text(binding,"delimiter") == text(root,"delimiter"), try integer(binding,"rowIndex",1,100000) == i else { valid = false; break }; try validate(collection: "finance_sources",value: binding)
+                    guard let binding = sourceMap[text(member,"bindingId")], isKind("finance_sources",binding,"csv_binding"), !disputes.contains("finance_sources|" + text(binding,"id")), text(binding,"bookId") == book, text(binding,"batchId") == id, text(binding,"memberId") == text(member,"id"), ["fileRowKey","transactionId","initialRevisionId"].allSatisfy({ text(binding,$0) == text(member,$0) }), text(binding,"textSha256") == text(root,"textSha256"), text(binding,"delimiter") == text(root,"delimiter"), try integer(binding,"rowIndex",1,100000) == i else { valid = false; break }; try validate(collection: "finance_sources",value: binding); guard binding["commitVersion"] == .number(1) else { valid = false; break }
                     if text(member,"status") == "new" {
                         let target = text(member,"transactionId"); guard !dependencyPending.contains(target), !disputes.contains("finance_transactions|" + target), let tx = txMap[target], text(tx,"bookId") == book, tx["importVersion"] == .number(1), text(tx,"importBatchId") == id, text(tx,"importRowId") == text(member,"id"), text(tx,"importRevisionId") == text(member,"initialRevisionId") else { valid = false; break }
                         if text(tx,"revisionId") == text(member,"initialRevisionId"), try !same(tx,initialTransaction(member)) { valid = false; break }
@@ -102,6 +105,7 @@ enum AccountLedgerCSVBatch {
                 }; if valid { ready.insert(id) }
             } catch { /* Inconsistent evidence remains pending, never a partial financial effect. */ }
         }
+        ready.formUnion(AccountLedgerCSVIdentityBatch.readyBatches(book: book,transactions: transactions,batches: batches,sources: sources,conflicts: conflicts,dependencyPending: dependencyPending,legacyReady: ready))
         return Admission(readyBatches: ready,pendingTransactions: Set(transactions.filter { tx in
             guard isImported(tx) else { return false }; guard ready.contains(text(tx,"importBatchId")), let member = sourceMap[text(tx,"importRowId")] else { return true }
             return !isKind("finance_sources",member,"csv_commit_row") || text(member,"status") != "new" || text(member,"bookId") != book || text(member,"batchId") != text(tx,"importBatchId") || text(member,"transactionId") != text(tx,"id") || text(member,"initialRevisionId") != text(tx,"importRevisionId")
@@ -110,6 +114,6 @@ enum AccountLedgerCSVBatch {
     static func checkWrite(collection: String, value v: Record, old: Record?, deleted: Bool, allowCreation: Bool = false) throws {
         if isManifest(collection: collection,value: v) || isManifest(collection: collection,value: old) { guard old == nil, !deleted, allowCreation else { throw AccountLedgerError.invalid("正式批次来源保留不可改写，必须通过完整批次确认保存。") }; return }
         guard collection == "finance_transactions", isImported(v) || isImported(old) else { return }
-        guard !deleted, old != nil || allowCreation, old.map({ prior in isImported(prior) && ["bookId","importVersion","importBatchId","importRowId","importRevisionId"].allSatisfy { k in prior[k] == v[k] } }) ?? true else { throw AccountLedgerError.invalid("导入流水来源不可改写或直接删除，请保留来源后更正或撤销。") }
+        guard !deleted, old != nil || allowCreation, old.map({ prior in isImported(prior) && ["bookId","importVersion","importBatchId","importRowId","importRevisionId","importIdentityKey"].allSatisfy { k in prior[k] == v[k] } }) ?? true else { throw AccountLedgerError.invalid("导入流水来源不可改写或直接删除，请保留来源后更正或撤销。") }
     }
 }

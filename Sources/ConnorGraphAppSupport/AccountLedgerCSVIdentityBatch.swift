@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Initial value group only; generic persistence/sync/admission remain disabled for version 2.
+/// Complete identity-backed sync groups admit money together; local creation requires a dedicated writer.
 enum AccountLedgerCSVIdentityBatch {
     typealias Record = [String: ConnorJSONValue]
     struct Plan { let root: Record; let members: [Record]; let fileBindings: [Record]; let newIdentityBindings: [Record]; let transactions: [Record] }
@@ -68,5 +68,46 @@ enum AccountLedgerCSVIdentityBatch {
             try validate(collection: "finance_sources",value: member); members.append(member)
         }
         let indexes = try members.map { try integer($0,"rowIndex",1) }; let originalCounts = try object(preview,"counts"); try require(members.count == total && indexes == (0..<total).map { $0 + 1 } && counts(members) == originalCounts); root["counts"] = .object(counts(members)); root["requestDigest"] = .string(requestDigest(root)); root["manifestDigest"] = .string(try manifestDigest(root,members: members)); let result = Plan(root: root,members: members,fileBindings: bindings,newIdentityBindings: identities,transactions: transactions); try verifyInitial(result); return result
+    }
+    static func isVersion2(collection: String,value v: Record) -> Bool {
+        if collection == "finance_transactions" { return t(v,"id").hasPrefix("external_tx_") || v["importIdentityKey"] != nil || v["importVersion"] == .number(2) }
+        return ["finance_batches","finance_sources"].contains(collection) && v["commitVersion"] == .number(2)
+    }
+    private static func sameCapturedBody(_ current: Record,_ captured: Record) throws -> Bool {
+        var value = current; var expected = captured; value["revisionId"] = captured["revisionId"]; value.removeValue(forKey: "parentRevisionId"); expected.removeValue(forKey: "parentRevisionId")
+        return try literal(.object(value),.object(expected))
+    }
+    static func readyBatches(book: String,transactions: [Record],batches: [Record],sources: [Record],conflicts: [Record],dependencyPending: Set<String>,legacyReady: Set<String>) -> Set<String> {
+        let sourceMap = Dictionary(uniqueKeysWithValues: sources.map { (t($0,"id"),$0) }); let txMap = Dictionary(uniqueKeysWithValues: transactions.map { (t($0,"id"),$0) })
+        let groups = Dictionary(grouping: sources.filter { t($0,"kind") == "csv_commit_row" },by: { t($0,"batchId") }); let disputes = Set(conflicts.map { t($0,"collection") + "|" + t($0,"id") }); var candidates: [String: Set<String>] = [:]
+        for root in batches where t(root,"kind") == "csv_commit" && isVersion2(collection: "finance_batches",value: root) {
+            do {
+                try validate(collection: "finance_batches",value: root); let id = t(root,"id"); let rows = (groups[id] ?? []).sorted { (AccountLedgerImportDraft.integer($0,"rowIndex") ?? 0) < (AccountLedgerImportDraft.integer($1,"rowIndex") ?? 0) }; let total = try integer(root,"rowCount"); let indexes = try rows.map { try integer($0,"rowIndex",1) }; let digest = try manifestDigest(root,members: rows); let savedCounts = try object(root,"counts")
+                try require(t(root,"bookId") == book && !disputes.contains("finance_books|" + book) && !disputes.contains("finance_batches|" + id) && rows.count == total && indexes == (0..<total).map { $0 + 1 } && counts(rows) == savedCounts && digest == t(root,"manifestDigest"))
+                var identityGroups: [String: [Record]] = [:]
+                for row in rows where t(row,"status") != "skip" { let evidence = try object(row,"identityEvidence"); identityGroups[t(evidence,"identityKey"),default: []].append(row) }
+                try require(identityGroups.values.allSatisfy { group in !group.contains { t($0,"identityBindingAction") == "create" } || group.count == 1 })
+                var dependencies = Set<String>()
+                for row in rows {
+                    try validate(collection: "finance_sources",value: row); let index = try integer(row,"rowIndex",1); let key = AccountLedgerCSVBatch.fileRowKey(book: book,sha: t(root,"textSha256"),delimiter: t(root,"delimiter"),row: index)
+                    try require(t(row,"bookId") == book && t(row,"batchId") == id && t(row,"sourceId") == "import_row_" + String(t(root,"draftId").dropFirst(13)) + "_" + String(index) && t(row,"fileRowKey") == key && !disputes.contains("finance_sources|" + t(row,"id"))); if t(row,"status") == "skip" { continue }
+                    guard let file = sourceMap[t(row,"bindingId")] else { throw AccountLedgerError.invalid("缺少文件行绑定。") }; try require(!disputes.contains("finance_sources|" + t(file,"id"))); try validate(collection: "finance_sources",value: file); let expectedFile = try fileBinding(root,row,String(t(root,"creationKey").prefix(24))); let sameFile = try sameCapturedBody(file,expectedFile); try require(sameFile)
+                    let snapshot = try object(row,"identityBindingSnapshot"); guard let source = sourceMap[t(snapshot,"id")] else { throw AccountLedgerError.invalid("缺少完整外部身份来源。") }; try require(!disputes.contains("finance_sources|" + t(source,"id"))); try closed(source,sourceFields + ["parentRevisionId"]); try require(sourceFields.allSatisfy { source[$0] != nil }); try AccountLedgerContract.validate(collection: "finance_sources",value: source); let sameSource = try sameCapturedBody(source,snapshot); try require(sameSource)
+                    let target = t(row,"transactionId"); guard let tx = txMap[target] else { throw AccountLedgerError.invalid("关联流水尚未到达。") }; try require(t(tx,"bookId") == book && !dependencyPending.contains(target) && !disputes.contains("finance_transactions|" + target)); try AccountLedgerContract.validate(collection: "finance_transactions",value: tx)
+                    if t(row,"status") == "new" {
+                        let evidence = try object(row,"identityEvidence"); try require(tx["importVersion"] == .number(2) && t(tx,"importBatchId") == id && t(tx,"importRowId") == t(row,"id") && t(tx,"importRevisionId") == t(row,"initialRevisionId") && t(tx,"importIdentityKey") == t(evidence,"identityKey"))
+                        if t(tx,"revisionId") == t(row,"initialRevisionId") { let expected = try initialTransaction(row); let same = try literal(.object(tx),.object(expected)); try require(same) }
+                    } else if AccountLedgerCSVBatch.isImported(tx) {
+                        let origin = t(tx,"importBatchId"); guard let member = sourceMap[t(tx,"importRowId")] else { throw AccountLedgerError.invalid("关联导入的原成员尚未到达。") }
+                        try require(origin != id && t(member,"kind") == "csv_commit_row" && t(member,"status") == "new" && t(member,"bookId") == book && t(member,"batchId") == origin && t(member,"transactionId") == target && t(member,"initialRevisionId") == t(tx,"importRevisionId")); dependencies.insert(origin)
+                    }
+                }; candidates[id] = dependencies
+            } catch { /* Complete evidence is required before any new money contributes. */ }
+        }
+        var ready = legacyReady; var remaining: [String: Int] = [:]; var dependents: [String: [String]] = [:]; var queue: [String] = []
+        for (id,deps) in candidates { let waiting = deps.subtracting(legacyReady); remaining[id] = waiting.count; for dep in waiting { dependents[dep,default: []].append(id) }; if waiting.isEmpty { queue.append(id) } }
+        var offset = 0
+        while offset < queue.count { let id = queue[offset]; offset += 1; if !ready.insert(id).inserted { continue }; for child in dependents[id] ?? [] { let count = (remaining[child] ?? 0) - 1; remaining[child] = count; if count == 0 { queue.append(child) } } }
+        return ready.subtracting(legacyReady)
     }
 }
