@@ -12,6 +12,9 @@ import ConnorGraphAgent
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("notice-conflict-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try AccountLedgerStore(url: directory.appendingPathComponent("ledger.sqlite"),owner: { "alice" })
+        let budget = try JSONDecoder().decode(Record.self,from: Data(contentsOf: root.appendingPathComponent("docs/ledger-fixtures/budget-v1.json")))
+        guard case let .object(book)? = budget["book"] else { throw AccountLedgerError.invalid("fixture") }
+        try store.applyRemote(collection: "finance_books",id: "book",value: book,deleted: false,version: 1)
         let id = AccountLedgerContract.text(reserved,"id")
         try store.save(collection: "finance_plans",value: reserved,requestID: "reserve-before-conflict")
         try store.applyRemote(collection: "finance_plans",id: id,value: attempted,deleted: false,version: 2)
