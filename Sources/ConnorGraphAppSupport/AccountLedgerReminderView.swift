@@ -15,6 +15,7 @@ private enum ReminderUI {
     let schedule: String
     private let owner: String
     private let book: String
+    @State private var showNotices = false
     @State private var snapshot: ReminderUI.Record = [:]
     @State private var device: ReminderUI.Record = [:]
     @State private var days = "7"
@@ -32,8 +33,10 @@ private enum ReminderUI {
     private var plan: ReminderUI.Record? { ReminderUI.object(snapshot,"plan") }
     private var local: String { ReminderUI.text(device,"deviceId") }
     var body: some View {
+        if showNotices { AccountLedgerNoticeView(model: model,schedule: schedule,onBack: { showNotices = false }) } else {
         VStack(alignment: .leading,spacing: 12) {
             Button { model.back() } label: { Text("← 返回周期日历").frame(minHeight: ReminderUI.height) }
+            Button { showNotices = true } label: { Text("查看投递记录、取消或明确重试").frame(minHeight: ReminderUI.height) }
             Text("周期提醒设置").font(.title2); Text(plan.map { ReminderUI.text($0,"name") } ?? "原计划已删除或尚未到达")
             if let reminder { Text((reminder["enabled"] == .bool(true) ? "提醒设置已启用" : "提醒设置已停用") + " · 归属：" + (ReminderUI.text(reminder,"deviceId") == local ? "本机" : ReminderUI.text(reminder,"deviceId"))) } else { Text("尚未配置提醒") }
             if device["available"] == .bool(true) { Text("本机设备：" + local) } else { Text("本机普通同步设备资料尚不可用，不影响账本操作。") }
@@ -49,6 +52,7 @@ private enum ReminderUI {
             if let failure { Text(failure).foregroundStyle(.red) }
         }.task { notificationAllowed = await AccountLedgerNotificationCoordinator.notificationAllowed() }.onChange(of: scenePhase) { phase in if phase == .active { Task { notificationAllowed = await AccountLedgerNotificationCoordinator.notificationAllowed() } } }.disabled(posting).font(.system(size: 14)).task(id: model.dataRevision) { await load() }.onDisappear { generation &+= 1; pending = nil }
         .confirmationDialog("保存提醒设置？",isPresented: Binding(get: { pending != nil },set: { if !$0 { pending = nil } })) { if let c = pending { Button("确认保存") { Task { await save(c) } } }; Button("返回",role: .cancel) {} } message: { Text("只变更提醒设置；保留本期核对和全部资金流水。本机将尽力移除不再有效的财务通知，已经显示的通知可能无法收回。后续按当前归属核对。") }
+    }
     }
     private func load(discard: Bool = false) async {
         guard current, !posting else { return }; generation &+= 1; let expected = generation; let service = model.runtime.service; let owner = owner; let book = book; let schedule = schedule
