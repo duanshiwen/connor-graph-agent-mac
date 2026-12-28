@@ -176,6 +176,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleNotice.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
+                try checkSavingsGoalOccupation(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSavingsAllocation.checkGenericWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 if collection == "finance_transactions" { let financeBookID = AccountLedgerContract.text(value,"bookId"); try AccountLedgerCSVWithdrawalAdmission.checkSourceWrite(value,transactions: list(collection: "finance_transactions",bookID: financeBookID),batches: list(collection: "finance_batches",bookID: financeBookID),sources: list(collection: "finance_sources",bookID: financeBookID),conflicts: conflicts(bookID: financeBookID)) }
                 try AccountLedgerCSVReview.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted,root: reviewRoot,source: reviewSource)
@@ -283,6 +284,7 @@ extension AccountLedgerStore {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
                     try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: remote)
+                    try checkSavingsGoalOccupation(collection: collection,value: value,old: remote,deleted: false)
                     if AccountLedgerSavingsAllocation.isAllocation(collection: collection,value: value) || AccountLedgerSavingsAllocation.isAllocation(collection: collection,value: remote) { throw AccountLedgerError.invalid("分配清单请采用云端版本，再从实际预览核对。") }
                 }
                 try AccountLedgerContract.validate(collection: collection, value: value)
@@ -469,4 +471,38 @@ extension AccountLedgerStore {
 extension AccountLedgerStore {
     public func hasPendingLedgerSync() throws -> Bool { try inContext { try !rows("SELECT 1 FROM outbox WHERE owner=? LIMIT 1",[owner()]).isEmpty } }
     func noticeIdentityEverExisted(id: String) throws -> Bool { try inContext { try !rows("SELECT 1 FROM records WHERE owner=? AND collection='finance_plans' AND id=? UNION SELECT 1 FROM revisions WHERE owner=? AND collection='finance_plans' AND id=? LIMIT 1",[owner(),id,owner(),id]).isEmpty } }
+}
+
+// Same-file access keeps verified allocation commits inside the ordinary SQLite transaction.
+extension AccountLedgerStore {
+    private typealias AllocationRecord = [String: ConnorJSONValue]
+    private func allocationText(_ value: AllocationRecord?,_ key: String) -> String { AccountLedgerContract.text(value ?? [:],key) }
+    private func allocationSnapshot(bookID: String,accountID: String) throws -> AccountLedgerSavingsAllocationProjection.Snapshot {
+        guard let book = try get(collection: "finance_books",id: bookID),let zone = TimeZone(identifier: allocationText(book,"timeZone")) else { throw AccountLedgerError.invalid("账本或时区不存在。") }
+        let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = zone; formatter.dateFormat = "yyyy-MM-dd"; let today = formatter.string(from: Date()); let id = "allocation_" + (try AccountLedgerSavingsAllocation.key(book: bookID,account: accountID)).prefix(24)
+        let existed = try !rows("SELECT 1 FROM records WHERE owner=? AND collection='finance_plans' AND id=? UNION SELECT 1 FROM revisions WHERE owner=? AND collection='finance_plans' AND id=? LIMIT 1",[owner(),id,owner(),id]).isEmpty
+        return try AccountLedgerSavingsAllocationProjection.Snapshot(book: book,accounts: list(collection: "finance_accounts",bookID: bookID),transactions: list(collection: "finance_transactions",bookID: bookID),plans: list(collection: "finance_plans",bookID: bookID),reports: list(collection: "finance_reports",bookID: bookID),sources: list(collection: "finance_sources",bookID: bookID),batches: list(collection: "finance_batches",bookID: bookID),conflicts: conflicts(bookID: bookID),facts: projectionConflicts(bookID: bookID),today: today,context: contextStamp,everExisted: existed)
+    }
+    func readSavingsAllocation(bookID: String,accountID: String) throws -> [String: ConnorJSONValue] { try inContext { try transaction { let result = try AccountLedgerSavingsAllocationProjection.overview(allocationSnapshot(bookID: bookID,accountID: accountID),account: accountID); try validateBinding(); return result } } }
+    func previewSavingsAllocation(bookID: String,accountID: String,action: String,reportID: String,reportRevisionID: String,members: [[String: ConnorJSONValue]],reason: String) throws -> [String: ConnorJSONValue] { try inContext { try transaction { let result = try AccountLedgerSavingsAllocationProjection.preview(allocationSnapshot(bookID: bookID,accountID: accountID),account: accountID,action: action,reportID: reportID,reportRevision: reportRevisionID,members: members,reason: reason); try validateBinding(); return result } } }
+    func commitSavingsAllocation(bookID: String,accountID: String,action: String,reportID: String,reportRevisionID: String,members: [[String: ConnorJSONValue]],reason: String,expectedRevisionID: String,basis: String,requestID: String) throws -> [String: ConnorJSONValue] {
+        guard !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,requestID.utf16.count <= 128,!requestID.contains("\0") else { throw AccountLedgerError.invalid("缺少稳定分配请求。") }; let sorted = members.sorted { allocationText($0,"goalId") < allocationText($1,"goalId") }
+        return try inContext { try transaction {
+            let id = "allocation_" + (try AccountLedgerSavingsAllocation.key(book: bookID,account: accountID)).prefix(24)
+            if let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first {
+                let prior = try decode(row); guard row["collection"] == "finance_plans",AccountLedgerSavingsAllocation.isAllocation(collection: "finance_plans",value: prior),allocationText(prior,"id") == id,allocationText(prior,"bookId") == bookID,allocationText(prior,"action") == action,allocationText(prior,"parentRevisionId") == expectedRevisionID,allocationText(prior,"basis") == basis,allocationText(prior,"reason").utf8.elementsEqual(reason.utf8),allocationText(prior,"reconciliationId") == reportID,allocationText(prior,"reconciliationRevisionId") == reportRevisionID,prior["members"] == .array(sorted.map(ConnorJSONValue.object)) else { throw AccountLedgerError.invalid("同一请求不能改变分配或释放内容。") }; try AccountLedgerContract.validate(collection: "finance_plans",value: prior); try validateBinding(); return prior
+            }
+            let snapshot = try allocationSnapshot(bookID: bookID,accountID: accountID); let old = try get(collection: "finance_plans",id: id); guard allocationText(old,"revisionId") == expectedRevisionID else { throw AccountLedgerError.invalid("分配清单已变化，请重新预览。") }
+            let preview = try AccountLedgerSavingsAllocationProjection.preview(snapshot,account: accountID,action: action,reportID: reportID,reportRevision: reportRevisionID,members: sorted,reason: reason); guard preview["canSubmit"] == .bool(true),allocationText(preview,"basis") == basis else { throw AccountLedgerError.invalid("对账、目标或分配依据已变化，请重新预览。") }
+            let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"; let time = f.string(from: Date()); let value: AllocationRecord
+            if action == "release" { guard let old else { throw AccountLedgerError.invalid("原分配清单不存在。") }; value = try AccountLedgerSavingsAllocation.buildRelease(old: old,members: sorted,basis: basis,reason: reason,requestID: requestID,recordedAt: time) }
+            else { guard let report = snapshot.reports.first(where: { allocationText($0,"id") == reportID }) else { throw AccountLedgerError.invalid("对账观察不存在。") }; value = try AccountLedgerSavingsAllocation.buildSet(book: bookID,account: accountID,currency: allocationText(snapshot.book,"currency"),report: report,members: sorted,basis: basis,reason: reason,requestID: requestID,recordedAt: time,old: old) }
+            try validateBinding(); try writeRemote(collection: "finance_plans",value: value,deleted: false); try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,'finance_plans',?,?)",[owner(),requestID,id,try json(value)]); try execute("INSERT OR REPLACE INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,'finance_plans',?,?,?,0)",[owner(),id,allocationText(value,"revisionId"),requestID]); try validateBinding(); changed = true; return value
+        } }
+    }
+    private func checkSavingsGoalOccupation(collection: String,value: AllocationRecord,old: AllocationRecord?,deleted: Bool) throws {
+        guard AccountLedgerSavingsGoal.isGoal(collection: collection,value: old),let old else { return }; if !deleted,allocationText(value,"status") != "ended",try AccountLedgerContract.minor(allocationText(value,"targetMinor")) >= AccountLedgerContract.minor(allocationText(old,"targetMinor")) { return }
+        let book = allocationText(old,"bookId"),goal = allocationText(old,"id"); let remote = try conflicts(bookID: book).filter { allocationText($0,"collection") == "finance_plans" }.compactMap { c -> AllocationRecord? in if case let .object(value)? = c["remote"] { return value }; return nil }; let candidates = try list(collection: "finance_plans",bookID: book) + remote
+        for p in candidates where AccountLedgerSavingsAllocation.isAllocation(collection: "finance_plans",value: p) { guard case let .array(members)? = p["members"] else { throw AccountLedgerError.invalid("分配依据缺失。") }; for member in members { guard case let .object(m) = member else { throw AccountLedgerError.invalid("分配依据无效。") }; if allocationText(m,"goalId") == goal,try AccountLedgerContract.minor(allocationText(m,"amountMinor")) > 0 { throw AccountLedgerError.invalid("目标仍有已记录或争议额度，请明确释放后再降低、结束或删除。") } } }
+    }
 }

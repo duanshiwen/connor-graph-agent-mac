@@ -1,0 +1,6 @@
+import Foundation
+extension AccountLedgerService {
+    public func savingsAllocation(bookID: String,accountID: String) throws -> [String: ConnorJSONValue] { try store.readSavingsAllocation(bookID: bookID,accountID: accountID) }
+    public func previewSavingsAllocation(bookID: String,accountID: String,action: String,reconciliationID: String,reconciliationRevisionID: String,members: [[String: ConnorJSONValue]],reason: String) throws -> [String: ConnorJSONValue] { try store.previewSavingsAllocation(bookID: bookID,accountID: accountID,action: action,reportID: reconciliationID,reportRevisionID: reconciliationRevisionID,members: members,reason: reason) }
+    public func saveSavingsAllocation(bookID: String,accountID: String,action: String,reconciliationID: String,reconciliationRevisionID: String,members: [[String: ConnorJSONValue]],reason: String,expectedRevisionID: String,basis: String,requestID: String) throws -> [String: ConnorJSONValue] { try store.commitSavingsAllocation(bookID: bookID,accountID: accountID,action: action,reportID: reconciliationID,reportRevisionID: reconciliationRevisionID,members: members,reason: reason,expectedRevisionID: expectedRevisionID,basis: basis,requestID: requestID) }
+}
