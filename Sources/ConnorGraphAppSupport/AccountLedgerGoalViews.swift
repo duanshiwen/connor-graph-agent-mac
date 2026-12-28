@@ -71,6 +71,7 @@ private enum GoalUI {
             if let goal = GoalUI.object(view,"goal") {
                 Text(GoalUI.text(goal,"name")).font(.title2); let currency = GoalUI.text(goal,"currency"); Text("目标额度：" + GoalUI.money(GoalUI.text(goal,"targetMinor"),currency) + " " + currency).font(.headline)
                 Text("截止日期：" + GoalUI.text(goal,"dueDate") + " · " + GoalUI.status(GoalUI.text(goal,"status"))); Text("资金账户：" + (GoalUI.object(view,"account").map { GoalUI.text($0,"name") } ?? "尚未到达或已删除")); Text("目标金额不代表已经存入或分配的资产。创建、调整和结束目标不会转账或改变账户余额。")
+                Button { if current { model.selectedAllocationAccountID = GoalUI.text(goal,"accountId"); model.form = "goal-allocation" } } label: { Text("查看账户分配与释放").frame(minHeight: GoalUI.height) }
                 if view["hasVersionConflict"] == .bool(true) { Text("此目标有版本争议，请先在待核对中处理。") }
                 if GoalUI.text(goal,"status") != "ended" {
                     Button { if current { model.form = "goal-edit" } } label: { Text("调整目标").frame(minHeight: GoalUI.height) }

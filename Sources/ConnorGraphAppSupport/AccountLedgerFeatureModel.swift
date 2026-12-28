@@ -41,6 +41,8 @@ private struct AccountLedgerSnapshot: Sendable {
     public var selectedGoalID: String?
     public var goalListOffset = 0
     public var includeEndedGoals = false
+    public var selectedAllocationAccountID: String?
+    @ObservationIgnored var allocationDrafts: [String: AccountLedgerAllocationDraft] = [:]
     @ObservationIgnored var goalDrafts: [String: AccountLedgerGoalDraft] = [:]
     public var selectedBudgetID: String?
     public var selectedBudgetContribution: [String: ConnorJSONValue]?
@@ -113,7 +115,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
         generation += 1; let expectedGeneration = generation; let scope = runtime.contextStamp; let service = runtime.service
-        if loadedScope != scope { loadedScope = scope; selectedGoalID = nil; goalListOffset = 0; includeEndedGoals = false; goalDrafts.removeAll(); books = []; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; reviews = []; batches = []; identityPlans = []; summary = [:]; selectedBookID = nil; scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; scheduleListOffset = 0; includeEndedSchedules = false; selectedBudgetID = nil; selectedBudgetContribution = nil; budgetListOffset = 0; includeArchivedBudgets = false; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
+        if loadedScope != scope { loadedScope = scope; selectedGoalID = nil; goalListOffset = 0; includeEndedGoals = false; goalDrafts.removeAll(); allocationDrafts.removeAll(); selectedAllocationAccountID = nil; books = []; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; reviews = []; batches = []; identityPlans = []; summary = [:]; selectedBookID = nil; scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; scheduleListOffset = 0; includeEndedSchedules = false; selectedBudgetID = nil; selectedBudgetContribution = nil; budgetListOffset = 0; includeArchivedBudgets = false; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
         let selectedID = selectedBookID; let section = self.section
         Task { [weak self] in
             do {

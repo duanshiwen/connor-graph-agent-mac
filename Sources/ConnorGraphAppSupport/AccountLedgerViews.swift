@@ -123,6 +123,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
             else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.contextStamp) }
             else if model.form == "schedule-new" || model.form == "schedule-edit" { AccountLedgerScheduleForm(model: model).id(model.form + "|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + (model.selectedScheduleID ?? "")) }
+            else if model.form == "goal-allocation" { AccountLedgerAllocationForm(model: model).id("allocation|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + (model.selectedAllocationAccountID ?? "")) }
             else if model.form == "goal-new" || model.form == "goal-edit" { AccountLedgerGoalForm(model: model).id(model.form + "|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + (model.selectedGoalID ?? "")) }
             else if model.form == "budget-new" || model.form == "budget-edit" { AccountLedgerBudgetForm(model: model).id(model.form + "|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + (model.selectedBudgetID ?? "")) }
             else if model.form == "csv-draft" { AccountLedgerCSVDraftForm(model: model).id("csv-draft|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "")) }
