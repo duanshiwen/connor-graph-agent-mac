@@ -552,3 +552,9 @@ extension AccountLedgerStore {
         }
     }
 }
+
+extension AccountLedgerStore {
+    func budgetAlertReceipt(requestID: String) throws -> [String: ConnorJSONValue]? { try inContext {
+        guard let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(row); guard row["collection"] == "finance_plans", AccountLedgerBudgetAlert.isAlert(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerBudgetAlert.validate(collection: "finance_plans",value: value); return value
+    } }
+}
