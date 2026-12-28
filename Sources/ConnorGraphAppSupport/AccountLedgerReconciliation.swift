@@ -15,10 +15,10 @@ enum AccountLedgerReconciliation {
         let pending = try AccountLedgerProjection.pending(book: bookID,accounts: accounts,transactions: transactions,conflicts: conflicts)
         let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: accounts,transactions: transactions,conflicts: conflicts)
         let blocked = pendingAccounts.contains(accountID) || conflicts.contains { text($0,"collection") == "finance_books" || text($0,"collection") == "finance_accounts" && text($0,"id") == accountID }
-        var movement = Decimal.zero; var count = 0
+        var movement = Decimal.zero; var count = 0; let inactive = AccountLedgerCSVWithdrawalAdmission.inactive(conflicts)
         for tx in transactions where text(tx,"businessDate") <= date {
             let entries = try AccountLedgerBusinessRules.entries(tx).filter { text($0,"accountId") == accountID }; if entries.isEmpty { continue }
-            if pending.contains(text(tx,"id")) { count += 1; continue }; if tx["voided"] == .bool(true) { continue }
+            if pending.contains(text(tx,"id")) { if !inactive.contains(text(tx,"id")) { count += 1 }; continue }; if tx["voided"] == .bool(true) { continue }
             for e in entries { movement += try AccountLedgerContract.minor(text(e,"amountMinor")) }
         }
         let comparable = a["openingKnown"] == .bool(true) && count == 0 && !blocked; let difference = actual - movement
@@ -27,7 +27,7 @@ enum AccountLedgerReconciliation {
         stamp += transactions.map { "transaction:" + text($0,"id") + ":" + text($0,"revisionId") }
         for c in conflicts where ["finance_books","finance_accounts","finance_transactions"].contains(text(c,"collection")) {
             guard case .number(let version)? = c["version"], let exact = Int64(exactly: version) else { throw AccountLedgerError.invalid("冲突版本无效。") }
-            stamp.append("conflict:" + text(c,"collection") + ":" + text(c,"id") + ":" + String(exact))
+            stamp.append("conflict:" + text(c,"collection") + ":" + text(c,"id") + ":" + String(exact) + AccountLedgerCSVWithdrawalAdmission.factSuffix(c))
         }
         let input = (["reconciliation-v1",bookID,accountID,date,observed] + stamp.sorted()).joined(separator: "\n")
         let basis = SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x",$0) }.joined()

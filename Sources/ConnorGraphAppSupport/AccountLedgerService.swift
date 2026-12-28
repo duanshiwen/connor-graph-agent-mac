@@ -316,9 +316,10 @@ public final class AccountLedgerService: @unchecked Sendable {
             let b = try book(bookID); guard from < toExclusive else { throw AccountLedgerError.invalid("期间起始必须早于结束。") }
             let accounts = Dictionary(uniqueKeysWithValues: try store.list(collection: "finance_accounts", bookID: bookID).map { (text($0, "id"), $0) }); var balances: [String: Decimal] = [:]; var income = Decimal.zero; var expense = Decimal.zero
             let transactions = try store.list(collection: "finance_transactions",bookID: bookID)
-            let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.projectionConflicts(bookID: bookID))
-            let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: store.projectionConflicts(bookID: bookID))
-            let excluded = transactions.filter { pending.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
+            let facts = try store.projectionConflicts(bookID: bookID); let inactive = AccountLedgerCSVWithdrawalAdmission.inactive(facts)
+            let pending = try AccountLedgerProjection.pending(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: facts)
+            let pendingAccounts = try AccountLedgerProjection.pendingAccounts(book: bookID,accounts: Array(accounts.values),transactions: transactions,conflicts: facts)
+            let excluded = transactions.filter { pending.contains(text($0,"id")) && !inactive.contains(text($0,"id")) && text($0,"businessDate") < toExclusive }.map { text($0,"id") }
             for value in transactions.filter({ !flag($0, "voided") && !pending.contains(text($0,"id")) && text($0, "businessDate") < toExclusive }) {
                 for entry in try entries(value) {
                     let id = text(entry, "accountId"); guard let a = accounts[id] else { throw AccountLedgerError.invalid("账户尚未同步。") }; let n = try AccountLedgerContract.minor(text(entry, "amountMinor")); balances[id, default: 0] += n

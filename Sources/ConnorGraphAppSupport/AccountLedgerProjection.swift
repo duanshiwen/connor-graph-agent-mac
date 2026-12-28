@@ -3,7 +3,7 @@ import Foundation
 enum AccountLedgerProjection {
     private static func text(_ value: [String: ConnorJSONValue],_ key: String) -> String { AccountLedgerContract.text(value,key) }
     static func pendingAccounts(book: String, accounts: [[String: ConnorJSONValue]], transactions: [[String: ConnorJSONValue]], conflicts: [[String: ConnorJSONValue]]) throws -> Set<String> {
-        var result = Set<String>(); let txMap = Dictionary(uniqueKeysWithValues: transactions.map { (text($0,"id"),$0) }); let keys = Set(conflicts.map { text($0,"collection") + "|" + text($0,"id") })
+        var result = Set<String>(); let txMap = Dictionary(uniqueKeysWithValues: transactions.map { (text($0,"id"),$0) }); let keys = Set(conflicts.filter { $0["admissionOnly"] != .bool(true) }.map { text($0,"collection") + "|" + text($0,"id") })
         let equity = accounts.first { text($0,"id") == book + "_opening" && text($0,"accountType") == "equity" && text($0,"bookId") == book }
         for a in accounts where ["asset","liability"].contains(text(a,"accountType")) {
             let id = text(a,"id"); let opening = text(a,"openingTransactionId")
@@ -20,9 +20,9 @@ enum AccountLedgerProjection {
     static func pending(book: String, accounts: [[String: ConnorJSONValue]], transactions: [[String: ConnorJSONValue]], conflicts: [[String: ConnorJSONValue]]) throws -> Set<String> {
         var pending = Set<String>()
         let map = Dictionary(uniqueKeysWithValues: accounts.map { (text($0,"id"),$0) }); let txMap = Dictionary(uniqueKeysWithValues: transactions.map { (text($0,"id"),$0) })
-        let keys = Set(conflicts.map { text($0,"collection") + "|" + text($0,"id") }); let wholeBook = keys.contains("finance_books|" + book)
+        let keys = Set(conflicts.filter { $0["admissionOnly"] != .bool(true) }.map { text($0,"collection") + "|" + text($0,"id") }); let wholeBook = keys.contains("finance_books|" + book)
         let pendingAccounts = try pendingAccounts(book: book,accounts: accounts,transactions: transactions,conflicts: conflicts)
-        var adopted = Set<String>()
+        var adopted = Set<String>(); let admittedRevisions = AccountLedgerCSVWithdrawalAdmission.admittedRevisionKeys(conflicts)
         for a in accounts where ["asset","liability"].contains(text(a,"accountType")) { let chain = AccountLedgerAdjustment.selected(a,accounts: accounts,transactions: transactions,conflicts: conflicts); if chain.ready { adopted.formUnion(chain.adopted) } }
         for tx in transactions {
             let id = text(tx,"id"); if wholeBook || keys.contains("finance_transactions|" + id) { pending.insert(id); continue }; if tx["voided"] == .bool(true) { continue }
@@ -30,7 +30,9 @@ enum AccountLedgerProjection {
             for entry in try AccountLedgerBusinessRules.entries(tx) {
                 let accountID = text(entry,"accountId")
                 guard let account = map[accountID], !pendingAccounts.contains(accountID), text(account,"bookId") == book, !keys.contains("finance_accounts|" + accountID) else { pending.insert(id); break }
-                let allowed = try AccountLedgerBusinessRules.entryAllowed(kind: text(tx,"kind"),type: text(account,"accountType"),positive: AccountLedgerContract.minor(text(entry,"amountMinor")) > 0,account: accountID,book: book)
+                let allowed: Bool
+                if AccountLedgerCSVWithdrawal.isReversal(tx), admittedRevisions.contains(id + "|" + text(tx,"revisionId")) { allowed = true }
+                else { allowed = try AccountLedgerBusinessRules.entryAllowed(kind: text(tx,"kind"),type: text(account,"accountType"),positive: AccountLedgerContract.minor(text(entry,"amountMinor")) > 0,account: accountID,book: book) }
                 let opened = text(account,"openingDate")
                 if !allowed || (!opened.isEmpty && text(tx,"businessDate") < opened) { pending.insert(id); break }
             }
