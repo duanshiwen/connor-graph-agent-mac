@@ -14,7 +14,7 @@ enum BudgetUI {
     static func integer(_ r: Record,_ k: String) -> Int { AccountLedgerImportDraft.integer(r,k) ?? 0 }
     static func money(_ value: String,_ currency: String) -> String { let negative = value.hasPrefix("-"); let raw = negative ? String(value.dropFirst()) : value; if currency == "JPY" { return value }; let padded = String(repeating: "0",count: max(0,3 - raw.utf8.count)) + raw; return (negative ? "−" : "") + String(padded.dropLast(2)) + "." + String(padded.suffix(2)) }
     static func amount(_ r: Record,_ k: String,_ currency: String) -> String { guard case let .string(v)? = r[k] else { return "暂不可计算" }; return money(v,currency) + " " + currency }
-    static func reason(_ code: String) -> String { switch code { case "book_conflict": return "账本有版本争议"; case "budget_conflict": return "预算有版本争议"; case "category_conflict": return "分类有版本争议"; case "currency_mismatch": return "预算与账本币种不同"; case "category_unavailable": return "原支出分类尚未到达或类型不符"; default: return "预算依据暂不可用" } }
+    static func reason(_ code: String) -> String { switch code { case "book_conflict": return "账本有版本争议"; case "budget_conflict": return "预算有版本争议"; case "category_conflict": return "分类有版本争议"; case "currency_mismatch": return "预算与账本币种不同"; case "category_unavailable": return "原支出分类尚未到达或类型不符"; default: return CarryUI.reason(code) } }
 }
 
 @MainActor struct AccountLedgerBudgetListView: View {

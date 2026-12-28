@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
 
+enum CarryUI { static func reason(_ code: String) -> String { switch code {case "source_budget_missing": return "来源预算资料缺失"; case "target_budget_missing": return "目标预算资料缺失"; case "source_period_not_closed": return "来源期间尚未结束"; case "periods_not_adjacent": return "预算期间不相邻"; case "budget_scope_mismatch": return "预算范围不一致"; case "currency_mismatch": return "币种不一致"; case "source_competing_carries": return "来源同时被其他结转占用"; case "source_revision_changed": return "来源预算版本已变化"; case "target_revision_changed": return "目标预算版本已变化"; case "source_amounts_incomplete": return "来源流水仍待核对"; case "target_amounts_incomplete": return "本期流水仍待核对"; case "source_carry_unavailable": return "上期结转依据不齐备"; case "carry_conflict": return "结转关系有版本争议"; case "budget_conflict": return "预算有版本争议"; case "book_conflict": return "账本有版本争议"; case "carry_reference_changed": return "原结转引用已变化"; case "carry_identity_previously_existed": return "关系曾存在，请先核对历史"; case "target_budget_archived": return "目标预算已归档"; case "carry_missing": return "原结转关系缺失"; case "carry_calculation_unavailable": return "结转暂不可计算"; case "carry_cycle": return "结转关系形成循环"; case "target_competing_carries": return "本期存在多项结转来源"; case "category_conflict": return "支出分类有版本争议"; case "category_unavailable": return "原支出分类资料暂不可用"; case "source_budget_conflict": return "来源预算有版本争议"; case "source_currency_mismatch": return "来源币种不一致"; case "carry_budget_revision_changed": return "结转所引用的预算版本已变化"; case "carry_missing_reference": return "结转引用资料缺失"; case "carry_book_or_currency_mismatch": return "结转的账本或币种不一致"; default: return "结转资料不齐备，请核对预算与来源" } } }
+
 @MainActor @Observable final class AccountLedgerCarryDraft {
     var source = "", action = "set", reason = ""
     var preview: [String: ConnorJSONValue]?
@@ -75,11 +77,12 @@ import SwiftUI
         .confirmationDialog("保存这次结转预览？",isPresented: $confirmation) { Button("确认保存") { if let draft,let preview = draft.preview { Task { await commit(preview,draft: draft) } } }; Button("返回核对",role: .cancel) {} } message: { Text("已展示本期和后继预算影响。只改变计划额度，不转账、不付款。") }
     }
     @ViewBuilder private func reasons(_ row: BudgetUI.Record) -> some View {
-        if case let .array(values)? = row["blockingReasons"] { ForEach(values.indices,id: \.self) { i in if case let .string(code) = values[i] { Text("结转依据待核对：" + code) } } }
+        if case let .array(values)? = row["blockingReasons"] { ForEach(values.indices,id: \.self) { i in if case let .string(code) = values[i] { Text(CarryUI.reason(code)) } } }
     }
     @ViewBuilder private func previewContent(_ p: BudgetUI.Record,draft: AccountLedgerCarryDraft) -> some View {
         let source = BudgetUI.object(p,"source") ?? [:], before = BudgetUI.object(p,"before") ?? [:], after = BudgetUI.object(p,"after") ?? [:]
         Text("来源有效额度：" + BudgetUI.amount(source,"effectiveLimitMinor",currency) + "；已知费用：" + BudgetUI.amount(source,"recordedUsedMinor",currency))
+        Text("预览后本期基础额度：" + BudgetUI.amount(after,"baseLimitMinor",currency) + "；结转额度：" + BudgetUI.amount(after,"carryInMinor",currency) + "；有效额度：" + BudgetUI.amount(after,"effectiveLimitMinor",currency))
         Text("目标有效额度：" + BudgetUI.amount(before,"effectiveLimitMinor",currency) + " → " + BudgetUI.amount(after,"effectiveLimitMinor",currency)).font(.headline)
         Text("影响共 \(BudgetUI.integer(p,"totalImpactCount")) 项；另有 \(BudgetUI.integer(p,"unavailableTargetCount")) 项目标资料不可用。")
         ForEach(Array(BudgetUI.rows(p).enumerated()),id: \.offset) { _,row in Text(BudgetUI.text(row,"name") + " · " + BudgetUI.amount(BudgetUI.object(row,"before") ?? [:],"effectiveLimitMinor",currency) + " → " + BudgetUI.amount(BudgetUI.object(row,"after") ?? [:],"effectiveLimitMinor",currency)) }
