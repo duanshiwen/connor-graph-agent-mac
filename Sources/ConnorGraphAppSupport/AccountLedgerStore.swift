@@ -112,6 +112,9 @@ public final class AccountLedgerStore: @unchecked Sendable {
     func sourceIdentityOccupied(_ id: String) throws -> Bool {
         try inContext { lock.lock(); defer { lock.unlock() }; return try !rows("SELECT id FROM records WHERE owner=? AND collection='finance_sources' AND id=?",[owner(),id]).isEmpty }
     }
+    func sourceIdentityOccupancyIDs() throws -> Set<String> {
+        try inContext { lock.lock(); defer { lock.unlock() }; return Set(try rows("SELECT id FROM records WHERE owner=? AND collection='finance_sources' AND id GLOB 'external_source_*'",[owner()]).compactMap { $0["id"] }) }
+    }
     func externalIdentityReceipt(expected: [String: ConnorJSONValue], requestID: String) throws -> [String: ConnorJSONValue]? {
         guard let prior = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(prior)
         guard prior["collection"] == "finance_sources", AccountLedgerExternalIdentity.isIdentity(collection: "finance_sources",value: value), AccountLedgerContract.text(value,"requestDigest") == AccountLedgerContract.text(expected,"requestDigest") else { throw AccountLedgerError.invalid("同一请求不能改变外部来源绑定内容。") }; try AccountLedgerContract.validate(collection: "finance_sources",value: value); return value
