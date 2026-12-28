@@ -268,3 +268,35 @@ extension AccountLedgerStore {
         }
     }
 }
+
+// Same-file extension retains private SQLite access; callers use the verified service operation.
+extension AccountLedgerStore {
+    func csvCommitReceipt(bookID: String, reviewID: String, basis: String, requestID: String) throws -> [String: ConnorJSONValue]? {
+        guard let prior = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }
+        let root = try decode(prior)
+        guard prior["collection"] == "finance_batches", AccountLedgerContract.text(root,"kind") == "csv_commit", AccountLedgerContract.text(root,"bookId") == bookID, AccountLedgerContract.text(root,"reviewId") == reviewID, AccountLedgerContract.text(root,"commitBasis") == basis else { throw AccountLedgerError.invalid("同一请求不能改变入账内容，请使用新的请求标识。") }
+        return root
+    }
+    func insertCSVCommit(_ plan: AccountLedgerCSVBatch.Plan, requestID: String) throws {
+        guard depth > 0 else { throw AccountLedgerError.invalid("正式批次须在同一写事务内保存。") }; try validateBinding()
+        let account = owner(); let suffix = String(AccountLedgerContract.text(plan.root,"id").dropFirst(13))
+        var items: [(String,[String: ConnorJSONValue],String)] = [("finance_batches",plan.root,requestID)]
+        items += (plan.members + plan.bindings).map { ("finance_sources",$0,"csv_commit_source_" + suffix + "_" + AccountLedgerContract.text($0,"id")) }
+        items += plan.transactions.map { ("finance_transactions",$0,"csv_commit_tx_" + suffix + "_" + AccountLedgerContract.text($0,"id")) }
+        var queries: [OpaquePointer] = []; defer { for query in queries { sqlite3_finalize(query) } }
+        for sql in ["INSERT INTO records(owner,collection,id,book_id,revision_id,payload,deleted) VALUES(?,?,?,?,?,?,0)","INSERT INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,?,?,?)","INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,?,?,?)","INSERT INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,?,?,?,?,0)"] { queries.append(try statement(sql,[])) }
+        let transient = unsafeBitCast(-1,to: sqlite3_destructor_type.self)
+        for (collection,value,key) in items {
+            try AccountLedgerContract.validate(collection: collection,value: value); try AccountLedgerCSVBatch.checkWrite(collection: collection,value: value,old: nil,deleted: false,allowCreation: true)
+            guard key.utf16.count <= 128, AccountLedgerContract.text(value,"bookId") == AccountLedgerContract.text(plan.root,"bookId") else { throw AccountLedgerError.invalid("批次请求或所属账本无效。") }
+            let id = AccountLedgerContract.text(value,"id"); let revision = AccountLedgerContract.text(value,"revisionId"); let payload = try json(value)
+            let arguments = [[account,collection,id,AccountLedgerContract.text(value,"bookId"),revision,payload],[account,revision,collection,id,payload],[account,key,collection,id,payload],[account,collection,id,revision,key]]
+            for (index,query) in queries.enumerated() {
+                sqlite3_reset(query); sqlite3_clear_bindings(query)
+                for (position,argument) in arguments[index].enumerated() { guard sqlite3_bind_text(query,Int32(position + 1),argument,-1,transient) == SQLITE_OK else { throw AccountLedgerError.invalid("批次参数无效，整批入账已回滚。") } }
+                guard sqlite3_step(query) == SQLITE_DONE else { throw AccountLedgerError.invalid("批次身份已占用或写入失败，整批入账已回滚。") }
+            }
+        }
+        try validateBinding(); changed = true
+    }
+}

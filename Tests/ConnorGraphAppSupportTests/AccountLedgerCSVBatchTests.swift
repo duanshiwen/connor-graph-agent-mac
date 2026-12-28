@@ -56,4 +56,28 @@ struct AccountLedgerCSVBatchTests {
         for k in ["bookId","importVersion","importBatchId","importRowId","importRevisionId"] { var row = p.transactions[0]; row["parentRevisionId"] = row["revisionId"]; row["revisionId"] = .string("bad"); row.removeValue(forKey: k); #expect(throws: AccountLedgerError.self) { try s.store.save(collection: "finance_transactions",value: row,requestID: "bad-" + k) } }
         var member = p.members[4]; member["proposal"] = .object(try record(member,"proposal").merging(["note": .string("e\u{301}和e\u{301}")],uniquingKeysWith: { _,new in new })); #expect(throws: AccountLedgerError.self) { try s.store.applyRemote(collection: "finance_sources",id: text(member,"id"),value: member,deleted: false,version: 2) }
     }
+    @Test func confirmedReviewPostsOnceAndReturnsOriginalReceiptAfterVoid() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("batch-commit-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: url) }; let s = AccountLedgerService(store: try AccountLedgerStore(url: url.appendingPathComponent("a.sqlite"),owner: { "alice" })); let (_,review,p) = try prepared(s); let before = try s.store.syncRecords().count
+        let receipt = try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: text(p.root,"commitBasis"),requestID: "commit-batch"); #expect(text(receipt,"id") == text(p.root,"id")); #expect(try expense(s) == "4801"); #expect(try s.store.syncRecords().count == before + 12); #expect(try s.store.history(collection: "finance_batches",id: text(receipt,"id")).count == 1); #expect(try s.store.projectionConflicts(bookID: "book").isEmpty)
+        try s.void(id: text(p.transactions[0],"id"),expectedRevision: text(p.transactions[0],"revisionId"),requestID: "later-void"); let count = try s.store.syncRecords().count
+        #expect(try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: text(p.root,"commitBasis"),requestID: "commit-batch") == receipt); #expect(try s.store.syncRecords().count == count)
+        #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: String(repeating: "a",count: 64),requestID: "commit-batch") }
+    }
+    @Test func failedLateSQLRequestRollsBackEveryBatchRecordAndRevision() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("batch-rollback-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: url) }; let s = AccountLedgerService(store: try AccountLedgerStore(url: url.appendingPathComponent("a.sqlite"),owner: { "alice" })); let (f,_,p) = try prepared(s)
+        let collision = "csv_commit_tx_" + String(text(p.root,"id").dropFirst(13)) + "_" + text(p.transactions[1],"id"); try s.createCategory(bookID: "book",name: "占用请求",categoryType: "expense",requestID: collision)
+        let cv = try fixture("csv-commit-preview-v1"); let draft = try record(f,"draft"); let mapping = try record(f,"mapping"); let mapped = try s.previewCSVMapping(bookID: "book",id: text(draft,"id"),mapping: mapping)
+        let review = try s.saveCSVReview(bookID: "book",draftID: text(draft,"id"),mapping: mapping,expectedBasis: text(mapped,"basis"),decisions: array(cv,"decisions"),requestID: "fresh-review"); let preview = try s.previewCSVCommit(bookID: "book",reviewID: text(review,"id")); let before = try s.store.syncRecords().count
+        #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: text(preview,"basis"),requestID: "commit-batch") }
+        #expect(try s.store.syncRecords().count == before); #expect(try s.store.get(collection: "finance_batches",id: text(p.root,"id")) == nil); #expect(try s.store.history(collection: "finance_batches",id: text(p.root,"id")).isEmpty); #expect(try s.store.list(collection: "finance_transactions",bookID: "book").count == 1)
+    }
+    @Test func staleUnresolvedAndReservedFileRowsCannotPost() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("batch-reject-" + UUID().uuidString); defer { try? FileManager.default.removeItem(at: url) }; let s = AccountLedgerService(store: try AccountLedgerStore(url: url.appendingPathComponent("a.sqlite"),owner: { "alice" })); let (f,review,p) = try prepared(s)
+        #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: String(repeating: "a",count: 64),requestID: "stale") }
+        let pending = try save(s,f,[],"unresolved"); let preview = try s.previewCSVCommit(bookID: "book",reviewID: text(pending,"id"))
+        #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(pending,"id"),expectedBasis: text(preview,"basis"),requestID: "unresolved-commit") }
+        try arrive(s,"finance_sources",[p.bindings[0]]); let before = try s.store.syncRecords().count
+        #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: text(p.root,"commitBasis"),requestID: "commit-batch") }; #expect(try s.store.syncRecords().count == before); #expect(try expense(s) == "3800")
+    }
+
 }

@@ -2,6 +2,21 @@ import Foundation
 import CryptoKit
 
 public final class AccountLedgerService: @unchecked Sendable {
+    @discardableResult public func commitCSVReview(bookID: String, reviewID: String, expectedBasis: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try store.transaction {
+            guard !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, requestID.utf16.count <= 128, !requestID.contains("\0") else { throw AccountLedgerError.invalid("缺少稳定请求标识。") }
+            if let receipt = try store.csvCommitReceipt(bookID: bookID,reviewID: reviewID,basis: expectedBasis,requestID: requestID) { return receipt }
+            let preview = try previewCSVCommit(bookID: bookID,reviewID: reviewID)
+            guard preview["readyForCommit"] == .bool(true), text(preview,"basis") == expectedBasis else { throw AccountLedgerError.invalid("来源或入账依据已变化、未齐备或待核对，请重新预览。") }
+            guard let review = try store.get(collection: "finance_batches",id: reviewID), let draft = try store.get(collection: "finance_batches",id: text(review,"draftId")) else { throw AccountLedgerError.invalid("原始核对与草稿尚未齐备。") }
+            let sources = try store.list(collection: "finance_sources",bookID: bookID); let rows = sources.filter { self.text($0,"kind") == "csv_review_row" && self.text($0,"reviewId") == reviewID }
+            let plan = try AccountLedgerCSVBatch.build(book: book(bookID),review: review,draft: draft,rows: rows,commitBasis: expectedBasis,requestID: requestID)
+            for binding in plan.bindings { guard try store.get(collection: "finance_sources",id: text(binding,"id")) == nil else { throw AccountLedgerError.invalid("该文件行已有关联或入账来源，请查询原批次，不能重复入账。") } }
+            try store.insertCSVCommit(plan,requestID: requestID)
+            let admission = try AccountLedgerCSVBatch.evaluate(book: bookID,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),batches: store.list(collection: "finance_batches",bookID: bookID),sources: store.list(collection: "finance_sources",bookID: bookID),conflicts: store.conflicts(bookID: bookID))
+            guard admission.readyBatches.contains(text(plan.root,"id")) else { throw AccountLedgerError.invalid("批次未通过完整性复核，整批入账已回滚。") }; return plan.root
+        } }
+    }
     public func previewCSVCommit(bookID: String, reviewID: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
         try store.inContext { try store.transaction {
             let book = try self.book(bookID); let view = try csvReviewPreview(bookID: bookID,id: reviewID,offset: 0,limit: 1)
