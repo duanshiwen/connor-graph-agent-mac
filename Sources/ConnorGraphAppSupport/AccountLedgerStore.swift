@@ -333,3 +333,19 @@ extension AccountLedgerStore {
         try validateBinding(); changed = true
     }
 }
+
+extension AccountLedgerStore {
+    func csvWithdrawalStateReceipt(bookID: String, id: String, active: Bool, expectedRevisionID: String, basis: String, reason: String, requestID: String) throws -> [String: ConnorJSONValue]? {
+        guard let prior = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let root = try decode(prior)
+        guard prior["collection"] == "finance_batches", AccountLedgerContract.text(root,"kind") == "csv_withdrawal", AccountLedgerContract.text(root,"bookId") == bookID, AccountLedgerContract.text(root,"id") == id, AccountLedgerContract.text(root,"state") == (active ? "active" : "cancelled"), AccountLedgerContract.text(root,"stateBasisRevisionId") == expectedRevisionID, AccountLedgerContract.text(root,"stateBasis") == basis, Data(AccountLedgerContract.text(root,"stateReason").utf8) == Data(reason.utf8) else { throw AccountLedgerError.invalid("同一请求不能改变撤回状态内容，请使用新的请求标识。") }; return root
+    }
+    func updateCSVWithdrawalState(_ value: [String: ConnorJSONValue], expectedRevisionID: String, requestID: String) throws {
+        guard depth > 0 else { throw AccountLedgerError.invalid("撤回状态须在同一写事务内保存。") }; try validateBinding(); try AccountLedgerContract.validate(collection: "finance_batches",value: value)
+        let account = owner(); let id = AccountLedgerContract.text(value,"id"); let revision = AccountLedgerContract.text(value,"revisionId"); let payload = try json(value)
+        try execute("UPDATE records SET revision_id=?,payload=? WHERE owner=? AND collection='finance_batches' AND id=? AND deleted=0 AND revision_id=?",[revision,payload,account,id,expectedRevisionID])
+        try execute("INSERT INTO revisions(owner,revision_id,collection,id,payload) VALUES(?,?,'finance_batches',?,?)",[account,revision,id,payload])
+        try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,'finance_batches',?,?)",[account,requestID,id,payload])
+        try execute("INSERT OR REPLACE INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,'finance_batches',?,?,?,0)",[account,id,revision,requestID])
+        guard let current = try get(collection: "finance_batches",id: id), AccountLedgerContract.text(current,"revisionId") == revision else { throw AccountLedgerError.invalid("撤回状态未被采用，操作已回滚。") }; try validateBinding(); changed = true
+    }
+}

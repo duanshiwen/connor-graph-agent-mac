@@ -16,6 +16,16 @@ public final class AccountLedgerService: @unchecked Sendable {
             guard admission.readyBatches.contains(text(plan.root,"id")) else { throw AccountLedgerError.invalid("冲销组完整性复核未通过，整批撤回已回滚。") }; return plan.root
         } }
     }
+    @discardableResult public func setCSVWithdrawalActive(bookID: String, id: String, active: Bool, expectedRevisionID: String, expectedBasis: String, reason: String, requestID: String) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try store.transaction {
+            guard !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, requestID.utf16.count <= 128, !requestID.contains("\0") else { throw AccountLedgerError.invalid("缺少稳定请求标识。") }
+            if let receipt = try store.csvWithdrawalStateReceipt(bookID: bookID,id: id,active: active,expectedRevisionID: expectedRevisionID,basis: expectedBasis,reason: reason,requestID: requestID) { return receipt }
+            guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("撤回批次尚未到达。") }; let preview = try previewCSVWithdrawalState(bookID: bookID,id: id,active: active)
+            guard text(root,"revisionId") == expectedRevisionID, preview["readyForStateChange"] == .bool(true), text(preview,"basis") == expectedBasis else { throw AccountLedgerError.invalid("撤回状态版本或依据已变化，请重新预览。") }
+            let value = try AccountLedgerCSVWithdrawal.buildState(root,active: active,basis: expectedBasis,reason: reason,requestID: requestID); try store.updateCSVWithdrawalState(value,expectedRevisionID: expectedRevisionID,requestID: requestID)
+            if active { let admission = try AccountLedgerCSVWithdrawalAdmission.evaluate(book: bookID,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),batches: store.list(collection: "finance_batches",bookID: bookID),sources: store.list(collection: "finance_sources",bookID: bookID),conflicts: store.conflicts(bookID: bookID)); guard admission.readyBatches.contains(id) else { throw AccountLedgerError.invalid("重新启用未通过完整性复核，操作已回滚。") } }; return value
+        } }
+    }
     public func previewCSVWithdrawalState(bookID: String, id: String, active: Bool) throws -> [String: ConnorJSONValue] {
         try store.inContext { try store.transaction { guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("撤回批次尚未到达。") }; return try AccountLedgerCSVWithdrawalState.preview(book: book(bookID),root: root,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),batches: store.list(collection: "finance_batches",bookID: bookID),sources: store.list(collection: "finance_sources",bookID: bookID),conflicts: store.conflicts(bookID: bookID),active: active) } }
     }
