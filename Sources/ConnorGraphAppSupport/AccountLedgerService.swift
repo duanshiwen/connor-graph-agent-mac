@@ -16,6 +16,9 @@ public final class AccountLedgerService: @unchecked Sendable {
             guard admission.readyBatches.contains(text(plan.root,"id")) else { throw AccountLedgerError.invalid("冲销组完整性复核未通过，整批撤回已回滚。") }; return plan.root
         } }
     }
+    public func previewCSVWithdrawalState(bookID: String, id: String, active: Bool) throws -> [String: ConnorJSONValue] {
+        try store.inContext { try store.transaction { guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("撤回批次尚未到达。") }; return try AccountLedgerCSVWithdrawalState.preview(book: book(bookID),root: root,accounts: store.list(collection: "finance_accounts",bookID: bookID),transactions: store.list(collection: "finance_transactions",bookID: bookID),batches: store.list(collection: "finance_batches",bookID: bookID),sources: store.list(collection: "finance_sources",bookID: bookID),conflicts: store.conflicts(bookID: bookID),active: active) } }
+    }
     public func previewCSVWithdrawal(bookID: String, id: String, offset: Int = 0, limit: Int = 100) throws -> [String: ConnorJSONValue] {
         try store.inContext { try store.transaction {
             guard let root = try store.get(collection: "finance_batches",id: id) else { throw AccountLedgerError.invalid("正式批次尚未到达。") }
