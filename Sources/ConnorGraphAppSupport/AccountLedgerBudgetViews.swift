@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-private enum BudgetUI {
+enum BudgetUI {
     typealias Record = [String: ConnorJSONValue]
     #if os(macOS)
     static let height: CGFloat = 40
@@ -37,6 +37,7 @@ private enum BudgetUI {
             if snapshot["totalCount"] == .number(0) { Text("还没有预算，先为全部支出或一个分类定个额度吧。") }
             if model.budgetListOffset > 0 { Button { model.budgetListOffset = max(0,model.budgetListOffset - 30) } label: { Text("上一页预算").frame(minHeight: BudgetUI.height) } }
             if snapshot["hasMore"] == .bool(true) { Button { model.budgetListOffset += 30 } label: { Text("下一页预算").frame(minHeight: BudgetUI.height) } }
+            AccountLedgerCarryListView(model: model).id(owner + "|" + book)
             if let failure { Text(failure).foregroundStyle(.red) }
         }.font(.system(size: 14)).task(id: "\(model.dataRevision)|\(model.budgetListOffset)|\(model.includeArchivedBudgets)") { await load() }.onDisappear { generation &+= 1 }
     }
@@ -70,11 +71,12 @@ private enum BudgetUI {
             } else {
                 Button { model.back() } label: { Text("← 返回预算列表").frame(minHeight: BudgetUI.height) }
                 Text(BudgetUI.text(root,"name") + (root["archived"] == .bool(true) ? " · 已归档" : "")).font(.title2)
-                Text(BudgetUI.text(root,"scope") == "total" ? "范围：总预算（全部支出分类）" : "范围：分类 · " + BudgetUI.text(BudgetUI.object(snapshot,"category"),"name")); Text(BudgetUI.text(root,"fromDate") + " 至 " + BudgetUI.text(root,"toExclusive") + "（不含）；不自动结转。")
-                Text("预算额度：" + BudgetUI.amount(snapshot,"limitMinor",currency)); Text("已纳入净费用：" + BudgetUI.amount(snapshot,"usedMinor",currency)); Text("剩余额度：" + BudgetUI.amount(snapshot,"remainingMinor",currency)); Text("超出额度：" + BudgetUI.amount(snapshot,"overspentMinor",currency))
+                Text(BudgetUI.text(root,"scope") == "total" ? "范围：总预算（全部支出分类）" : "范围：分类 · " + BudgetUI.text(BudgetUI.object(snapshot,"category"),"name")); Text(BudgetUI.text(root,"fromDate") + " 至 " + BudgetUI.text(root,"toExclusive") + "（不含）；结转须明确设置。")
+                Text("基础额度：" + BudgetUI.amount(snapshot,"baseLimitMinor",currency)); Text("结转额度：" + BudgetUI.amount(snapshot,"carryInMinor",currency)); Text("有效额度：" + BudgetUI.amount(snapshot,"limitMinor",currency)); Text("已纳入净费用：" + BudgetUI.amount(snapshot,"usedMinor",currency)); Text("剩余额度：" + BudgetUI.amount(snapshot,"remainingMinor",currency)); Text("超出额度：" + BudgetUI.amount(snapshot,"overspentMinor",currency))
                 Text(snapshot["usageBasisPoints"] == .null || snapshot["usageBasisPoints"] == nil ? "使用率：零额度或暂不可计算" : "使用率：" + BudgetUI.money(BudgetUI.text(snapshot,"usageBasisPoints"),"CNY") + "%")
                 Text(snapshot["recordedAmountsComplete"] == .bool(true) ? "当前接收流水已纳入；这不表示已导入全部外部账单。" : "当前账本有 \(BudgetUI.integer(snapshot,"pendingTransactionCount")) 条待资料或版本核对；以上只含已纳入部分。")
                 if case let .array(reasons)? = snapshot["blockingReasons"] { ForEach(reasons.indices,id: \.self) { index in if case let .string(code) = reasons[index] { Text(BudgetUI.reason(code)) } } }
+                Button { model.form = "budget-carry" } label: { Text("结转设置、停用与历史").frame(minHeight: BudgetUI.height) }.disabled(posting)
                 if !root.isEmpty {
                     if root["archived"] != .bool(true) { Button { model.form = "budget-edit" } label: { Text("调整预算").frame(minHeight: BudgetUI.height) }.disabled(posting) }
                     Button { pendingArchive = true } label: { Text(root["archived"] == .bool(true) ? "恢复预算" : "归档预算").frame(minHeight: BudgetUI.height) }.disabled(posting)
