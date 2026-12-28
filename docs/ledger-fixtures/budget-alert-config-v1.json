@@ -1,0 +1,683 @@
+{
+  "purpose": "shape-and-identity-only-no-notification-delivery",
+  "requestId": "budget-alert-阈值",
+  "disableRequestId": "disable-budget-alert",
+  "takeoverRequestId": "takeover-budget-alert",
+  "budget": {
+    "schemaVersion": 2,
+    "id": "budget_a8c999eadc95b86d32843130",
+    "bookId": "book",
+    "revisionId": "rev_budget_a8c999eadc95b86d32843130",
+    "kind": "budget",
+    "budgetVersion": 2,
+    "creationKey": "a8c999eadc95b86d32843130c4a3dd352230e39e9aaabd0fdc4d8b55c76e207c",
+    "budgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+    "name": "一月总预算",
+    "currency": "CNY",
+    "categoryId": "",
+    "fromDate": "2026-01-01",
+    "toExclusive": "2026-02-01",
+    "limitMinor": "10000",
+    "rolloverPolicy": "none",
+    "archived": false,
+    "scope": "total"
+  },
+  "expectedConfig": {
+    "schemaVersion": 2,
+    "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+    "bookId": "book",
+    "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+    "kind": "budget_alert_config",
+    "alertVersion": 1,
+    "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+    "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+    "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+    "budgetId": "budget_a8c999eadc95b86d32843130",
+    "deviceId": "device_a",
+    "enabled": true,
+    "thresholdBasisPoints": [
+      8000,
+      10000
+    ]
+  },
+  "expectedDisabled": {
+    "schemaVersion": 2,
+    "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+    "bookId": "book",
+    "revisionId": "rev_alertcfg_set_6b8f436ed8b55ec0a2dfa799",
+    "kind": "budget_alert_config",
+    "alertVersion": 1,
+    "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+    "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+    "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+    "budgetId": "budget_a8c999eadc95b86d32843130",
+    "deviceId": "device_a",
+    "enabled": false,
+    "thresholdBasisPoints": [
+      8000,
+      10000
+    ],
+    "parentRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab"
+  },
+  "expectedTakeover": {
+    "schemaVersion": 2,
+    "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+    "bookId": "book",
+    "revisionId": "rev_alertcfg_set_7dd3fc28ab2e6c8aeb6832c1",
+    "kind": "budget_alert_config",
+    "alertVersion": 1,
+    "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+    "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+    "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+    "budgetId": "budget_a8c999eadc95b86d32843130",
+    "deviceId": "device_b",
+    "enabled": true,
+    "thresholdBasisPoints": [
+      1,
+      5000,
+      100000
+    ],
+    "parentRevisionId": "rev_alertcfg_set_6b8f436ed8b55ec0a2dfa799"
+  },
+  "invalidRecords": [
+    {
+      "name": "numeric_flag",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": 1,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "string_flag",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": "true",
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "empty_thresholds",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": []
+      }
+    },
+    {
+      "name": "duplicate_thresholds",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          8000
+        ]
+      }
+    },
+    {
+      "name": "unsorted_thresholds",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          10000,
+          8000
+        ]
+      }
+    },
+    {
+      "name": "string_threshold",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          "8000"
+        ]
+      }
+    },
+    {
+      "name": "fraction_threshold",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000.5
+        ]
+      }
+    },
+    {
+      "name": "zero_threshold",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "too_large_threshold",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          100001
+        ]
+      }
+    },
+    {
+      "name": "too_many_thresholds",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ]
+      }
+    },
+    {
+      "name": "wrong_key",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "unknown_field",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ],
+        "password": "not-a-setting"
+      }
+    },
+    {
+      "name": "string_version",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": "1",
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "null_parent",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ],
+        "parentRevisionId": null
+      }
+    },
+    {
+      "name": "wrong_device",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "bad device",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "wrong_kind",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "schedule_reminder",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_schemaVersion",
+      "value": {
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_id",
+      "value": {
+        "schemaVersion": 2,
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_bookId",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_revisionId",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_kind",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_alertVersion",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_alertKey",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_creationKey",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_alertRevisionId",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_budgetId",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "deviceId": "device_a",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_deviceId",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "enabled": true,
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_enabled",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "thresholdBasisPoints": [
+          8000,
+          10000
+        ]
+      }
+    },
+    {
+      "name": "missing_thresholdBasisPoints",
+      "value": {
+        "schemaVersion": 2,
+        "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+        "bookId": "book",
+        "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "kind": "budget_alert_config",
+        "alertVersion": 1,
+        "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+        "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+        "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+        "budgetId": "budget_a8c999eadc95b86d32843130",
+        "deviceId": "device_a",
+        "enabled": true
+      }
+    }
+  ]
+}

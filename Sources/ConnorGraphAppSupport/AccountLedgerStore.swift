@@ -175,7 +175,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 try checkBudgetCarryReferences(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSchedule.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleOccurrence.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
-                try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
+                try AccountLedgerBudgetAlert.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id)); try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleNotice.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try checkSavingsGoalOccupation(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
@@ -286,7 +286,7 @@ extension AccountLedgerStore {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }
                     value = local; value["parentRevisionId"] = remote["revisionId"]; value["revisionId"] = .string(UUID().uuidString.lowercased())
                     try AccountLedgerBudgetCarry.checkGenericWrite(collection: collection,value: value,old: remote)
-                    try AccountLedgerBudget.checkWrite(collection: collection,value: value,old: remote)
+                    try AccountLedgerBudgetAlert.checkWrite(collection: collection,value: value,old: remote); try AccountLedgerBudget.checkWrite(collection: collection,value: value,old: remote)
                     try checkBudgetCarryReferences(collection: collection,value: value,old: remote,deleted: false)
                     try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: remote)
                     try checkSavingsGoalOccupation(collection: collection,value: value,old: remote,deleted: false)
