@@ -19,6 +19,7 @@ private final class AccountLedgerReminderDeviceBox: @unchecked Sendable { privat
 private final class AccountLedgerRuntimeCache: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: AccountLedgerRuntime] = [:]
+    func existing(directory: URL) -> AccountLedgerRuntime? { lock.lock(); defer { lock.unlock() }; return values[directory.standardizedFileURL.path] }
     func get(paths: AppStoragePaths) throws -> AccountLedgerRuntime {
         lock.lock(); defer { lock.unlock() }
         let key = paths.applicationSupportDirectory.standardizedFileURL.path
@@ -30,6 +31,11 @@ private final class AccountLedgerRuntimeCache: @unchecked Sendable {
 public final class AccountLedgerRuntime: @unchecked Sendable {
     private static let cache = AccountLedgerRuntimeCache()
     public static let didChange = Notification.Name("ConnorAccountLedgerV2Changed")
+    public static let didConfirmReminderSync = Notification.Name("ConnorAccountLedgerV2SyncConfirmed")
+    static func existing(applicationSupportDirectory: URL) -> AccountLedgerRuntime? { cache.existing(directory: applicationSupportDirectory) }
+    func confirmReminderSync(account: String,device: String,expectedContext: String) throws {
+        try service.store.inContext(expected: expectedContext) { guard scope == account, !expectedContext.isEmpty, try !service.store.hasPendingLedgerSync() else { return }; let proof = AccountLedgerSyncConfirmation(owner: account,context: expectedContext,device: device); NotificationCenter.default.post(name: Self.didConfirmReminderSync,object: proof) }
+    }
     private let owner = AccountLedgerOwnerBox()
     private let reminderDevice = AccountLedgerReminderDeviceBox()
     public func setReminderDeviceID(_ id: String) { reminderDevice.set(id) }

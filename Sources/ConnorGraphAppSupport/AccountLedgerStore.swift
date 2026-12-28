@@ -452,3 +452,8 @@ extension AccountLedgerStore {
         guard row["collection"] == "finance_plans", AccountLedgerSchedule.isSchedule(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerSchedule.validate(collection: "finance_plans",value: value); return value
     }
 }
+
+extension AccountLedgerStore {
+    public func hasPendingLedgerSync() throws -> Bool { try inContext { try !rows("SELECT 1 FROM outbox WHERE owner=? LIMIT 1",[owner()]).isEmpty } }
+    func noticeIdentityEverExisted(id: String) throws -> Bool { try inContext { try !rows("SELECT 1 FROM records WHERE owner=? AND collection='finance_plans' AND id=? UNION SELECT 1 FROM revisions WHERE owner=? AND collection='finance_plans' AND id=? LIMIT 1",[owner(),id,owner(),id]).isEmpty } }
+}

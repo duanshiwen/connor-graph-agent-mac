@@ -1123,6 +1123,9 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
     }
 
     public func reconcile() async throws -> AppAccountDataSyncResult {
+        let reminderRuntime = AccountLedgerRuntime.existing(applicationSupportDirectory: settings.configDirectory.deletingLastPathComponent())
+        let reminderContext = reminderRuntime?.contextStamp
+        let reminderAuthGeneration = await identity.authenticationGeneration
         await AccountSyncPassGate.shared.acquire()
         defer { Task { await AccountSyncPassGate.shared.release() } }
         try Task.checkCancellation()
@@ -1320,6 +1323,14 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             result.failureMessage = "当前服务器需要更新，才能在历史补同步期间即时同步新变化。"
         }
         if let uploadError { throw uploadError }
+        let reminderUser = await identity.currentUser?.id
+        let reminderServer = await identity.accountSyncOrigin
+        let reminderEnabled = await identity.isDeviceSyncEnabled
+        let reminderGeneration = await identity.authenticationGeneration
+        if !result.hasMoreHistory, result.failureMessage == nil, reminderEnabled, reminderUser == userID, reminderServer == server, reminderGeneration == reminderAuthGeneration, let reminderRuntime, let reminderContext {
+            // Reminder scheduling cannot turn a durable successful account sync into a failure.
+            try? reminderRuntime.confirmReminderSync(account: account,device: deviceID,expectedContext: reminderContext)
+        }
         return result
     }
 
