@@ -33,7 +33,7 @@ enum AccountLedgerCSVReview {
         var fields = ["csv-review-request-v1",book,draft,basis] + mappingFields(mapping) + [String(decisions.count)]
         for d in decisions { fields.append(String(AccountLedgerImportDraft.integer(d,"rowIndex")!)); fields += ["action","note","transactionId","expectedRevisionId"].map { text(d,$0) } }; return hash(fields)
     }
-    private static func reviewDigest(_ root: Record, rows: [Record]) -> String {
+    static func reviewDigest(_ root: Record, rows: [Record]) -> String {
         guard case let .object(m)? = root["mapping"] else { return "" }
         var fields = ["csv-review-v1",text(root,"bookId"),text(root,"draftId"),text(root,"draftRevisionId"),text(root,"sourceBasis")] + mappingFields(m) + [String(AccountLedgerImportDraft.integer(root,"rowCount")!)]
         for r in rows.sorted(by: { AccountLedgerImportDraft.integer($0,"rowIndex")! < AccountLedgerImportDraft.integer($1,"rowIndex")! }) {

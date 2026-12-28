@@ -112,6 +112,9 @@ public final class AccountLedgerStore: @unchecked Sendable {
     func sourceIdentityOccupied(_ id: String) throws -> Bool {
         try inContext { lock.lock(); defer { lock.unlock() }; return try !rows("SELECT id FROM records WHERE owner=? AND collection='finance_sources' AND id=?",[owner(),id]).isEmpty }
     }
+    func transactionIdentityOccupancyIDs() throws -> Set<String> {
+        try inContext { lock.lock(); defer { lock.unlock() }; return Set(try rows("SELECT id FROM records WHERE owner=? AND collection='finance_transactions' AND id GLOB 'external_tx_*'",[owner()]).compactMap { $0["id"] }) }
+    }
     func sourceIdentityOccupancyIDs() throws -> Set<String> {
         try inContext { lock.lock(); defer { lock.unlock() }; return Set(try rows("SELECT id FROM records WHERE owner=? AND collection='finance_sources' AND id GLOB 'external_source_*'",[owner()]).compactMap { $0["id"] }) }
     }
