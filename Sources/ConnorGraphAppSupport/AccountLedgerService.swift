@@ -25,7 +25,7 @@ public final class AccountLedgerService: @unchecked Sendable {
             let rows = sources.filter { self.text($0,"kind") == "csv_review_row" && self.text($0,"reviewId") == reviewID }.sorted { (AccountLedgerImportDraft.integer($0,"rowIndex") ?? 0) < (AccountLedgerImportDraft.integer($1,"rowIndex") ?? 0) }
             var mapped: [String: ConnorJSONValue]?
             do { mapped = try AccountLedgerCSVMapping.preview(book: book,raw: importDraftPreview(bookID: bookID,id: text(root,"draftId")),sources: sources,accounts: accounts,transactions: transactions,conflicts: conflicts,mapping: mapping,offset: 0,limit: 100,allRows: true) } catch is AccountLedgerError { mapped = nil }
-            return try AccountLedgerCSVCommit.preview(book: book,view: view,rows: rows,mapped: mapped,accounts: accounts,transactions: transactions,conflicts: conflicts,offset: offset,limit: limit)
+            return try AccountLedgerCSVCommit.preview(book: book,view: view,rows: rows,mapped: mapped,accounts: accounts,transactions: transactions,conflicts: conflicts,offset: offset,limit: limit,sources: sources,draft: store.get(collection: "finance_batches",id: text(root,"draftId")))
         } }
     }
     @discardableResult public func saveCSVReview(bookID: String, draftID: String, mapping: [String: ConnorJSONValue], expectedBasis: String, decisions: [ConnorJSONValue], requestID: String) throws -> [String: ConnorJSONValue] {

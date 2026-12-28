@@ -22,7 +22,7 @@ import SwiftUI
     private func text(_ v: Record, _ k: String) -> String { AccountLedgerReviewUI.text(v,k) }
     private func amount(_ v: Record, _ k: String) -> String { let currency = text(snapshot,"currency"); return ledgerMoney(text(v,k),currency) + " " + currency }
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedReviewID == reviewID && model.section == "导入草稿" && model.form.isEmpty && model.detailActive }
-    private func block(_ code: String) -> String { switch code { case "review_incomplete": return "核对快照未齐备或有版本争议"; case "stale_basis": return "来源或账务依据已变化，请重新核对"; case "source_unavailable": return "原始来源暂不可用"; case "review_content_changed": return "核对内容与原始映射不一致"; case "unresolved_rows": return "仍有未处理的待核对或错误行"; case "linked_transaction_changed": return "关联流水的版本、日期或金额已变化"; case "linked_dependency_pending": return "关联流水依赖未齐备或有争议"; case "new_dependency_pending": return "候选新增的账户、期初或调整链待核对"; default: return code } }
+    private func block(_ code: String) -> String { switch code { case "review_incomplete": return "核对快照未齐备或有版本争议"; case "stale_basis": return "来源或账务依据已变化，请重新核对"; case "source_unavailable": return "原始来源暂不可用"; case "review_content_changed": return "核对内容与原始映射不一致"; case "unresolved_rows": return "仍有未处理的待核对或错误行"; case "linked_transaction_changed": return "关联流水的版本、日期或金额已变化"; case "linked_dependency_pending": return "关联流水依赖未齐备或有争议"; case "new_dependency_pending": return "候选新增的账户、期初或调整链待核对"; case "file_row_already_bound": return "该文件行已有关联或入账来源，请查看原批次"; default: return code } }
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
             Button("← 返回核对快照") { generation &+= 1; busy = false; onBack() }.frame(minHeight: height)

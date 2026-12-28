@@ -10,10 +10,12 @@ enum AccountLedgerCSVCommit {
     private static func literal(_ a: ConnorJSONValue?, _ b: ConnorJSONValue?) throws -> Bool { let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; return try encoder.encode(a) == encoder.encode(b) }
     private static func minor(_ n: Decimal) -> ConnorJSONValue { .string(NSDecimalNumber(decimal: n).stringValue) }
     private static func hash(_ fields: [String]) -> String { var h = SHA256(); for s in fields { h.update(data: Data((String(s.utf8.count) + ":").utf8)); h.update(data: Data(s.utf8)) }; return h.finalize().map { String(format: "%02x",$0) }.joined() }
-    static func preview(book: Record, view: Record, rows: [Record], mapped: Record?, accounts: [Record], transactions: [Record], conflicts: [Record], offset: Int, limit: Int) throws -> Record {
+    static func preview(book: Record, view: Record, rows: [Record], mapped: Record?, accounts: [Record], transactions: [Record], conflicts: [Record], offset: Int, limit: Int, sources: [Record] = [], draft: Record? = nil) throws -> Record {
         guard (0...100000).contains(offset), (1...200).contains(limit), let root = object(view,"review") else { throw AccountLedgerError.invalid("预览分页或核对快照无效。") }
         let bookID = text(book,"id"); let complete = view["complete"] == .bool(true); let current = mapped.map { text($0,"basis") == text(root,"sourceBasis") } ?? false; var blocks = Set<String>()
         if !complete { blocks.insert("review_incomplete") }; if !current { blocks.insert("stale_basis") }; if mapped?["readyForReview"] != .bool(true) { blocks.insert("source_unavailable") }; if rows.contains(where: { ["review","error"].contains(text($0,"status")) }) { blocks.insert("unresolved_rows") }
+        let bindings = Set(sources.filter { text($0,"kind") == "csv_binding" }.map { text($0,"id") })
+        if let draft, !bindings.isEmpty, rows.contains(where: { row in ["new","linked"].contains(text(row,"status")) && bindings.contains("import_binding_" + String(AccountLedgerCSVBatch.fileRowKey(book: bookID,sha: text(draft,"textSha256"),delimiter: text(draft,"delimiter"),row: AccountLedgerImportDraft.integer(row,"rowIndex") ?? 0).prefix(24))) }) { blocks.insert("file_row_already_bound") }
         var proposed: [Record] = []; var linked: [String] = []; let transactionMap = Dictionary(uniqueKeysWithValues: transactions.map { (text($0,"id"),$0) })
         if complete, current, let mapped {
             let originals = Dictionary(uniqueKeysWithValues: records(mapped,"rows").map { (AccountLedgerImportDraft.integer($0,"rowIndex") ?? 0,$0) }); let prefix = "preview_" + UUID().uuidString.replacingOccurrences(of: "-",with: "") + "_"

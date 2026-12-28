@@ -76,7 +76,7 @@ struct AccountLedgerCSVBatchTests {
         #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: String(repeating: "a",count: 64),requestID: "stale") }
         let pending = try save(s,f,[],"unresolved"); let preview = try s.previewCSVCommit(bookID: "book",reviewID: text(pending,"id"))
         #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(pending,"id"),expectedBasis: text(preview,"basis"),requestID: "unresolved-commit") }
-        try arrive(s,"finance_sources",[p.bindings[0]]); let before = try s.store.syncRecords().count
+        try arrive(s,"finance_sources",[p.bindings[0]]); let blocked = try s.previewCSVCommit(bookID: "book",reviewID: text(review,"id")); #expect(blocked["readyForCommit"] == .bool(false)); #expect(array(blocked,"blockingReasons").contains(.string("file_row_already_bound"))); #expect(array(blocked,"accountImpacts").isEmpty); let before = try s.store.syncRecords().count
         #expect(throws: AccountLedgerError.self) { try s.commitCSVReview(bookID: "book",reviewID: text(review,"id"),expectedBasis: text(p.root,"commitBasis"),requestID: "commit-batch") }; #expect(try s.store.syncRecords().count == before); #expect(try expense(s) == "3800")
     }
 
