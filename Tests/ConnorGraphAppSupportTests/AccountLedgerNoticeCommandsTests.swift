@@ -23,6 +23,7 @@ import ConnorGraphAgent
     @Test func retryPreservesSlotAndReceiptWhileRejectingChangedVersionsAndOwner() throws {
         let (directory,store,service,plan,route,notice) = try setup(); defer { try? FileManager.default.removeItem(at: directory) }
         let money = try store.list(collection: "finance_transactions",bookID: "book")
+        #expect(throws: (any Error).self) { try service.retryScheduleNotice(bookID: "book",id: t(notice,"id"),expectedRevisionID: "",expectedPlanRevisionID: t(plan,"revisionId"),expectedReminderRevisionID: t(route,"revisionId"),expectedOccurrenceRevisionID: "",reason: "",requestID: "reserve-notice-command") }
         #expect(throws: (any Error).self) { try service.retryScheduleNotice(bookID: "book",id: t(notice,"id"),expectedRevisionID: t(notice,"revisionId"),expectedPlanRevisionID: "stale",expectedReminderRevisionID: t(route,"revisionId"),expectedOccurrenceRevisionID: "",reason: "明确重试",requestID: "stale-retry") }
         let other = AccountLedgerService(store: store,reminderDeviceID: { "another_device" })
         #expect(throws: (any Error).self) { try other.retryScheduleNotice(bookID: "book",id: t(notice,"id"),expectedRevisionID: t(notice,"revisionId"),expectedPlanRevisionID: t(plan,"revisionId"),expectedReminderRevisionID: t(route,"revisionId"),expectedOccurrenceRevisionID: "",reason: "明确重试",requestID: "wrong-owner-retry") }
