@@ -275,6 +275,7 @@ extension AccountLedgerStore {
                 let deleted = conflict["deleted"] == "1"
                 guard !keepLocal || !deleted else { throw AccountLedgerError.invalid("远端已删除，请保留删除并新建记录。") }
                 let remote = try decode(conflict)
+                guard !keepLocal || !AccountLedgerNoticeSyncGuard.isRecord(collection: collection,id: id) else { throw AccountLedgerError.invalid("提醒投递冲突请采用云端版本，再明确取消或重试。") }
                 var value = remote
                 if keepLocal {
                     guard let local = try get(collection: collection, id: id) else { throw AccountLedgerError.invalid("本机记录不存在。") }

@@ -978,6 +978,11 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             mutations.append(try ConnorSyncChange(collection: parts[0], recordId: parts[1], baseVersion: state.records[key]?.version ?? 0,
                 payload: cipher.encrypt(jsonValue(SyncTombstone(updatedAt: deletedAt)), collection: parts[0], recordID: parts[1]), deleted: true))
         }
+        for index in mutations.indices where AccountLedgerContract.collections.contains(mutations[index].collection) {
+            let mutation = mutations[index]
+            let clear = try cipher.decrypt(mutation.payload, collection: mutation.collection, recordID: mutation.recordId)
+            mutations[index].ledgerNotice = try AccountLedgerNoticeSyncGuard.build(collection: mutation.collection,id: mutation.recordId,clear: clear.payload)
+        }
         var batches: [[ConnorSyncChange]] = []; var batch: [ConnorSyncChange] = []; var batchBytes = 0
         let sortedMutations = mutations.filter { mutation in
             guard let payload = projected[recordKey(mutation.collection, mutation.recordId)] else { return false }
@@ -1041,6 +1046,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                     continue
                 }
                 let clear = try cipher.decrypt(mutation.payload, collection: mutation.collection, recordID: mutation.recordId)
+                try AccountLedgerNoticeSyncGuard.validateReceived(collection: mutation.collection,id: mutation.recordId,clear: clear.payload,header: mutation.ledgerNotice)
                 let key = recordKey(mutation.collection, mutation.recordId)
                 state.records[key] = RecordState(version: pushResult.version ?? (mutation.baseVersion ?? 0) + 1, hash: try projectedHashes[key] ?? payloadHash(clear.payload), deleted: mutation.deleted, encrypted: true)
                 state.dirtyKeys.remove(key)
@@ -1754,6 +1760,7 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
     private func decrypted(_ change: ConnorSyncChange, using cipher: AccountSyncPayloadCipher) throws -> (change: ConnorSyncChange, encrypted: Bool) {
         let clear = try cipher.decrypt(change.payload, collection: change.collection, recordID: change.recordId)
         var result = change
+        try AccountLedgerNoticeSyncGuard.validateReceived(collection: change.collection,id: change.recordId,clear: clear.payload,header: change.ledgerNotice)
         result.payload = clear.payload
         return (result, clear.encrypted)
     }

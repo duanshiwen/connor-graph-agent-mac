@@ -189,6 +189,7 @@ public struct ConnorSyncChange: Codable, Sendable, Equatable {
     public var recordId: String
     public var baseVersion: Int64?
     public var payload: ConnorJSONValue
+    public var ledgerNotice: [String: ConnorJSONValue]? = nil
     public var deleted: Bool
     public var restore: Bool = false
     public var restored: Bool = false
@@ -197,7 +198,7 @@ public struct ConnorSyncChange: Codable, Sendable, Equatable {
     public var changedAt: Date?
 
     enum CodingKeys: String, CodingKey {
-        case cursor, mutationId, collection, recordId, baseVersion, payload, deleted, restore, restored, version, sourceDeviceId, changedAt
+        case cursor, mutationId, collection, recordId, baseVersion, payload, ledgerNotice, deleted, restore, restored, version, sourceDeviceId, changedAt
     }
 
     public init(mutationId: String = UUID().uuidString, collection: String, recordId: String, baseVersion: Int64 = 0, payload: ConnorJSONValue = .object([:]), deleted: Bool = false, restore: Bool = false) throws {
@@ -221,6 +222,7 @@ public struct ConnorSyncChange: Codable, Sendable, Equatable {
         recordId = try values.decode(String.self, forKey: .recordId)
         baseVersion = try values.decodeIfPresent(Int64.self, forKey: .baseVersion)
         payload = try values.decodeIfPresent(ConnorJSONValue.self, forKey: .payload) ?? .object([:])
+        ledgerNotice = try values.decodeIfPresent([String: ConnorJSONValue].self, forKey: .ledgerNotice)
         deleted = try values.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
         restore = try values.decodeIfPresent(Bool.self, forKey: .restore) ?? false
         restored = try values.decodeIfPresent(Bool.self, forKey: .restored) ?? false
@@ -234,6 +236,7 @@ public struct ConnorSyncChange: Codable, Sendable, Equatable {
         try values.encodeIfPresent(cursor, forKey: .cursor); try values.encodeIfPresent(mutationId, forKey: .mutationId)
         try values.encode(collection, forKey: .collection); try values.encode(recordId, forKey: .recordId)
         try values.encodeIfPresent(baseVersion, forKey: .baseVersion); try values.encode(payload, forKey: .payload)
+        try values.encodeIfPresent(ledgerNotice, forKey: .ledgerNotice)
         try values.encode(deleted, forKey: .deleted)
         if restore { try values.encode(restore, forKey: .restore) }
         if restored { try values.encode(restored, forKey: .restored) }

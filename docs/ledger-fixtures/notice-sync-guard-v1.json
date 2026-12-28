@@ -1,0 +1,152 @@
+{
+  "collection": "finance_plans",
+  "recordId": "notice_98a3a5dda72fec5123f0c426",
+  "cases": [
+    {
+      "name": "reserved",
+      "notice": {
+        "schemaVersion": 2,
+        "id": "notice_98a3a5dda72fec5123f0c426",
+        "bookId": "book",
+        "revisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "kind": "schedule_notice",
+        "noticeVersion": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "noticeRevisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+        "dueDate": "2026-01-31",
+        "reminderId": "reminder_e1c5f822ed40f01c30058a71",
+        "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+        "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+        "occurrenceRevisionId": "",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "reserved",
+        "retryReason": "",
+        "lastError": "",
+        "recordedAt": "2026-01-28T12:00:00.000Z"
+      },
+      "expectedGuard": {
+        "v": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "revisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "reserved"
+      }
+    },
+    {
+      "name": "attempted",
+      "notice": {
+        "schemaVersion": 2,
+        "id": "notice_98a3a5dda72fec5123f0c426",
+        "bookId": "book",
+        "revisionId": "rev_notice_f87d9320a4eebfb1c12c4774",
+        "kind": "schedule_notice",
+        "noticeVersion": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "noticeRevisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+        "dueDate": "2026-01-31",
+        "reminderId": "reminder_e1c5f822ed40f01c30058a71",
+        "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+        "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+        "occurrenceRevisionId": "",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "attempted",
+        "retryReason": "",
+        "lastError": "",
+        "recordedAt": "2026-01-28T12:01:00.001Z",
+        "parentRevisionId": "rev_notice_8cf5ee365aa981553cdd9839"
+      },
+      "expectedGuard": {
+        "v": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "revisionId": "rev_notice_f87d9320a4eebfb1c12c4774",
+        "parentRevisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "attempted"
+      }
+    },
+    {
+      "name": "submitted",
+      "notice": {
+        "schemaVersion": 2,
+        "id": "notice_98a3a5dda72fec5123f0c426",
+        "bookId": "book",
+        "revisionId": "rev_notice_e7c7a630b2e65cb29bc849d0",
+        "kind": "schedule_notice",
+        "noticeVersion": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "noticeRevisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+        "dueDate": "2026-01-31",
+        "reminderId": "reminder_e1c5f822ed40f01c30058a71",
+        "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+        "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+        "occurrenceRevisionId": "",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "submitted",
+        "retryReason": "",
+        "lastError": "",
+        "recordedAt": "2026-01-28T12:01:00.002Z",
+        "parentRevisionId": "rev_notice_f87d9320a4eebfb1c12c4774"
+      },
+      "expectedGuard": {
+        "v": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "revisionId": "rev_notice_e7c7a630b2e65cb29bc849d0",
+        "parentRevisionId": "rev_notice_f87d9320a4eebfb1c12c4774",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "submitted"
+      }
+    },
+    {
+      "name": "cancelled",
+      "notice": {
+        "schemaVersion": 2,
+        "id": "notice_98a3a5dda72fec5123f0c426",
+        "bookId": "book",
+        "revisionId": "rev_notice_3dfc91f206748fe48d1130f6",
+        "kind": "schedule_notice",
+        "noticeVersion": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "noticeRevisionId": "rev_notice_8cf5ee365aa981553cdd9839",
+        "scheduleId": "schedule_0831c21fd53fcaad7d195da2",
+        "dueDate": "2026-01-31",
+        "reminderId": "reminder_e1c5f822ed40f01c30058a71",
+        "reminderRevisionId": "rev_reminder_15d135137ab29479865abad7",
+        "planRevisionId": "rev_schedule_0831c21fd53fcaad7d195da2",
+        "occurrenceRevisionId": "",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "cancelled",
+        "retryReason": "",
+        "lastError": "",
+        "recordedAt": "2026-01-28T12:02:00.000Z",
+        "parentRevisionId": "rev_notice_e7c7a630b2e65cb29bc849d0"
+      },
+      "expectedGuard": {
+        "v": 1,
+        "noticeKey": "98a3a5dda72fec5123f0c4268ade626fc1985650e58b500c04e236c9529b84c5",
+        "creationKey": "8cf5ee365aa981553cdd983956fac1d8308cae443fc450c1910075d3aef72dd5",
+        "revisionId": "rev_notice_3dfc91f206748fe48d1130f6",
+        "parentRevisionId": "rev_notice_e7c7a630b2e65cb29bc849d0",
+        "deviceId": "device_windows",
+        "attemptNo": 0,
+        "state": "cancelled"
+      }
+    }
+  ]
+}
