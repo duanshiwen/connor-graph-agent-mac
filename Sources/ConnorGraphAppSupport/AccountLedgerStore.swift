@@ -175,7 +175,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
                 try checkBudgetCarryReferences(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSchedule.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleOccurrence.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
-                try AccountLedgerBudgetAlert.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id)); try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
+                if AccountLedgerBudgetAlert.isAlert(collection: collection,value: value), try get(collection: collection,id: id) == nil, try budgetAlertEverExisted(id: id) { throw AccountLedgerError.invalid("旧阈值设置已删除或尚未完整到达，不能隐式重建。") }; try AccountLedgerBudgetAlert.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id)); try AccountLedgerScheduleReminder.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try AccountLedgerScheduleNotice.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
                 try AccountLedgerSavingsGoal.checkWrite(collection: collection,value: value,old: get(collection: collection,id: id))
                 try checkSavingsGoalOccupation(collection: collection,value: value,old: get(collection: collection,id: id),deleted: deleted)
@@ -554,6 +554,7 @@ extension AccountLedgerStore {
 }
 
 extension AccountLedgerStore {
+    func budgetAlertEverExisted(id: String) throws -> Bool { try inContext { try !rows("SELECT 1 FROM records WHERE owner=? AND collection='finance_plans' AND id=? UNION SELECT 1 FROM revisions WHERE owner=? AND collection='finance_plans' AND id=? LIMIT 1",[owner(),id,owner(),id]).isEmpty } }
     func budgetAlertReceipt(requestID: String) throws -> [String: ConnorJSONValue]? { try inContext {
         guard let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(row); guard row["collection"] == "finance_plans", AccountLedgerBudgetAlert.isAlert(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerBudgetAlert.validate(collection: "finance_plans",value: value); return value
     } }
