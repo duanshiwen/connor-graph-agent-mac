@@ -11,6 +11,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
     private var binding: (owner: String, stamp: String)?
     private var depth = 0
     private var changed = false
+    private var budgetAlertClaims: [String: AccountLedgerBudgetAlertClaim] = [:]
     public var onChanged: (@Sendable () -> Void)?
     private let encoder: JSONEncoder = { let result = JSONEncoder(); result.outputFormatting = [.sortedKeys]; return result }()
     private let decoder = JSONDecoder()
@@ -565,4 +566,21 @@ extension AccountLedgerStore {
         let history = try rows("SELECT payload FROM records WHERE owner=? AND collection='finance_plans' AND id GLOB 'alertnotice_*' UNION SELECT payload FROM revisions WHERE owner=? AND collection='finance_plans' AND id GLOB 'alertnotice_*'",[owner(),owner()]).map { try decode($0) }.filter { AccountLedgerContract.text($0,"bookId") == bookID && AccountLedgerContract.text($0,"budgetId") == budgetID }
         let result = try AccountLedgerBudgetAlertProjection.observe(carrySnapshot(bookID: bookID,targetID: budgetID),budget: budgetID,localDevice: deviceID,history: history); try validateBinding(); return result
     } } }
+}
+
+extension AccountLedgerStore {
+    func registerBudgetAlertClaim(_ row: [String: ConnorJSONValue],ownerID: String,context: String,deviceID: String) throws {
+        try validateBinding(); guard depth > 0,owner() == ownerID,contextStamp == context else { throw AccountLedgerError.invalid("预算提醒归属或普通事务已变化。") }; budgetAlertClaims[AccountLedgerContract.text(row,"id")] = AccountLedgerBudgetAlertClaim(row,owner: ownerID,context: context,device: deviceID)
+    }
+    func takeBudgetAlertClaims(ownerID: String,context: String,deviceID: String) throws -> [AccountLedgerBudgetAlertClaim] {
+        try validateBinding(); guard depth > 0 else { throw AccountLedgerError.invalid("预算提醒需要普通事务。") }
+        for claim in Array(budgetAlertClaims.values) where !claim.fresh || claim.owner != ownerID || claim.context != context || claim.device != deviceID { budgetAlertClaims.removeValue(forKey: claim.noticeID) }
+        guard let next = budgetAlertClaims.values.sorted(by: { $0.noticeID < $1.noticeID }).first else { return [] }; budgetAlertClaims.removeValue(forKey: next.noticeID); return [next]
+    }
+    func commitBudgetAlertNotice(value: [String: ConnorJSONValue],requestID: String) throws -> Bool {
+        try validateBinding(); guard depth > 0,AccountLedgerBudgetAlertNotice.isNotice(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("预算提醒需要专用普通存储事务。") }; try AccountLedgerBudgetAlertNotice.validate(collection: "finance_plans",value: value); let id = AccountLedgerContract.text(value,"id")
+        if let cached = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first { let prior = try decode(cached); let priorData = try encoder.encode(prior),desiredData = try encoder.encode(value); guard cached["collection"] == "finance_plans",priorData == desiredData else { throw AccountLedgerError.invalid("同一预算提醒请求不能改变内容。") }; try AccountLedgerBudgetAlertNotice.validate(collection: "finance_plans",value: prior); return false }
+        let old = try get(collection: "finance_plans",id: id); let ever = try !rows("SELECT 1 FROM records WHERE owner=? AND collection='finance_plans' AND id=? UNION SELECT 1 FROM revisions WHERE owner=? AND collection='finance_plans' AND id=? LIMIT 1",[owner(),id,owner(),id]).isEmpty; let disputed = try !rows("SELECT 1 FROM conflicts WHERE owner=? AND collection='finance_plans' AND id=? LIMIT 1",[owner(),id]).isEmpty; guard (old != nil || !ever),!disputed else { throw AccountLedgerError.invalid("预算提醒已有历史、已删除或有版本争议。") }
+        try AccountLedgerBudgetAlertNotice.checkWrite(collection: "finance_plans",value: value,old: old); try writeRemote(collection: "finance_plans",value: value,deleted: false); try execute("INSERT INTO requests(owner,request_id,collection,id,payload) VALUES(?,?,'finance_plans',?,?)",[owner(),requestID,id,try json(value)]); try execute("INSERT OR REPLACE INTO outbox(owner,collection,id,revision_id,request_id,deleted) VALUES(?,'finance_plans',?,?,?,0)",[owner(),id,AccountLedgerContract.text(value,"revisionId"),requestID]); try validateBinding(); changed = true; return true
+    }
 }
