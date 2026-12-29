@@ -51,13 +51,21 @@ extension AccountLedgerService {
     } } }
     public func submitBudgetNotification(_ ticket: AccountLedgerBudgetNotificationAttempt,submit: @Sendable (AccountLedgerBudgetNotificationAttempt) async throws -> Void) async throws -> Bool {
         guard ticket.claim() else { return false }
-        try store.inContext(expected: ticket.context) { try store.transaction {
-            guard ticket.fresh,store.scope == ticket.owner,let old = try store.get(collection: "finance_plans",id: ticket.noticeID),alertDeliveryText(old,"revisionId") == ticket.revision,alertDeliveryText(old,"state") == "attempted",try !alertDeliveryDisputed(ticket.noticeID) else { throw AccountLedgerError.invalid("预算提醒投递上下文已变化。") }
-            let device = try reminderDevice(); let view = try budgetAlertObservation(bookID: ticket.bookID,budgetID: ticket.budgetID); guard alertDeliveryEligible(old,view,alertDeliveryText(device,"deviceId")) else { throw AccountLedgerError.invalid("当前预算费用、额度或归属已变化。") }; let history = try store.history(collection: "finance_plans",id: ticket.noticeID); guard !history.contains(where: { alertAttemptNo($0) >= alertAttemptNo(old) && ["submitted","failed","cancelled"].contains(alertDeliveryText($0,"state")) }) else { throw AccountLedgerError.invalid("本次预算提醒已有后续历史，不能重放。") }
-        } }
+        try validateBudgetNotificationAttempt(ticket)
         try Task.checkCancellation(); let error: String; do { try await submit(ticket); error = "" } catch { error = "系统通知API未确认接收。" }
         return try store.inContext(expected: ticket.context) { try store.transaction {
             guard let old = try store.get(collection: "finance_plans",id: ticket.noticeID),alertDeliveryText(old,"revisionId") == ticket.revision,alertDeliveryText(old,"state") == "attempted" else { return false }; let state = error.isEmpty ? "submitted" : "failed",request = alertDeliveryRequest(error.isEmpty ? "submitted" : "failed",old); let value = try AccountLedgerBudgetAlertNotice.transition(old: old,state: state,request: request,recordedAt: alertDeliveryTime(),error: error); _ = try store.commitBudgetAlertNotice(value: value,requestID: request); return true
         } }
     }
+
+    public func validateBudgetNotificationAttempt(_ ticket: AccountLedgerBudgetNotificationAttempt) throws {
+        try store.inContext(expected: ticket.context) { try store.transaction {
+            guard ticket.fresh,store.scope == ticket.owner,let old = try store.get(collection: "finance_plans",id: ticket.noticeID),alertDeliveryText(old,"revisionId") == ticket.revision,alertDeliveryText(old,"state") == "attempted",try !alertDeliveryDisputed(ticket.noticeID) else { throw AccountLedgerError.invalid("预算提醒投递上下文已变化。") }
+            let device = try reminderDevice(); let view = try budgetAlertObservation(bookID: ticket.bookID,budgetID: ticket.budgetID); guard alertDeliveryEligible(old,view,alertDeliveryText(device,"deviceId")) else { throw AccountLedgerError.invalid("当前预算费用、额度或归属已变化。") }; let history = try store.history(collection: "finance_plans",id: ticket.noticeID); guard !history.contains(where: { alertAttemptNo($0) >= alertAttemptNo(old) && ["submitted","failed","cancelled"].contains(alertDeliveryText($0,"state")) }) else { throw AccountLedgerError.invalid("本次预算提醒已有后续历史，不能重放。") }
+        } }
+    }
+    public func retainedBudgetNotificationIDs() throws -> Set<String> { try store.inContext { try store.transaction {
+        var ids = Set<String>(); let device = try reminderDevice(),id = alertDeliveryText(device,"deviceId"); guard !id.isEmpty else { return ids }
+        for book in try store.list(collection: "finance_books") { let bookID = alertDeliveryText(book,"id"); for notice in try store.list(collection: "finance_plans",bookID: bookID) where AccountLedgerBudgetAlertNotice.isNotice(collection: "finance_plans",value: notice) && alertDeliveryText(notice,"deviceId") == id && ["attempted","submitted"].contains(alertDeliveryText(notice,"state")) { let view = try budgetAlertObservation(bookID: bookID,budgetID: alertDeliveryText(notice,"budgetId")); if try !alertDeliveryDisputed(alertDeliveryText(notice,"id")),alertDeliveryEligible(notice,view,id) { ids.insert(alertDeliveryText(notice,"id")) } } }; return ids
+    } } }
 }
