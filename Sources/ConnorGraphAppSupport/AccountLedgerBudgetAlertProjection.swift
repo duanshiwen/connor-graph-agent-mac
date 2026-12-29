@@ -15,7 +15,7 @@ enum AccountLedgerBudgetAlertProjection {
         let plan: Record? = { if case let .object(v)? = view["budget"] { return v }; return nil }()
         let book = t(s.book,"id"),configID = "alertcfg_" + String(try AccountLedgerBudgetAlert.key(book: book,budget: budget).prefix(24))
         let configs = s.plans.filter { t($0,"id") == configID }; guard configs.count <= 1 else { throw AccountLedgerError.invalid("阈值设置身份重复。") }; let config = configs.first
-        var blocks = Set<String>()
+        var blocks = Set<String>(); if flag(s.book,"archived") { blocks.insert("book_archived") }
         if let plan { if flag(plan,"archived") { blocks.insert("budget_archived") }; if s.today < t(plan,"fromDate") || t(plan,"toExclusive") != "10000-01-01" && s.today >= t(plan,"toExclusive") { blocks.insert("outside_budget_period") } } else { blocks.insert("budget_missing") }
         if let config { try AccountLedgerBudgetAlert.validate(collection: "finance_plans",value: config); guard AccountLedgerBudgetAlert.isAlert(collection: "finance_plans",value: config) && t(config,"bookId") == book && t(config,"budgetId") == budget else { throw AccountLedgerError.invalid("阈值设置身份不一致。") }; if !flag(config,"enabled") { blocks.insert("alert_disabled") }; if localDevice.isEmpty { blocks.insert("device_unavailable") } else if t(config,"deviceId") != localDevice { blocks.insert("foreign_device") } } else { blocks.insert("alert_config_missing") }
         if s.conflicts.contains(where: { actual($0) && t($0,"collection") == "finance_plans" && t($0,"id") == configID }) { blocks.insert("alert_config_conflict") }

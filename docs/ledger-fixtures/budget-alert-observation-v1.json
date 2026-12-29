@@ -1442,6 +1442,132 @@
       }
     },
     {
+      "name": "archived-book",
+      "snapshot": {
+        "book": {
+          "schemaVersion": 2,
+          "id": "book",
+          "bookId": "book",
+          "revisionId": "book_revision",
+          "name": "个人",
+          "currency": "CNY",
+          "timeZone": "Asia/Shanghai",
+          "archived": true
+        },
+        "accounts": [
+          {
+            "schemaVersion": 2,
+            "id": "cash",
+            "bookId": "book",
+            "revisionId": "cash_revision",
+            "name": "现金",
+            "accountType": "asset",
+            "openingKnown": false
+          },
+          {
+            "schemaVersion": 2,
+            "id": "expense",
+            "bookId": "book",
+            "revisionId": "expense_revision",
+            "name": "餐饮",
+            "accountType": "expense",
+            "openingKnown": true
+          },
+          {
+            "schemaVersion": 2,
+            "id": "travel",
+            "bookId": "book",
+            "revisionId": "travel_revision",
+            "name": "交通",
+            "accountType": "expense",
+            "openingKnown": true,
+            "archived": true
+          }
+        ],
+        "transactions": [
+          {
+            "schemaVersion": 2,
+            "id": "observed_expense",
+            "bookId": "book",
+            "revisionId": "observed_expense_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-15",
+            "note": "独立观察样本",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "10000"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-10000"
+              }
+            ]
+          }
+        ],
+        "plans": [
+          {
+            "schemaVersion": 2,
+            "id": "budget_a8c999eadc95b86d32843130",
+            "bookId": "book",
+            "revisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "a8c999eadc95b86d32843130c4a3dd352230e39e9aaabd0fdc4d8b55c76e207c",
+            "budgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "name": "一月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-01-01",
+            "toExclusive": "2026-02-01",
+            "limitMinor": "10000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+            "bookId": "book",
+            "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+            "kind": "budget_alert_config",
+            "alertVersion": 1,
+            "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+            "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+            "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+            "budgetId": "budget_a8c999eadc95b86d32843130",
+            "deviceId": "device_a",
+            "enabled": true,
+            "thresholdBasisPoints": [
+              8000,
+              10000
+            ]
+          }
+        ],
+        "batches": [],
+        "sources": [],
+        "conflicts": [],
+        "today": "2026-01-23",
+        "context": "alice|session-预算",
+        "everExisted": false
+      },
+      "budgetId": "budget_a8c999eadc95b86d32843130",
+      "localDevice": "device_a",
+      "history": [],
+      "expected": {
+        "candidateLevel": null,
+        "reachedLevels": [
+          8000,
+          10000
+        ],
+        "consumedLevels": [],
+        "blockingReasons": [
+          "book_archived"
+        ],
+        "basis": "b00a73e66036c27db2371280d596e0f02beb3e671810cbf7b9d2c48b0f8fe2d7"
+      }
+    },
+    {
       "name": "open-ended-period-sentinel",
       "snapshot": {
         "book": {
@@ -3040,6 +3166,686 @@
         ],
         "blockingReasons": [],
         "basis": "b00a73e66036c27db2371280d596e0f02beb3e671810cbf7b9d2c48b0f8fe2d7"
+      }
+    },
+    {
+      "name": "actual-refunds-and-fees-use-net-expense",
+      "snapshot": {
+        "book": {
+          "schemaVersion": 2,
+          "id": "book",
+          "bookId": "book",
+          "revisionId": "book_revision",
+          "name": "个人",
+          "currency": "CNY",
+          "timeZone": "Asia/Shanghai"
+        },
+        "accounts": [
+          {
+            "schemaVersion": 2,
+            "id": "cash",
+            "bookId": "book",
+            "revisionId": "cash_revision",
+            "name": "现金",
+            "accountType": "asset",
+            "openingKnown": false
+          },
+          {
+            "schemaVersion": 2,
+            "id": "expense",
+            "bookId": "book",
+            "revisionId": "expense_revision",
+            "name": "餐饮",
+            "accountType": "expense",
+            "openingKnown": true
+          },
+          {
+            "schemaVersion": 2,
+            "id": "travel",
+            "bookId": "book",
+            "revisionId": "travel_revision",
+            "name": "交通",
+            "accountType": "expense",
+            "openingKnown": true,
+            "archived": true
+          }
+        ],
+        "transactions": [
+          {
+            "schemaVersion": 2,
+            "id": "tx",
+            "bookId": "book",
+            "revisionId": "tx_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-01",
+            "note": "原消费",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "3800"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-3800"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "known_other",
+            "bookId": "book",
+            "revisionId": "known_other_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-01",
+            "note": "另一份账单已记录的交易",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "1000"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-1000"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "refund_budget",
+            "bookId": "book",
+            "revisionId": "refund_budget_revision",
+            "kind": "refund",
+            "businessDate": "2026-01-10",
+            "note": "到账退款",
+            "originalTransactionId": "tx",
+            "originalRevisionId": "tx_revision",
+            "originalBasis": "[\"expense\",\"2026-01-01\",[[\"cash\",\"-3800\"],[\"expense\",\"3800\"]]]",
+            "entries": [
+              {
+                "accountId": "cash",
+                "amountMinor": "300"
+              },
+              {
+                "accountId": "expense",
+                "amountMinor": "-300"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "outside_budget",
+            "bookId": "book",
+            "revisionId": "outside_budget_revision",
+            "kind": "expense",
+            "businessDate": "2025-12-31",
+            "note": "outside_budget",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "200"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-200"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "voided_budget",
+            "bookId": "book",
+            "revisionId": "voided_budget_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-15",
+            "note": "voided_budget",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "400"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-400"
+              }
+            ],
+            "voided": true
+          },
+          {
+            "schemaVersion": 2,
+            "id": "travel_expense",
+            "bookId": "book",
+            "revisionId": "travel_expense_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-05",
+            "note": "归档分类历史",
+            "entries": [
+              {
+                "accountId": "travel",
+                "amountMinor": "2100"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-2100"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "feb_expense",
+            "bookId": "book",
+            "revisionId": "feb_expense_rev",
+            "kind": "expense",
+            "businessDate": "2026-02-08",
+            "note": "二月开支",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "2000"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-2000"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "feb_refund",
+            "bookId": "book",
+            "revisionId": "feb_refund_rev",
+            "kind": "refund",
+            "businessDate": "2026-02-10",
+            "note": "二月到账退款",
+            "originalTransactionId": "tx",
+            "originalRevisionId": "tx_revision",
+            "originalBasis": "[\"expense\",\"2026-01-01\",[[\"cash\",\"-3800\"],[\"expense\",\"3800\"]]]",
+            "entries": [
+              {
+                "accountId": "cash",
+                "amountMinor": "500"
+              },
+              {
+                "accountId": "expense",
+                "amountMinor": "-500"
+              }
+            ]
+          }
+        ],
+        "plans": [
+          {
+            "schemaVersion": 2,
+            "id": "budget_a8c999eadc95b86d32843130",
+            "bookId": "book",
+            "revisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "a8c999eadc95b86d32843130c4a3dd352230e39e9aaabd0fdc4d8b55c76e207c",
+            "budgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "name": "一月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-01-01",
+            "toExclusive": "2026-02-01",
+            "limitMinor": "10000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "budget_5fc11b5c843baf476ddc9046",
+            "bookId": "book",
+            "revisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "5fc11b5c843baf476ddc9046d1b126d4f026936cf6c6fd1ed6cca2a1b101ee29",
+            "budgetRevisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "name": "二月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-02-01",
+            "toExclusive": "2026-03-01",
+            "limitMinor": "10000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "budget_deceb833d221c4561e8c9a68",
+            "bookId": "book",
+            "revisionId": "rev_budget_deceb833d221c4561e8c9a68",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "deceb833d221c4561e8c9a681aa8d021f342fc338488bf9b8719d7a810c2b02e",
+            "budgetRevisionId": "rev_budget_deceb833d221c4561e8c9a68",
+            "name": "三月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-03-01",
+            "toExclusive": "2026-04-01",
+            "limitMinor": "5000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "carry_3399d57d33cb00fc163522f5",
+            "bookId": "book",
+            "revisionId": "rev_carry_66c26f043414665c58da9f58",
+            "kind": "budget_carry",
+            "carryVersion": 1,
+            "carryKey": "3399d57d33cb00fc163522f50fc424bac6154f8b058884ba893b7b00c4608bfa",
+            "creationKey": "66c26f043414665c58da9f5803a1b1721ffb05220ddc9ae0b7eaf8329ebdfa82",
+            "carryRevisionId": "rev_carry_66c26f043414665c58da9f58",
+            "sourceBudgetId": "budget_a8c999eadc95b86d32843130",
+            "sourceBudgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "targetBudgetId": "budget_5fc11b5c843baf476ddc9046",
+            "targetBudgetRevisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "currency": "CNY",
+            "enabled": true,
+            "reason": "",
+            "recordedAt": "2026-02-01T00:00:00.000Z",
+            "basis": "10a61ec9f2e2f315533e304997321e8b592331608c20d3ab25b3d33b5b49200d"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "carry_ea5900886533095f240ceb45",
+            "bookId": "book",
+            "revisionId": "rev_carry_d663de8fe78d6709482b2838",
+            "kind": "budget_carry",
+            "carryVersion": 1,
+            "carryKey": "ea5900886533095f240ceb4576cc3dcd87d7dba69ff6d789e90b889a5df2b197",
+            "creationKey": "d663de8fe78d6709482b2838b16f5c4388a122440f3ed88cd511d4c63decda3b",
+            "carryRevisionId": "rev_carry_d663de8fe78d6709482b2838",
+            "sourceBudgetId": "budget_5fc11b5c843baf476ddc9046",
+            "sourceBudgetRevisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "targetBudgetId": "budget_deceb833d221c4561e8c9a68",
+            "targetBudgetRevisionId": "rev_budget_deceb833d221c4561e8c9a68",
+            "currency": "CNY",
+            "enabled": true,
+            "reason": "",
+            "recordedAt": "2026-03-01T00:00:00.000Z",
+            "basis": "0d1834f682b869f27ad077a81cfc348e362ca3d62305acdc5c037a7ef7866b76"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "alertcfg_c6a45cc8b638898afbf9e5ce",
+            "bookId": "book",
+            "revisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+            "kind": "budget_alert_config",
+            "alertVersion": 1,
+            "alertKey": "c6a45cc8b638898afbf9e5ce85866715e950bc1072a23b15c2458fefc5c90079",
+            "creationKey": "2652faed32d3aec4dd4dddabc172d5ca46b960f8990a34836c4627a991ef4304",
+            "alertRevisionId": "rev_alertcfg_2652faed32d3aec4dd4dddab",
+            "budgetId": "budget_a8c999eadc95b86d32843130",
+            "deviceId": "device_a",
+            "enabled": true,
+            "thresholdBasisPoints": [
+              5000,
+              8000
+            ]
+          }
+        ],
+        "batches": [],
+        "sources": [],
+        "conflicts": [],
+        "today": "2026-01-23",
+        "context": "fixture_context",
+        "everExisted": true
+      },
+      "budgetId": "budget_a8c999eadc95b86d32843130",
+      "localDevice": "device_a",
+      "history": [],
+      "expected": {
+        "candidateLevel": 5000,
+        "reachedLevels": [
+          5000
+        ],
+        "consumedLevels": [],
+        "blockingReasons": [],
+        "basis": "92f8a16c11bf6e2dd1a349f2dd02a3bb1c4351ccd06f18c1805bc6f325a99c9c"
+      }
+    },
+    {
+      "name": "positive-carry-changes-threshold-denominator",
+      "snapshot": {
+        "book": {
+          "schemaVersion": 2,
+          "id": "book",
+          "bookId": "book",
+          "revisionId": "book_revision",
+          "name": "个人",
+          "currency": "CNY",
+          "timeZone": "Asia/Shanghai"
+        },
+        "accounts": [
+          {
+            "schemaVersion": 2,
+            "id": "cash",
+            "bookId": "book",
+            "revisionId": "cash_revision",
+            "name": "现金",
+            "accountType": "asset",
+            "openingKnown": false
+          },
+          {
+            "schemaVersion": 2,
+            "id": "expense",
+            "bookId": "book",
+            "revisionId": "expense_revision",
+            "name": "餐饮",
+            "accountType": "expense",
+            "openingKnown": true
+          },
+          {
+            "schemaVersion": 2,
+            "id": "travel",
+            "bookId": "book",
+            "revisionId": "travel_revision",
+            "name": "交通",
+            "accountType": "expense",
+            "openingKnown": true,
+            "archived": true
+          }
+        ],
+        "transactions": [
+          {
+            "schemaVersion": 2,
+            "id": "tx",
+            "bookId": "book",
+            "revisionId": "tx_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-01",
+            "note": "原消费",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "3800"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-3800"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "known_other",
+            "bookId": "book",
+            "revisionId": "known_other_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-01",
+            "note": "另一份账单已记录的交易",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "1000"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-1000"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "refund_budget",
+            "bookId": "book",
+            "revisionId": "refund_budget_revision",
+            "kind": "refund",
+            "businessDate": "2026-01-10",
+            "note": "到账退款",
+            "originalTransactionId": "tx",
+            "originalRevisionId": "tx_revision",
+            "originalBasis": "[\"expense\",\"2026-01-01\",[[\"cash\",\"-3800\"],[\"expense\",\"3800\"]]]",
+            "entries": [
+              {
+                "accountId": "cash",
+                "amountMinor": "300"
+              },
+              {
+                "accountId": "expense",
+                "amountMinor": "-300"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "outside_budget",
+            "bookId": "book",
+            "revisionId": "outside_budget_revision",
+            "kind": "expense",
+            "businessDate": "2025-12-31",
+            "note": "outside_budget",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "200"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-200"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "voided_budget",
+            "bookId": "book",
+            "revisionId": "voided_budget_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-15",
+            "note": "voided_budget",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "400"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-400"
+              }
+            ],
+            "voided": true
+          },
+          {
+            "schemaVersion": 2,
+            "id": "travel_expense",
+            "bookId": "book",
+            "revisionId": "travel_expense_revision",
+            "kind": "expense",
+            "businessDate": "2026-01-05",
+            "note": "归档分类历史",
+            "entries": [
+              {
+                "accountId": "travel",
+                "amountMinor": "2100"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-2100"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "feb_expense",
+            "bookId": "book",
+            "revisionId": "feb_expense_rev",
+            "kind": "expense",
+            "businessDate": "2026-02-08",
+            "note": "二月开支",
+            "entries": [
+              {
+                "accountId": "expense",
+                "amountMinor": "2000"
+              },
+              {
+                "accountId": "cash",
+                "amountMinor": "-2000"
+              }
+            ]
+          },
+          {
+            "schemaVersion": 2,
+            "id": "feb_refund",
+            "bookId": "book",
+            "revisionId": "feb_refund_rev",
+            "kind": "refund",
+            "businessDate": "2026-02-10",
+            "note": "二月到账退款",
+            "originalTransactionId": "tx",
+            "originalRevisionId": "tx_revision",
+            "originalBasis": "[\"expense\",\"2026-01-01\",[[\"cash\",\"-3800\"],[\"expense\",\"3800\"]]]",
+            "entries": [
+              {
+                "accountId": "cash",
+                "amountMinor": "500"
+              },
+              {
+                "accountId": "expense",
+                "amountMinor": "-500"
+              }
+            ]
+          }
+        ],
+        "plans": [
+          {
+            "schemaVersion": 2,
+            "id": "budget_a8c999eadc95b86d32843130",
+            "bookId": "book",
+            "revisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "a8c999eadc95b86d32843130c4a3dd352230e39e9aaabd0fdc4d8b55c76e207c",
+            "budgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "name": "一月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-01-01",
+            "toExclusive": "2026-02-01",
+            "limitMinor": "10000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "budget_5fc11b5c843baf476ddc9046",
+            "bookId": "book",
+            "revisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "5fc11b5c843baf476ddc9046d1b126d4f026936cf6c6fd1ed6cca2a1b101ee29",
+            "budgetRevisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "name": "二月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-02-01",
+            "toExclusive": "2026-03-01",
+            "limitMinor": "10000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "budget_deceb833d221c4561e8c9a68",
+            "bookId": "book",
+            "revisionId": "rev_budget_deceb833d221c4561e8c9a68",
+            "kind": "budget",
+            "budgetVersion": 2,
+            "creationKey": "deceb833d221c4561e8c9a681aa8d021f342fc338488bf9b8719d7a810c2b02e",
+            "budgetRevisionId": "rev_budget_deceb833d221c4561e8c9a68",
+            "name": "三月总预算",
+            "currency": "CNY",
+            "categoryId": "",
+            "fromDate": "2026-03-01",
+            "toExclusive": "2026-04-01",
+            "limitMinor": "5000",
+            "rolloverPolicy": "none",
+            "archived": false,
+            "scope": "total"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "carry_3399d57d33cb00fc163522f5",
+            "bookId": "book",
+            "revisionId": "rev_carry_66c26f043414665c58da9f58",
+            "kind": "budget_carry",
+            "carryVersion": 1,
+            "carryKey": "3399d57d33cb00fc163522f50fc424bac6154f8b058884ba893b7b00c4608bfa",
+            "creationKey": "66c26f043414665c58da9f5803a1b1721ffb05220ddc9ae0b7eaf8329ebdfa82",
+            "carryRevisionId": "rev_carry_66c26f043414665c58da9f58",
+            "sourceBudgetId": "budget_a8c999eadc95b86d32843130",
+            "sourceBudgetRevisionId": "rev_budget_a8c999eadc95b86d32843130",
+            "targetBudgetId": "budget_5fc11b5c843baf476ddc9046",
+            "targetBudgetRevisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "currency": "CNY",
+            "enabled": true,
+            "reason": "",
+            "recordedAt": "2026-02-01T00:00:00.000Z",
+            "basis": "10a61ec9f2e2f315533e304997321e8b592331608c20d3ab25b3d33b5b49200d"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "carry_ea5900886533095f240ceb45",
+            "bookId": "book",
+            "revisionId": "rev_carry_d663de8fe78d6709482b2838",
+            "kind": "budget_carry",
+            "carryVersion": 1,
+            "carryKey": "ea5900886533095f240ceb4576cc3dcd87d7dba69ff6d789e90b889a5df2b197",
+            "creationKey": "d663de8fe78d6709482b2838b16f5c4388a122440f3ed88cd511d4c63decda3b",
+            "carryRevisionId": "rev_carry_d663de8fe78d6709482b2838",
+            "sourceBudgetId": "budget_5fc11b5c843baf476ddc9046",
+            "sourceBudgetRevisionId": "rev_budget_5fc11b5c843baf476ddc9046",
+            "targetBudgetId": "budget_deceb833d221c4561e8c9a68",
+            "targetBudgetRevisionId": "rev_budget_deceb833d221c4561e8c9a68",
+            "currency": "CNY",
+            "enabled": true,
+            "reason": "",
+            "recordedAt": "2026-03-01T00:00:00.000Z",
+            "basis": "0d1834f682b869f27ad077a81cfc348e362ca3d62305acdc5c037a7ef7866b76"
+          },
+          {
+            "schemaVersion": 2,
+            "id": "alertcfg_10a293f31a6198f150ca1c6a",
+            "bookId": "book",
+            "revisionId": "rev_alertcfg_46eccdf9cd2fef1a0dcc57a0",
+            "kind": "budget_alert_config",
+            "alertVersion": 1,
+            "alertKey": "10a293f31a6198f150ca1c6ab30afdf70a819ba9376f162e48312bddbe6f15f3",
+            "creationKey": "46eccdf9cd2fef1a0dcc57a020784750c02796a6795376909c259e0f6a7b99e5",
+            "alertRevisionId": "rev_alertcfg_46eccdf9cd2fef1a0dcc57a0",
+            "budgetId": "budget_5fc11b5c843baf476ddc9046",
+            "deviceId": "device_a",
+            "enabled": true,
+            "thresholdBasisPoints": [
+              1000,
+              1200
+            ]
+          }
+        ],
+        "batches": [],
+        "sources": [],
+        "conflicts": [],
+        "today": "2026-02-23",
+        "context": "fixture_context",
+        "everExisted": true
+      },
+      "budgetId": "budget_5fc11b5c843baf476ddc9046",
+      "localDevice": "device_a",
+      "history": [],
+      "expected": {
+        "candidateLevel": 1000,
+        "reachedLevels": [
+          1000
+        ],
+        "consumedLevels": [],
+        "blockingReasons": [],
+        "basis": "9bbbb26750fb6725e65380c80d85a131429c295cce16bba470c6d8301bfc58d7"
       }
     }
   ]
