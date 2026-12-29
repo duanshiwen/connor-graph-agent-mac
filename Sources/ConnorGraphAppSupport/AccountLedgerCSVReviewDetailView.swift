@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor enum AccountLedgerReviewUI {
     typealias Record = [String: ConnorJSONValue]
     static func text(_ v: Record, _ k: String) -> String { AccountLedgerContract.text(v,k) }
-    static func rows(_ v: Record, _ k: String = "rows") -> [Record] { guard case let .array(a)? = v[k] else { return [] }; return a.compactMap { if case let .object(o) = $0 { return o }; return nil } }
+    nonisolated static func rows(_ v: Record, _ k: String = "rows") -> [Record] { guard case let .array(a)? = v[k] else { return [] }; return a.compactMap { if case let .object(o) = $0 { return o }; return nil } }
     static func integer(_ v: Record, _ k: String) -> Int { AccountLedgerImportDraft.integer(v,k) ?? 0 }
     static func action(_ s: String) -> String { switch s { case "include": return "保留新增"; case "skip": return "跳过"; case "link": return "关联已有流水"; default: return "待处理" } }
     static func counts(_ root: Record) -> String { guard case let .object(c)? = root["counts"] else { return "" }; return ["new","linked","skip","review","error"].map { ["new":"新增","linked":"关联","skip":"跳过","review":"待核对","error":"错误"][$0,default: $0] + " " + String(integer(c,$0)) }.joined(separator: " · ") }

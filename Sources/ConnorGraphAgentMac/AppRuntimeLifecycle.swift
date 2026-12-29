@@ -521,7 +521,7 @@ final class AppRuntimeLifecycle {
             let raw = url.absoluteString
             guard let target = AccountLedgerNotificationLink.parse(url) else { AccountLedgerNotificationInbox.shared.consume(raw); return }
             guard let ledger = graph.ledger else { if AccountLedgerNotificationInbox.shared.pendingURL != raw { AccountLedgerNotificationInbox.shared.offer(raw) }; return }
-            Task { let opened = await ledger.openNotification(target); if opened { navigate(to: .ledger) }; AccountLedgerNotificationInbox.shared.consume(raw) }
+            Task { let opened = await ledger.openNotification(target); if opened { _ = graph.shell.select(.ledger) }; AccountLedgerNotificationInbox.shared.consume(raw) }
             return
         }
         do {

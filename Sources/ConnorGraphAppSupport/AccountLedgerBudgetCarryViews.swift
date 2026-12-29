@@ -4,7 +4,9 @@ import SwiftUI
 enum CarryUI { static func reason(_ code: String) -> String { switch code {case "source_budget_missing": return "来源预算资料缺失"; case "target_budget_missing": return "目标预算资料缺失"; case "source_period_not_closed": return "来源期间尚未结束"; case "periods_not_adjacent": return "预算期间不相邻"; case "budget_scope_mismatch": return "预算范围不一致"; case "currency_mismatch": return "币种不一致"; case "source_competing_carries": return "来源同时被其他结转占用"; case "source_revision_changed": return "来源预算版本已变化"; case "target_revision_changed": return "目标预算版本已变化"; case "source_amounts_incomplete": return "来源流水仍待核对"; case "target_amounts_incomplete": return "本期流水仍待核对"; case "source_carry_unavailable": return "上期结转依据不齐备"; case "carry_conflict": return "结转关系有版本争议"; case "budget_conflict": return "预算有版本争议"; case "book_conflict": return "账本有版本争议"; case "carry_reference_changed": return "原结转引用已变化"; case "carry_identity_previously_existed": return "关系曾存在，请先核对历史"; case "target_budget_archived": return "目标预算已归档"; case "carry_missing": return "原结转关系缺失"; case "carry_calculation_unavailable": return "结转暂不可计算"; case "carry_cycle": return "结转关系形成循环"; case "target_competing_carries": return "本期存在多项结转来源"; case "category_conflict": return "支出分类有版本争议"; case "category_unavailable": return "原支出分类资料暂不可用"; case "source_budget_conflict": return "来源预算有版本争议"; case "source_currency_mismatch": return "来源币种不一致"; case "carry_budget_revision_changed": return "结转所引用的预算版本已变化"; case "carry_missing_reference": return "结转引用资料缺失"; case "carry_book_or_currency_mismatch": return "结转的账本或币种不一致"; default: return "结转资料不齐备，请核对预算与来源" } } }
 
 @MainActor @Observable final class AccountLedgerCarryDraft {
-    var source = "", action = "set", reason = ""
+    var source = ""
+    var action = "set"
+    var reason = ""
     var preview: [String: ConnorJSONValue]?
     var requests: [String: String] = [:]
     func changed() { preview = nil }
@@ -14,7 +16,8 @@ enum CarryUI { static func reason(_ code: String) -> String { switch code {case 
     @Bindable var model: AccountLedgerFeatureModel
     private let owner: String, book: String
     @State private var page: BudgetUI.Record = [:]
-    @State private var offset = 0, generation = 0
+    @State private var offset = 0
+    @State private var generation = 0
     @State private var failure: String?
     init(model: AccountLedgerFeatureModel) { self.model = model; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.listSection == "预算" }
@@ -23,7 +26,14 @@ enum CarryUI { static func reason(_ code: String) -> String { switch code {case 
             Text("结转关系 · 共 \(BudgetUI.integer(page,"totalCount")) 项（包括停用）").font(.headline)
             Text("原预算资料缺失时，仍可从这里核对历史并停用关系。")
             ForEach(Array(BudgetUI.rows(page).enumerated()),id: \.offset) { _,row in
-                Button { model.selectedBudgetID = BudgetUI.text(row,"targetBudgetId"); model.form = "budget-carry-list"; model.detailActive = true } label: { Text((row["enabled"] == .bool(true) ? "启用" : "停用") + " · " + BudgetUI.text(row,"sourceBudgetId") + " → " + BudgetUI.text(row,"targetBudgetId")).frame(maxWidth: .infinity,minHeight: BudgetUI.height,alignment: .leading) }
+                let status = row["enabled"] == .bool(true) ? "启用" : "停用"
+                let source = BudgetUI.text(row,"sourceBudgetId")
+                let target = BudgetUI.text(row,"targetBudgetId")
+                Button {
+                    model.selectedBudgetID = target
+                    model.form = "budget-carry-list"
+                    model.detailActive = true
+                } label: { Text(verbatim: "\(status) · \(source) → \(target)").frame(maxWidth: .infinity,minHeight: BudgetUI.height,alignment: .leading) }
             }
             if offset > 0 { Button { offset = max(0,offset - 20) } label: { Text("上一页结转关系").frame(minHeight: BudgetUI.height) } }
             if page["hasMore"] == .bool(true) { Button { offset += 20 } label: { Text("下一页结转关系").frame(minHeight: BudgetUI.height) } }
@@ -42,8 +52,10 @@ enum CarryUI { static func reason(_ code: String) -> String { switch code {case 
     private let owner: String, book: String, form: String
     @State private var data: BudgetUI.Record = [:]
     @State private var draft: AccountLedgerCarryDraft?
-    @State private var generation = 0, historyOffset = 0
-    @State private var busy = false, confirmation = false
+    @State private var generation = 0
+    @State private var historyOffset = 0
+    @State private var busy = false
+    @State private var confirmation = false
     @State private var failure: String?
     init(model: AccountLedgerFeatureModel,id: String) { self.model = model; self.id = id; owner = model.runtime.contextStamp; book = model.selectedBookID ?? ""; form = model.form }
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedBudgetID == id && model.section == "预算" && model.detailActive && model.form == form }
@@ -64,7 +76,13 @@ enum CarryUI { static func reason(_ code: String) -> String { switch code {case 
                 reasons(view)
                 Picker("结转动作",selection: Binding(get: { draft.action },set: { draft.action = $0; draft.changed() })) { Text("设置或调整结转").tag("set"); Text("停用原关系").tag("disable") }.frame(minHeight: BudgetUI.height)
                 if draft.action == "set" {
-                    Picker("相邻来源预算",selection: Binding(get: { draft.source },set: { draft.source = $0; draft.changed() })) { Text("请选择").tag(""); ForEach(Array(choices.enumerated()),id: \.offset) { _,row in Text(BudgetUI.text(row,"name") + " · " + BudgetUI.text(row,"fromDate") + " 至 " + BudgetUI.text(row,"toExclusive")).tag(BudgetUI.text(row,"id")) } }.frame(minHeight: BudgetUI.height)
+                    Picker("相邻来源预算",selection: Binding(get: { draft.source },set: { draft.source = $0; draft.changed() })) { Text("请选择").tag(""); ForEach(Array(choices.enumerated()),id: \.offset) { _,row in
+                let part0 = BudgetUI.text(row,"name")
+                let part1 = " · "
+                let part2 = BudgetUI.text(row,"fromDate")
+                let part3 = " 至 "
+                let part4 = BudgetUI.text(row,"toExclusive")
+                Text(verbatim: [part0, part1, part2, part3, part4].joined()).tag(BudgetUI.text(row,"id")) } }.frame(minHeight: BudgetUI.height)
                 } else { Text("保留原引用：" + BudgetUI.text(relation,"sourceBudgetId") + " → " + id + "；缺失预算时仍可明确停用。") }
                 TextField("说明（停用必填）",text: Binding(get: { draft.reason },set: { draft.reason = $0; draft.changed() })).textFieldStyle(.roundedBorder).frame(minHeight: BudgetUI.height)
                 Button { Task { await inspect(draft,offset: 0) } } label: { Text("预览本期和后继影响").frame(minHeight: BudgetUI.height) }
@@ -82,10 +100,16 @@ enum CarryUI { static func reason(_ code: String) -> String { switch code {case 
     @ViewBuilder private func previewContent(_ p: BudgetUI.Record,draft: AccountLedgerCarryDraft) -> some View {
         let source = BudgetUI.object(p,"source") ?? [:], before = BudgetUI.object(p,"before") ?? [:], after = BudgetUI.object(p,"after") ?? [:]
         Text("来源有效额度：" + BudgetUI.amount(source,"effectiveLimitMinor",currency) + "；已知费用：" + BudgetUI.amount(source,"recordedUsedMinor",currency))
-        Text("预览后本期基础额度：" + BudgetUI.amount(after,"baseLimitMinor",currency) + "；结转额度：" + BudgetUI.amount(after,"carryInMinor",currency) + "；有效额度：" + BudgetUI.amount(after,"effectiveLimitMinor",currency))
+        Text(verbatim: ["预览后本期基础额度：", BudgetUI.amount(after,"baseLimitMinor",currency), "；结转额度：", BudgetUI.amount(after,"carryInMinor",currency), "；有效额度：", BudgetUI.amount(after,"effectiveLimitMinor",currency)].joined())
         Text("目标有效额度：" + BudgetUI.amount(before,"effectiveLimitMinor",currency) + " → " + BudgetUI.amount(after,"effectiveLimitMinor",currency)).font(.headline)
         Text("影响共 \(BudgetUI.integer(p,"totalImpactCount")) 项；另有 \(BudgetUI.integer(p,"unavailableTargetCount")) 项目标资料不可用。")
-        ForEach(Array(BudgetUI.rows(p).enumerated()),id: \.offset) { _,row in Text(BudgetUI.text(row,"name") + " · " + BudgetUI.amount(BudgetUI.object(row,"before") ?? [:],"effectiveLimitMinor",currency) + " → " + BudgetUI.amount(BudgetUI.object(row,"after") ?? [:],"effectiveLimitMinor",currency)) }
+        ForEach(Array(BudgetUI.rows(p).enumerated()),id: \.offset) { _,row in
+                let part0 = BudgetUI.text(row,"name")
+                let part1 = " · "
+                let part2 = BudgetUI.amount(BudgetUI.object(row,"before") ?? [:],"effectiveLimitMinor",currency)
+                let part3 = " → "
+                let part4 = BudgetUI.amount(BudgetUI.object(row,"after") ?? [:],"effectiveLimitMinor",currency)
+                Text(verbatim: [part0, part1, part2, part3, part4].joined()) }
         let offset = BudgetUI.integer(p,"offset")
         if offset > 0 { Button { Task { await inspect(draft,offset: max(0,offset - 20)) } } label: { Text("上一页影响").frame(minHeight: BudgetUI.height) } }
         if p["hasMore"] == .bool(true) { Button { Task { await inspect(draft,offset: offset + 20) } } label: { Text("下一页影响").frame(minHeight: BudgetUI.height) } }
@@ -95,7 +119,19 @@ enum CarryUI { static func reason(_ code: String) -> String { switch code {case 
     @ViewBuilder private var historyContent: some View {
         let h = BudgetUI.object(data,"history") ?? [:]
         Text("结转修订历史 · 共 \(BudgetUI.integer(h,"totalCount")) 条").font(.headline)
-        ForEach(Array(BudgetUI.rows(h).enumerated()),id: \.offset) { _,row in Text((row["enabled"] == .bool(true) ? "启用" : "停用") + " · " + BudgetUI.text(row,"recordedAt") + "\n" + BudgetUI.text(row,"sourceBudgetId") + " → " + id + "\n" + BudgetUI.text(row,"reason") + "\n版本：" + BudgetUI.text(row,"revisionId")) }
+        ForEach(Array(BudgetUI.rows(h).enumerated()),id: \.offset) { _,row in
+                let part0 = (row["enabled"] == .bool(true) ? "启用" : "停用")
+                let part1 = " · "
+                let part2 = BudgetUI.text(row,"recordedAt")
+                let part3 = "\n"
+                let part4 = BudgetUI.text(row,"sourceBudgetId")
+                let part5 = " → "
+                let part6 = id
+                let part7 = "\n"
+                let part8 = BudgetUI.text(row,"reason")
+                let part9 = "\n版本："
+                let part10 = BudgetUI.text(row,"revisionId")
+                Text(verbatim: [part0, part1, part2, part3, part4, part5, part6, part7, part8, part9, part10].joined()) }
         if historyOffset > 0 { Button { historyOffset = max(0,historyOffset - 20) } label: { Text("较新修订").frame(minHeight: BudgetUI.height) } }
         if h["hasMore"] == .bool(true) { Button { historyOffset += 20 } label: { Text("较早修订").frame(minHeight: BudgetUI.height) } }
     }

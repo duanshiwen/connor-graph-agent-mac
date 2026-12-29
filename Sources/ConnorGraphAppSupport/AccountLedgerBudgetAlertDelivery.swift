@@ -52,9 +52,9 @@ extension AccountLedgerService {
     public func submitBudgetNotification(_ ticket: AccountLedgerBudgetNotificationAttempt,submit: @Sendable (AccountLedgerBudgetNotificationAttempt) async throws -> Void) async throws -> Bool {
         guard ticket.claim() else { return false }
         try validateBudgetNotificationAttempt(ticket)
-        try Task.checkCancellation(); let error: String; do { try await submit(ticket); error = "" } catch { error = "系统通知API未确认接收。" }
+        try Task.checkCancellation(); let deliveryError: String; do { try await submit(ticket); deliveryError = "" } catch { deliveryError = "系统通知API未确认接收。" }
         return try store.inContext(expected: ticket.context) { try store.transaction {
-            guard let old = try store.get(collection: "finance_plans",id: ticket.noticeID),alertDeliveryText(old,"revisionId") == ticket.revision,alertDeliveryText(old,"state") == "attempted" else { return false }; let state = error.isEmpty ? "submitted" : "failed",request = alertDeliveryRequest(error.isEmpty ? "submitted" : "failed",old); let value = try AccountLedgerBudgetAlertNotice.transition(old: old,state: state,request: request,recordedAt: alertDeliveryTime(),error: error); _ = try store.commitBudgetAlertNotice(value: value,requestID: request); return true
+            guard let old = try store.get(collection: "finance_plans",id: ticket.noticeID),alertDeliveryText(old,"revisionId") == ticket.revision,alertDeliveryText(old,"state") == "attempted" else { return false }; let state = deliveryError.isEmpty ? "submitted" : "failed",request = alertDeliveryRequest(deliveryError.isEmpty ? "submitted" : "failed",old); let value = try AccountLedgerBudgetAlertNotice.transition(old: old,state: state,request: request,recordedAt: alertDeliveryTime(),error: deliveryError); _ = try store.commitBudgetAlertNotice(value: value,requestID: request); return true
         } }
     }
 
