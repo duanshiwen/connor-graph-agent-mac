@@ -559,3 +559,10 @@ extension AccountLedgerStore {
         guard let row = try rows("SELECT collection,payload FROM requests WHERE owner=? AND request_id=?",[owner(),requestID]).first else { return nil }; let value = try decode(row); guard row["collection"] == "finance_plans", AccountLedgerBudgetAlert.isAlert(collection: "finance_plans",value: value) else { throw AccountLedgerError.invalid("同一请求已用于其他操作。") }; try AccountLedgerBudgetAlert.validate(collection: "finance_plans",value: value); return value
     } }
 }
+
+extension AccountLedgerStore {
+    func readBudgetAlertObservation(bookID: String,budgetID: String,deviceID: String) throws -> [String: ConnorJSONValue] { try inContext { try transaction {
+        let history = try rows("SELECT payload FROM records WHERE owner=? AND collection='finance_plans' AND id GLOB 'alertnotice_*' UNION SELECT payload FROM revisions WHERE owner=? AND collection='finance_plans' AND id GLOB 'alertnotice_*'",[owner(),owner()]).map { try decode($0) }.filter { AccountLedgerContract.text($0,"bookId") == bookID && AccountLedgerContract.text($0,"budgetId") == budgetID }
+        let result = try AccountLedgerBudgetAlertProjection.observe(carrySnapshot(bookID: bookID,targetID: budgetID),budget: budgetID,localDevice: deviceID,history: history); try validateBinding(); return result
+    } } }
+}

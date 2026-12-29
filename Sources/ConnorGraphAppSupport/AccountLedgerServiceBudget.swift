@@ -51,3 +51,7 @@ extension AccountLedgerService {
         }
     } }
 }
+
+extension AccountLedgerService {
+    public func budgetAlertObservation(bookID: String,budgetID: String) throws -> [String: ConnorJSONValue] { try store.inContext { let device = try reminderDevice(); return try store.readBudgetAlertObservation(bookID: bookID,budgetID: budgetID,deviceID: AccountLedgerContract.text(device,"deviceId")) } }
+}
