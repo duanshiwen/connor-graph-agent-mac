@@ -19,6 +19,7 @@ private struct AccountLedgerSnapshot: Sendable {
     var conflicts: [[String: ConnorJSONValue]] = []
 }
 @MainActor @Observable public final class AccountLedgerFeatureModel {
+    @ObservationIgnored public weak var contactIdentity: AppUserIdentityStore?
     @ObservationIgnored private var csvIdentityCommitRequests: [String: (basis: String,request: String)] = [:]
     func csvIdentityCommitRequest(owner: String,book: String,plan: String,basis: String) -> String { let key = owner + "|" + book + "|" + plan; if let saved = csvIdentityCommitRequests[key], saved.basis == basis { return saved.request }; let request = UUID().uuidString; csvIdentityCommitRequests[key] = (basis,request); return request }
     public let runtime: AccountLedgerRuntime

@@ -401,6 +401,10 @@ public struct ConnorBackendAPIClient: Sendable {
         try await request("sync/snapshot?afterId=\(afterID)&limit=\(limit)", token: token)
     }
 
+    func ledgerContact(token: String,body: LedgerContactRequest) async throws -> LedgerContactResponse {
+        try await request("sync/ledger-contacts",method: "POST",token: token,body: body)
+    }
+
     public func acquireL1Lease(token: String, deviceID: String) async throws -> ConnorL1Lease {
         try await request("sync/l1-lease/acquire", method: "POST", token: token, body: L1LeaseRequest(deviceId: deviceID))
     }
@@ -586,6 +590,10 @@ public actor ConnorBackendAuthenticatedSession {
 
     public func syncSnapshot(afterID: Int64) async throws -> ConnorSyncSnapshotPage {
         try await authenticated { try await api.syncSnapshot(token: $0, afterID: afterID) }
+    }
+
+    func ledgerContact(_ body: LedgerContactRequest) async throws -> LedgerContactResponse {
+        try await authenticated { try await api.ledgerContact(token: $0,body: body) }
     }
 
     public func acquireL1Lease(deviceID: String) async throws -> ConnorL1Lease {
@@ -890,6 +898,14 @@ public final class AppUserIdentityStore: ObservableObject {
     public func syncSnapshot(afterID: Int64) async throws -> ConnorSyncSnapshotPage {
         try Task.checkCancellation()
         return try await authenticatedSession.syncSnapshot(afterID: afterID)
+    }
+
+    func ledgerContact(_ body: LedgerContactRequest) async throws -> LedgerContactResponse {
+        let generation = authenticationGeneration
+        guard isDeviceSyncEnabled,currentUser?.id == body.account else { throw ConnorBackendAPIError.unauthorized }
+        let result = try await authenticatedSession.ledgerContact(body)
+        guard generation == authenticationGeneration,currentUser?.id == body.account else { throw ConnorBackendAPIError.unauthorized }
+        return result
     }
 
     public func registerSyncDevice() async throws {

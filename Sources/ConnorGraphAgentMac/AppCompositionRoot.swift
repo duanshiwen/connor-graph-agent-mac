@@ -202,6 +202,7 @@ final class AppCompositionRoot: ObservableObject {
         let ledger = try AccountLedgerRuntime.shared(paths: paths)
         ledger.setReminderDeviceID(identityStore.syncDeviceID)
         graph.ledger = AccountLedgerFeatureModel(runtime: ledger)
+        graph.ledger?.contactIdentity = identityStore
         ledgerIdentityCancellable = Publishers.CombineLatest3(identityStore.$authenticationState, identityStore.$authenticationGeneration, identityStore.$isDeletingAccount).sink { [weak self] state, generation, deleting in
             guard let self else { return }
             if case .signedIn(let user) = state {

@@ -10,6 +10,7 @@ import SwiftUI
     @State private var input = ""
     @State private var failure = ""
     @State private var busy = false
+    @State private var command = ""
     @State private var refresh = 0
     @State private var budgets: [(String,String)] = []
     @State private var loaded = false
@@ -54,6 +55,7 @@ import SwiftUI
                     }.frame(minHeight: 40)
                 }.padding(8).disabled(busy)
             }
+            LedgerContactPanel(model: model,book: book,owner: owner,command: $command)
         }
         .onAppear { if funding.count == 1,let only = funding.first { account = AccountLedgerContract.text(only,"id") } }
         .task(id: refresh) { await loadBudgets() }
@@ -62,6 +64,11 @@ import SwiftUI
 
     private func send(_ raw: String) {
         guard current,!busy,!raw.isEmpty else { return }
+        if ["今天齐了","今天都记完了","别再主动找我聊财务"].contains(raw) {
+            command = raw == "别再主动找我聊财务" ? "stop" : "done"
+            input = ""
+            return
+        }
         let chat = session ?? AccountLedgerDialogue(service: model.runtime.service,book: book,owner: owner)
         session = chat
         busy = true
