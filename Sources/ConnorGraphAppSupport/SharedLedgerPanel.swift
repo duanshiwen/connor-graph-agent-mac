@@ -12,6 +12,7 @@ struct LedgerDraftCommand: Encodable,Sendable {
     let action: String
     let id: String
     var lifetime: Int64 = 0
+    var cursor: Int64 = 0
     var sealed: LedgerDraftEnvelope?
 }
 
@@ -115,6 +116,13 @@ struct LedgerDraftPage: Decodable,Sendable {
 
     private func perform(_ action: String,_ id: String,_ expected: Card? = nil) {
         guard !locked,!working,current else { return }
+        if action != "cancel",let identity = model.contactIdentity {
+            guard case .upToDate = identity.deviceSyncStatus else {
+                result = "请先联网完成同步，再操作共享草案。"
+                identity.requestDeviceSyncPass()
+                return
+            }
+        }
         working = true
         Task {
             defer { working = false }

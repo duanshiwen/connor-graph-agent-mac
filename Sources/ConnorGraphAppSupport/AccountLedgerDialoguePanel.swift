@@ -61,6 +61,7 @@ import SwiftUI
             }
             SharedLedgerPanel(model: model,owner: owner,book: book,session: session,
                 token: reply?.transferable == true ? reply?.token : nil,locked: busy || !input.isEmpty) { reply = nil }
+                .id(owner+"|"+book)
             LedgerContactPanel(model: model,book: book,owner: owner,command: $command)
         }
         .onAppear { if funding.count == 1,let only = funding.first { account = AccountLedgerContract.text(only,"id") } }

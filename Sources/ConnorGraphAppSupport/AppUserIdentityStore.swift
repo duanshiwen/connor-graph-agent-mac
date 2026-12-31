@@ -911,7 +911,13 @@ public final class AppUserIdentityStore: ObservableObject {
     func sharedLedgerPage(_ body: LedgerDraftCommand) async throws -> LedgerDraftPage {
         let generation = authenticationGeneration
         guard isDeviceSyncEnabled,currentUser?.id == body.account else { throw ConnorBackendAPIError.unauthorized }
-        let response = try await authenticatedSession.ledgerDrafts(body)
+        var command = body
+        if body.action == "confirm" {
+            guard case .upToDate = deviceSyncStatus else { throw CancellationError() }
+            let user = AccountSyncScope.key(server: baseURL.absoluteString,userID: String(body.account))
+            command.cursor = Int64(syncDefaults.integer(forKey: "ConnorAccountSyncCursor.\(user)"))
+        }
+        let response = try await authenticatedSession.ledgerDrafts(command)
         guard generation == authenticationGeneration,isDeviceSyncEnabled,currentUser?.id == body.account else { throw ConnorBackendAPIError.unauthorized }
         if body.action != "list",response.drafts.contains(where: { $0.status == "posted" }) { requestDeviceSyncPass() }
         return response
