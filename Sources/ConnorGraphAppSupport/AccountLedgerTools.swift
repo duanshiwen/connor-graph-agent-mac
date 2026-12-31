@@ -33,12 +33,12 @@ public struct AccountLedgerQueryTool: AgentTool {
             case "budget_alert_observation": value = .object(try service.budgetAlertObservation(bookID: bookID ?? "",budgetID: id))
             case "budget_alert_setting": value = .object(try service.budgetAlertSetting(bookID: bookID ?? "",budgetID: id))
             case "budget_alert_settings":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 func alertPage(_ key: String,_ fallback: Int) throws -> Int { guard let raw = root[key] else { return fallback }; guard case let .number(n) = raw,let number = Int(exactly: n) else { throw AgentToolError.invalidArguments("分页须为整数。") }; return number }
                 let include: Bool; if let raw = root["includeDisabled"] { guard case let .bool(flag) = raw else { throw AgentToolError.invalidArguments("includeDisabled须为布尔值。") }; include = flag } else { include = false }
                 value = .object(try service.budgetAlertSettings(bookID: bookID ?? "",includeDisabled: include,offset: alertPage("offset",0),limit: alertPage("limit",100)))
             case "budget_carry", "budget_carry_relations", "budget_carry_history", "preview_budget_carry":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 func carryPage(_ key: String,_ fallback: Int) throws -> Int { guard let raw = root[key] else { return fallback }; guard case let .number(n) = raw, let value = Int(exactly: n) else { throw AgentToolError.invalidArguments("结转分页须为整数。") }; return value }
                 let offset = try carryPage("offset",0), limit = try carryPage("limit",100)
                 switch arguments.string("action") {
@@ -52,13 +52,13 @@ public struct AccountLedgerQueryTool: AgentTool {
             case "savings_allocation": value = .object(try service.savingsAllocation(bookID: bookID ?? "",accountID: occurrenceText(arguments,"accountId")))
             case "preview_savings_allocation": value = .object(try service.previewSavingsAllocation(bookID: bookID ?? "",accountID: occurrenceText(arguments,"accountId"),action: occurrenceText(arguments,"allocationAction"),reconciliationID: occurrenceText(arguments,"reconciliationId"),reconciliationRevisionID: occurrenceText(arguments,"reconciliationRevisionId"),members: allocationMembers(arguments),reason: occurrenceText(arguments,"reason")))
             case "savings_goals":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 func goalPage(_ key: String,_ fallback: Int) throws -> Int { guard let value = root[key] else { return fallback }; guard case let .number(n) = value,let integer = Int(exactly: n) else { throw AgentToolError.invalidArguments("分页须为整数。") }; return integer }
                 let includeEnded: Bool
                 if let raw = root["includeEnded"] { guard case let .bool(value) = raw else { throw AgentToolError.invalidArguments("includeEnded须为布尔值。") }; includeEnded = value } else { includeEnded = false }
                 value = .object(try service.savingsGoals(bookID: bookID ?? "",includeEnded: includeEnded,accountID: arguments.string("accountId") ?? "",offset: goalPage("offset",0),limit: goalPage("limit",100)))
             case "schedule_notices":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 func noticePage(_ key: String,_ fallback: Int) throws -> Int { guard let value = root[key] else { return fallback }; guard case let .number(n) = value, let integer = Int(exactly: n) else { throw AgentToolError.invalidArguments("分页须为整数。") }; return integer }
                 value = .object(try service.scheduleNotices(bookID: bookID ?? "",scheduleID: id,offset: noticePage("offset",0),limit: noticePage("limit",100)))
             case "schedule_reminder": value = .object(try service.scheduleReminderSetting(bookID: bookID ?? "",scheduleID: id))
@@ -67,12 +67,12 @@ public struct AccountLedgerQueryTool: AgentTool {
             case "conflicts": value = .array(try service.store.conflicts(bookID: bookID).map(ConnorJSONValue.object))
             case "history": value = .array(try service.store.history(collection: collection, id: id).map(ConnorJSONValue.object))
             case "preview_csv_identity_mapping":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 guard case let .object(mapping)? = root["identityMapping"] else { throw AgentToolError.invalidArguments("缺少来源身份映射。") }
                 func page(_ key: String, _ fallback: Int) throws -> Int { guard let value = root[key] else { return fallback }; guard case let .number(n) = value, let integer = Int(exactly: n) else { throw AgentToolError.invalidArguments("预览分页须为整数。") }; return integer }
                 value = .object(try service.previewCSVIdentityMapping(bookID: bookID ?? "",reviewID: id,mapping: mapping,offset: page("offset",0),limit: page("limit",100)))
             case "external_identity":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 guard case let .object(identity)? = root["identity"] else { throw AgentToolError.invalidArguments("请提供四字段来源身份。") }
                 value = .object(try service.lookupExternalIdentity(bookID: bookID ?? "",identity: identity))
             case "preview_csv_withdrawal_state":
@@ -80,11 +80,11 @@ public struct AccountLedgerQueryTool: AgentTool {
             case "schedule_occurrence", "schedules", "schedule_preview", "budgets", "budget_preview", "preview_csv_identity_commit", "csv_identity_plan", "import_draft", "preview_csv_mapping", "csv_review", "preview_csv_commit", "csv_batch", "preview_csv_withdrawal", "csv_withdrawal":
                 func number(_ key: String, _ fallback: Int) throws -> Int {
                     guard let item = arguments.values[key] else { return fallback }
-                    let data = try JSONEncoder().encode(item); let value = try JSONDecoder().decode(ConnorJSONValue.self,from: data)
+                    let value = ledgerJSON(item)
                     guard case let .number(n) = value, let result = Int(exactly: n) else { throw AgentToolError.invalidArguments("预览分页须为整数。") }; return result
                 }
                 if arguments.string("action") == "schedule_occurrence" { value = .object(try service.scheduleOccurrence(bookID: bookID ?? "",scheduleID: id,date: arguments.string("date") ?? "")) } else if arguments.string("action") == "schedules" { let flag = arguments.values["includeEnded"]; let include: Bool; if flag == nil { include = false } else if let parsed = arguments.bool("includeEnded") { include = parsed } else { throw AgentToolError.invalidArguments("includeEnded须为布尔值。") }; value = .object(try service.schedules(bookID: bookID ?? "",includeEnded: include,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "schedule_preview" { value = .object(try service.schedulePreview(bookID: bookID ?? "",id: id,from: arguments.string("from") ?? "",to: arguments.string("toExclusive") ?? "",offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "budgets" { let flag = arguments.values["includeArchived"]; let include: Bool; if flag == nil { include = false } else if let parsed = arguments.bool("includeArchived") { include = parsed } else { throw AgentToolError.invalidArguments("includeArchived须为布尔值。") }; value = .object(try service.budgets(bookID: bookID ?? "",includeArchived: include,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "budget_preview" { value = .object(try service.budgetPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_identity_commit" { value = .object(try service.previewCSVIdentityCommit(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "csv_identity_plan" { value = .object(try service.csvIdentityPlanView(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "csv_withdrawal" { value = .object(try service.csvWithdrawalView(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_withdrawal" { value = .object(try service.previewCSVWithdrawal(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "csv_batch" { value = .object(try service.csvBatchPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_commit" { value = .object(try service.previewCSVCommit(bookID: bookID ?? "",reviewID: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "csv_review" { value = .object(try service.csvReviewPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) } else if arguments.string("action") == "preview_csv_mapping" {
-                    let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                    let root = arguments.values.mapValues(ledgerJSON)
                     guard case let .object(mapping)? = root["mapping"] else { throw AgentToolError.invalidArguments("缺少字段映射。") }
                     value = .object(try service.previewCSVMapping(bookID: bookID ?? "",id: id,mapping: mapping,offset: number("offset",0),limit: number("limit",100)))
                 } else { value = .object(try service.importDraftPreview(bookID: bookID ?? "",id: id,offset: number("offset",0),limit: number("limit",100))) }
@@ -141,11 +141,11 @@ public struct AccountLedgerWriteTool: AgentTool {
             case "set_budget_archived": guard let archived = arguments.bool("archived") else { throw AgentToolError.invalidArguments("请提供明确的归档状态。") }; value = try service.setBudgetArchived(bookID: text("bookId"),id: text("id"),archived: archived,expectedRevisionID: text("expectedRevisionId"),requestID: request)
             case "commit_csv_identity_plan": value = try service.commitCSVIdentityPlan(bookID: text("bookId"),id: text("id"),expectedBasis: text("expectedBasis"),requestID: request)
             case "save_csv_identity_plan":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 guard case let .object(mapping)? = root["identityMapping"] else { throw AgentToolError.invalidArguments("缺少来源身份映射。") }
                 value = try service.saveCSVIdentityPlan(bookID: text("bookId"),reviewID: text("id"),mapping: mapping,expectedBasis: text("expectedBasis"),requestID: request)
             case "bind_external_identity":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 guard case let .object(identity)? = root["identity"] else { throw AgentToolError.invalidArguments("请提供四字段来源身份。") }
                 value = try service.bindExternalIdentity(bookID: text("bookId"),identity: identity,transactionID: text("id"),expectedRevisionID: text("expectedRevisionId"),reason: text("reason"),requestID: request)
             case "withdraw_csv_batch": value = try service.withdrawCSVBatch(bookID: text("bookId"),sourceID: text("id"),expectedBasis: text("expectedBasis"),reason: text("reason"),requestID: request)
@@ -153,7 +153,7 @@ public struct AccountLedgerWriteTool: AgentTool {
                 guard let active = arguments.bool("active") else { throw AgentToolError.invalidArguments("请提供明确的目标状态。") }; value = try service.setCSVWithdrawalActive(bookID: text("bookId"),id: text("id"),active: active,expectedRevisionID: text("expectedRevisionId"),expectedBasis: text("expectedBasis"),reason: text("reason"),requestID: request)
             case "commit_csv_review": value = try service.commitCSVReview(bookID: text("bookId"),reviewID: text("id"),expectedBasis: text("expectedBasis"),requestID: request)
             case "save_csv_review":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self,from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 guard case let .object(mapping)? = root["mapping"] else { throw AgentToolError.invalidArguments("缺少字段映射。") }
                 let decisions: [ConnorJSONValue]; if let item = root["decisions"] { guard case let .array(values) = item else { throw AgentToolError.invalidArguments("核对决定须为数组。") }; decisions = values } else { decisions = [] }
                 let review = try service.saveCSVReview(bookID: text("bookId"),draftID: text("id"),mapping: mapping,expectedBasis: text("expectedBasis"),decisions: decisions,requestID: request)
@@ -174,7 +174,7 @@ public struct AccountLedgerWriteTool: AgentTool {
                 guard let archived = arguments.bool("archived") else { throw AgentToolError.invalidArguments("缺少归档状态。") }; value = try service.setAccountArchived(bookID: text("bookId"),accountID: text("id"),archived: archived,expectedRevision: text("expectedRevisionId"),requestID: request)
             case "record": value = try service.record(bookID: text("bookId"), kind: text("kind"), amount: text("amount"), from: text("fromAccountId"), to: text("toAccountId"), date: text("date"), note: text("note"), requestID: request, originalID: arguments.string("originalTransactionId"))
             case "amend":
-                let root = try JSONDecoder().decode([String: ConnorJSONValue].self, from: JSONEncoder().encode(arguments.values))
+                let root = arguments.values.mapValues(ledgerJSON)
                 guard case var .object(transaction)? = root["transaction"], let prior = try service.store.get(collection: "finance_transactions", id: AccountLedgerContract.text(transaction, "id")), AccountLedgerContract.text(prior, "bookId") == AccountLedgerContract.text(transaction, "bookId"), !["opening","adjustment"].contains(AccountLedgerContract.text(prior, "kind")) else { throw AgentToolError.invalidArguments("找不到可更正的流水。") }
                 transaction["parentRevisionId"] = .string(text("expectedRevisionId")); transaction["revisionId"] = .string("rev_" + SHA256.hash(data: Data(request.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())
                 try service.submit(transaction, requestID: request); value = transaction
@@ -192,11 +192,23 @@ public struct AccountLedgerWriteTool: AgentTool {
 }
 
 private func scheduleInteger(_ arguments: AgentToolArguments,_ key: String) throws -> Int {
-    guard let input = arguments.values[key] else { throw AgentToolError.invalidArguments("周期字段须为明确整数。") }; let value = try JSONDecoder().decode(ConnorJSONValue.self,from: JSONEncoder().encode(input)); guard case let .number(n) = value, let result = Int(exactly: n) else { throw AgentToolError.invalidArguments("周期字段须为明确整数。") }; return result
+    guard let input = arguments.values[key] else { throw AgentToolError.invalidArguments("周期字段须为明确整数。") }; let value = ledgerJSON(input); guard case let .number(n) = value, let result = Int(exactly: n) else { throw AgentToolError.invalidArguments("周期字段须为明确整数。") }; return result
 }
 
 private func occurrenceText(_ arguments: AgentToolArguments,_ key: String) throws -> String { guard let value = arguments.string(key) else { throw AgentToolError.invalidArguments("发生项字段须为明确文本。") }; return value }
-private func allocationMembers(_ arguments: AgentToolArguments) throws -> [[String: ConnorJSONValue]] { guard let input = arguments.values["members"] else { throw AgentToolError.invalidArguments("请明确提供完整members清单。") }; let v = try JSONDecoder().decode(ConnorJSONValue.self,from: JSONEncoder().encode(input)); guard case let .array(rows) = v,rows.count <= 1000 else { throw AgentToolError.invalidArguments("分配成员须为至多1000项数组。") }; return try rows.map { guard case let .object(row) = $0 else { throw AgentToolError.invalidArguments("分配成员须为对象。") }; return row } }
-private func occurrenceLinks(_ arguments: AgentToolArguments) throws -> [ConnorJSONValue] { guard let input = arguments.values["links"] else { throw AgentToolError.invalidArguments("请明确提供links数组。") }; let v = try JSONDecoder().decode(ConnorJSONValue.self,from: JSONEncoder().encode(input)); guard case let .array(rows) = v else { throw AgentToolError.invalidArguments("请明确提供links数组。") }; return rows }
+private func allocationMembers(_ arguments: AgentToolArguments) throws -> [[String: ConnorJSONValue]] { guard let input = arguments.values["members"] else { throw AgentToolError.invalidArguments("请明确提供完整members清单。") }; let v = ledgerJSON(input); guard case let .array(rows) = v,rows.count <= 1000 else { throw AgentToolError.invalidArguments("分配成员须为至多1000项数组。") }; return try rows.map { guard case let .object(row) = $0 else { throw AgentToolError.invalidArguments("分配成员须为对象。") }; return row } }
+private func occurrenceLinks(_ arguments: AgentToolArguments) throws -> [ConnorJSONValue] { guard let input = arguments.values["links"] else { throw AgentToolError.invalidArguments("请明确提供links数组。") }; let v = ledgerJSON(input); guard case let .array(rows) = v else { throw AgentToolError.invalidArguments("请明确提供links数组。") }; return rows }
 
-private func alertPoints(_ arguments: AgentToolArguments) throws -> [Int] { guard let raw = arguments.values["thresholdBasisPoints"] else { throw AgentToolError.invalidArguments("请明确提供阈值数组。") }; let value = try JSONDecoder().decode(ConnorJSONValue.self,from: JSONEncoder().encode(raw)); guard case let .array(rows) = value,(1...12).contains(rows.count) else { throw AgentToolError.invalidArguments("阈值须为1至12项数组。") }; return try rows.map { guard case let .number(n) = $0,let number = Int(exactly: n) else { throw AgentToolError.invalidArguments("阈值须为明确整数。") }; return number } }
+private func alertPoints(_ arguments: AgentToolArguments) throws -> [Int] { guard let raw = arguments.values["thresholdBasisPoints"] else { throw AgentToolError.invalidArguments("请明确提供阈值数组。") }; let value = ledgerJSON(raw); guard case let .array(rows) = value,(1...12).contains(rows.count) else { throw AgentToolError.invalidArguments("阈值须为1至12项数组。") }; return try rows.map { guard case let .number(n) = $0,let number = Int(exactly: n) else { throw AgentToolError.invalidArguments("阈值须为明确整数。") }; return number } }
+
+private func ledgerJSON(_ value: SendableJSONValue) -> ConnorJSONValue {
+    switch value {
+    case .string(let s): .string(s)
+    case .int(let i): .number(Double(i))
+    case .double(let n): .number(n)
+    case .bool(let b): .bool(b)
+    case .object(let o): .object(o.mapValues(ledgerJSON))
+    case .array(let a): .array(a.map(ledgerJSON))
+    case .null: .null
+    }
+}

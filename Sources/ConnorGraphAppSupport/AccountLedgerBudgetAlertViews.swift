@@ -26,7 +26,8 @@ private enum AlertUI {
     @Bindable var model: AccountLedgerFeatureModel
     private let owner: String,book: String
     @State private var page: BudgetUI.Record = [:]
-    @State private var offset = 0,generation = 0
+    @State private var offset = 0
+    @State private var generation = 0
     @State private var failure: String?
     init(model: AccountLedgerFeatureModel) { self.model = model; owner = model.runtime.contextStamp; book = model.selectedBookID ?? "" }
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.listSection == "预算" }
@@ -50,8 +51,10 @@ private enum AlertUI {
     private let owner: String,book: String,form: String
     @State private var data: BudgetUI.Record = [:]
     @State private var draft: AccountLedgerAlertDraft?
-    @State private var generation = 0,historyOffset = 0
-    @State private var busy = false,confirmation = false
+    @State private var generation = 0
+    @State private var historyOffset = 0
+    @State private var busy = false
+    @State private var confirmation = false
     @State private var failure: String?
     init(model: AccountLedgerFeatureModel,id: String) { self.model = model; self.id = id; owner = model.runtime.contextStamp; book = model.selectedBookID ?? ""; form = model.form }
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book && model.selectedBudgetID == id && model.section == "预算" && model.detailActive && model.form == form }
@@ -89,7 +92,13 @@ private enum AlertUI {
     @ViewBuilder private var historyContent: some View {
         let rows = BudgetUI.rows(data,"history")
         Text("设置修订历史 · 共 \(rows.count) 条").font(.headline)
-        ForEach(Array(rows.dropFirst(historyOffset).prefix(20).enumerated()),id: \.offset) { _,row in Text((row["enabled"] == .bool(true) ? "启用" : "停用") + " · 阈值 " + AlertUI.percentText(row["thresholdBasisPoints"]) + "%\n归属设备：" + BudgetUI.text(row,"deviceId") + "\n版本：" + BudgetUI.text(row,"revisionId")) }
+        ForEach(Array(rows.dropFirst(historyOffset).prefix(20).enumerated()),id: \.offset) { _, row in
+            let status = row["enabled"] == .bool(true) ? "启用" : "停用"
+            let points = AlertUI.percentText(row["thresholdBasisPoints"])
+            let device = BudgetUI.text(row,"deviceId")
+            let revision = BudgetUI.text(row,"revisionId")
+            Text(verbatim: "\(status) · 阈值 \(points)%\n归属设备：\(device)\n版本：\(revision)")
+        }
         if historyOffset > 0 { Button { historyOffset = max(0,historyOffset - 20) } label: { Text("较新修订").frame(minHeight: BudgetUI.height) } }
         if historyOffset + 20 < rows.count { Button { historyOffset += 20 } label: { Text("较早修订").frame(minHeight: BudgetUI.height) } }
     }

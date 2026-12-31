@@ -397,6 +397,7 @@ struct AppShellView: View {
                             workspaceEntry(.scheduledTasks, "定时任务", "clock")
                             workspaceEntry(.interactiveWeb, "互动网页", "globe")
                             workspaceEntry(.miniApps, "小程序", "square.grid.2x2")
+                            workspaceEntry(.ledger, "财务", "wallet.pass")
                             workspaceEntry(.llmSettings, "设置", "gearshape")
                         }
                     }
