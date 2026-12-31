@@ -344,12 +344,23 @@ actor AccountLedgerDialogue {
     }
 
     private func confirm(_ token: String?,duplicate: Bool) throws -> Reply {
-        if let receipt,receipt.0 == token { return receipt.1 }
+        if let receipt,token == nil || receipt.0 == token { return receipt.1 }
         guard let d = current,d.token == token,d.valid else { throw AccountLedgerError.invalid("草案已变更或过期，请重新预览。") }
         guard d.similar.isEmpty || duplicate else { throw AccountLedgerError.invalid("请先核对同金额支出。") }
         var ids: [String] = []
         var alertBudget = ""
         try service.store.transaction {
+            let saved = try d.lines.indices.compactMap { i in
+                try service.store.dialogueReceipt(requestID: d.original == nil ? d.token+"_"+String(i) : d.token)
+            }
+            if !saved.isEmpty {
+                guard saved.count == d.lines.count,saved.allSatisfy({ field($0,"bookId") == book })
+                else { throw AccountLedgerError.invalid("回执不完整，请核对流水。") }
+                if d.account != nil { ids = saved.map { field($0,"id") } }
+                if let original = d.original,!ids.contains(field(original,"id")) { ids.append(field(original,"id")) }
+                if d.alert,let first = saved.first { alertBudget = field(first,"id") }
+                return
+            }
             guard try service.store.get(collection: "finance_books",id: book) == d.root else { throw AccountLedgerError.invalid("账本已变化。") }
             for row in d.lines.map(\.category) + d.lines.compactMap(\.payment) + [d.account].compactMap({ $0 }) {
                 guard try service.store.get(collection: "finance_accounts",id: field(row,"id")) == row else { throw AccountLedgerError.invalid("账户或分类有变化，请重新预览。") }
