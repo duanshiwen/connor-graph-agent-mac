@@ -94,10 +94,10 @@ actor AccountLedgerDialogue {
         self.book = book
         self.owner = owner
     }
-    private func similar(_ date: String,_ lines: [Line]) throws -> Set<String> {
+    private func similar(_ date: String,_ lines: [Line],_ kind: String = "expense") throws -> Set<String> {
         let rows = try service.store.list(collection: "finance_transactions",bookID: book)
         return Set(rows.compactMap { row -> String? in
-            guard field(row,"businessDate") == date,field(row,"kind") == "expense",row["voided"] != .bool(true),
+            guard field(row,"businessDate") == date,field(row,"kind") == kind,row["voided"] != .bool(true),
                   case .array(let entries)? = row["entries"] else { return nil }
             for case .object(let e) in entries where lines.contains(where: { $0.minor == field(e,"amountMinor") }) {
                 return field(row,"id")
@@ -240,12 +240,55 @@ actor AccountLedgerDialogue {
         return Reply(text: text,token: draft.token)
     }
 
+    private func movement(_ raw: String,_ root: Row,_ date: String,_ account: String) throws -> Reply? {
+        if raw.hasPrefix("信用卡还了") || raw.hasPrefix("信用卡还款") {
+            return Reply(text: "从哪个账户还的本金？请说「银行卡还款2000到信用卡」，手续费另记。")
+        }
+        let move = captures(#"(?:从)?([一-龥A-Za-z0-9]+?)(转|转了|还款|还了)\s*([0-9]+(?:\.[0-9]{1,2})?)元?到([一-龥A-Za-z0-9]+)"#,raw)
+        let income = captures(#"(工资|收入|奖金|其他收入)\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,raw)
+        guard move != nil || income != nil else { return nil }
+        let available = try service.store.list(collection: "finance_accounts",bookID: book).filter {
+            $0["archived"] != .bool(true) && field($0,"id") != book+"_receivable"
+        }
+        let funds = available.filter { ["asset","liability"].contains(field($0,"accountType")) }
+        let sources: [Row],targets: [Row],kind: String,label: String,amount: String
+        if let income {
+            kind = "income"
+            label = income[0]
+            amount = income[1]
+            let categories = available.filter { field($0,"accountType") == "income" }
+            let exact = categories.filter { field($0,"name") == label }
+            sources = exact.isEmpty ? categories.filter { field($0,"id") == book+"_income" } : exact
+            targets = funds.filter { field($0,"id") == account }
+        } else if let move {
+            kind = move[1].hasPrefix("还") ? "repayment" : "transfer"
+            label = kind == "repayment" ? "还款本金" : "本人账户转账"
+            amount = move[2]
+            sources = funds.filter { field($0,"name") == move[0] }
+            targets = funds.filter { field($0,"name") == move[3] }
+        } else { return nil }
+        guard sources.count == 1,targets.count == 1,let source = sources.first,let target = targets.first,source != target
+        else { throw AccountLedgerError.invalid("请明确两个不同的账本账户，收入请选择到账账户。") }
+        guard kind != "repayment" || (field(source,"accountType") == "asset" && field(target,"accountType") == "liability")
+        else { throw AccountLedgerError.invalid("还款本金需要资金账户和信用卡负债账户。") }
+        let currency = field(root,"currency")
+        let line = Line(item: LedgerSpending(label: label,amount: amount),category: target,minor: try AccountLedgerContract.parseAmount(amount,currency: currency))
+        let matches = try similar(date,[line],kind)
+        var draft = Draft(root: root,account: source,date: date,lines: [line],similar: matches)
+        draft.action = kind
+        current = draft
+        var text = [field(root,"name"),date,label+" "+amount+" "+currency].joined(separator: " · ")
+        text += "\n"+field(source,"name")+" → "+field(target,"name")+" · 只记账，不发起付款。不计入净支出。"
+        if !matches.isEmpty { text += "\n当天有同额记录，请核对后回复「确实两笔」。" }
+        return Reply(text: text,token: draft.token)
+    }
+
     func respond(_ input: String,account: String,token: String?) throws -> Reply {
         try service.store.inContext(expected: owner) {
             var raw = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "。")))
+            if ["确认","好","可以","对","确实两笔"].contains(raw) { return try confirm(token,duplicate: raw == "确实两笔") }
             let yesterday = raw.hasPrefix("昨晚") || raw.hasPrefix("昨天")
             if yesterday || raw.hasPrefix("今天") { raw = String(raw.dropFirst(2)) }
-            if ["确认","好","可以","对","确实两笔"].contains(raw) { return try confirm(token,duplicate: raw == "确实两笔") }
             let old = current
             let last = receipt?.1.ids ?? []
             current = nil
@@ -262,6 +305,7 @@ actor AccountLedgerDialogue {
             calendar.timeZone = zone
             let now = Date()
             var date = formatter.string(from: yesterday ? (calendar.date(byAdding: .day,value: -1,to: now) ?? now) : now)
+            if let reply = try movement(raw,root,date,account) { return reply }
             if !yesterday,let old,old.valid,old.original == nil,old.account != nil,
                ["改为","改成","先别记","换成","不记了"].contains(where: { raw.contains($0) }) { date = old.date }
             if let change = captures(#"(?:刚才那顿)?(更正|撤销|分摊收回|朋友转我|退款)(刚才那笔|刚才|第[一二三四五六七八九]笔|[一-龥]*?)(?:改为|改成|为)?\s*([0-9]+(?:\.[0-9]{1,2})?)?元?了?"#,raw) {
@@ -287,7 +331,7 @@ actor AccountLedgerDialogue {
             let alert = raw.hasSuffix(suffix) || prior?.alert == true
             let source = prior?.lines.first.map { $0.item.label+"预算"+$0.item.amount } ?? (raw.hasSuffix(suffix) ? String(raw.dropLast(suffix.count)) : raw)
             let budget = captures(#"(?:这个月|本月)?([一-龥]{1,12}?)(?:预算|控制在)\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,source)
-            let previous = old.flatMap { $0.valid && $0.original == nil && $0.date == date && $0.account != nil ? $0.lines.map(\.item) : nil } ?? []
+            let previous = old.flatMap { $0.valid && $0.original == nil && $0.action.isEmpty && $0.date == date && $0.account != nil ? $0.lines.map(\.item) : nil } ?? []
             var items = try budget.map { [LedgerSpending(label: $0[0],amount: $0[1])] } ?? LedgerSpending.parse(raw,previous: previous)
             if let extra,let base = prior?.lines.first {
                 if raw.contains("划出") {
@@ -390,12 +434,13 @@ actor AccountLedgerDialogue {
                 ids.append(id)
                 return
             }
-            if d.account != nil,try similar(d.date,d.lines) != d.similar { throw AccountLedgerError.invalid("流水有变化，请重新预览。") }
+            let kind = d.action.isEmpty ? "expense" : d.action
+            if d.account != nil,try similar(d.date,d.lines,kind) != d.similar { throw AccountLedgerError.invalid("流水有变化，请重新预览。") }
             for (i,line) in d.lines.enumerated() {
                 let request = d.token+"_"+String(i)
                 let category = field(line.category,"id")
                 if let funding = d.account {
-                    let tx = try service.record(bookID: book,kind: "expense",amount: line.item.amount,from: field(line.payment ?? funding,"id"),to: category,date: d.date,note: line.item.label,requestID: request)
+                    let tx = try service.record(bookID: book,kind: kind,amount: line.item.amount,from: field(line.payment ?? funding,"id"),to: category,date: d.date,note: line.item.label,requestID: request)
                     ids.append(field(tx,"id"))
                 } else {
                     let (first,end) = month(d.date)
