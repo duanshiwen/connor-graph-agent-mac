@@ -76,6 +76,7 @@ actor AccountLedgerDialogue {
         var impact = ""
         var linked: [Row] = []
         var plan: Row? = nil
+        var remaining = ""
         var valid: Bool { created.duration(to: .now) < .seconds(900) }
     }
     private var current: Draft?
@@ -206,6 +207,35 @@ actor AccountLedgerDialogue {
         return Reply(text: text,token: draft.token)
     }
 
+    private func adjust(_ parts: [String],_ root: Row,_ date: String) throws -> Reply {
+        let (first,end) = month(date)
+        let currency = field(root,"currency")
+        let name = Self.names[parts[1]] ?? parts[1]
+        let categories = try service.store.list(collection: "finance_accounts",bookID: book).filter {
+            field($0,"name") == name && field($0,"accountType") == "expense" && $0["archived"] != .bool(true)
+        }
+        guard categories.count == 1,let category = categories.first else { throw AccountLedgerError.invalid("请指定本月已有预算的分类。") }
+        let plans = try monthlyPlans(first,end,field(category,"id"))
+        guard plans.count == 1,let plan = plans.first else { throw AccountLedgerError.invalid("没有唯一匹配的当月预算，请核对预算列表。") }
+        let view = try service.budgetPreview(bookID: book,id: field(plan,"id"),limit: 1)
+        let remaining = try AccountLedgerContract.minor(field(view,"remainingMinor"))
+        let before = try AccountLedgerContract.minor(field(plan,"limitMinor"))
+        let value = try AccountLedgerContract.minor(AccountLedgerContract.parseAmount(parts[3],currency: currency))
+        let after = ["增加","多加"].contains(parts[2]) ? before+value : value
+        let minor = NSDecimalNumber(decimal: after).stringValue
+        _ = try AccountLedgerContract.minor(minor)
+        var text = [field(root,"name"),first,name,currency].joined(separator: " · ")
+        text += "\n基础额度 "+ledgerMoney(field(plan,"limitMinor"),currency)+" → "+ledgerMoney(minor,currency)
+        text += "\n剩余额度 "+ledgerMoney(field(view,"remainingMinor"),currency)+" → "+ledgerMoney(NSDecimalNumber(decimal: remaining+after-before).stringValue,currency)
+        if !parts[0].isEmpty { return Reply(text: "仅试算，未保存。\n"+text) }
+        let line = Line(item: LedgerSpending(label: name,amount: parts[3]),category: category,minor: minor)
+        var draft = Draft(root: root,account: nil,date: date,lines: [line],similar: [])
+        draft.plan = plan
+        draft.remaining = field(view,"remainingMinor")
+        current = draft
+        return Reply(text: text,token: draft.token)
+    }
+
     func respond(_ input: String,account: String,token: String?) throws -> Reply {
         try service.store.inContext(expected: owner) {
             var raw = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "。")))
@@ -236,6 +266,12 @@ actor AccountLedgerDialogue {
             let (first,end) = month(date)
             if let query = captures(#"(?:这月|这个月|本月)?([一-龥]*?)(?:还能花多少|还剩多少)[？?]?"#,raw) {
                 return try remaining(first,end,query[0],currency)
+            }
+            if raw.hasPrefix("多加") || raw.hasPrefix("加") || raw.hasPrefix("上月") {
+                return Reply(text: "想改哪个月的哪项预算？例如「本月餐饮预算多加200」。")
+            }
+            if let parts = captures(#"(试算)?(?:本月|这个月)?([一-龥]+?)预算(多加|增加|改成|改为|增至)\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,raw) {
+                return try adjust(parts,root,date)
             }
             if ["这个月花了多少","本月支出","查账"].contains(raw) {
                 let summary = try service.summary(bookID: book,from: first,toExclusive: end)
@@ -328,6 +364,14 @@ actor AccountLedgerDialogue {
                     ids.append(field(tx,"id"))
                 } else {
                     let (first,end) = month(d.date)
+                    if let plan = d.plan {
+                        let id = field(plan,"id")
+                        let view = try service.budgetPreview(bookID: book,id: id,limit: 1)
+                        guard try monthlyPlans(first,end,category) == [plan],field(view,"remainingMinor") == d.remaining
+                        else { throw AccountLedgerError.invalid("预算依据变化，请重新预览。") }
+                        _ = try service.updateBudget(bookID: book,id: id,name: field(plan,"name"),categoryID: category,from: first,toExclusive: end,limitMinor: line.minor,expectedRevisionID: field(plan,"revisionId"),requestID: request)
+                        continue
+                    }
                     guard try monthlyPlans(first,end,category).isEmpty else { throw AccountLedgerError.invalid("当月预算已变化，请重新核对。") }
                     _ = try service.createBudget(bookID: book,name: field(line.category,"name"),currency: field(d.root,"currency"),categoryID: category,from: first,toExclusive: end,limitMinor: line.minor,requestID: request)
                 }
