@@ -43,6 +43,18 @@ struct LedgerContactResponse: Decodable, Sendable {
     let granted: Bool
 }
 
+extension AccountLedgerFeatureModel {
+    public func contactInbox() async throws -> (book: String,count: Int)? {
+        let owner = runtime.contextStamp
+        guard let identity = contactIdentity,let account = identity.currentUser?.id,case .upToDate = identity.deviceSyncStatus else { return nil }
+        let result = try await identity.ledgerContact(LedgerContactRequest(account: account,action: "status",book: "",zone: "",version: 0))
+        guard runtime.contextStamp == owner,!result.messages.isEmpty,books.contains(where: {
+            AccountLedgerContract.text($0,"id") == result.state.book && $0["archived"] != .bool(true)
+        }) else { return nil }
+        return (result.state.book,result.messages.count)
+    }
+}
+
 @MainActor struct LedgerContactPanel: View {
     let model: AccountLedgerFeatureModel
     let book: String

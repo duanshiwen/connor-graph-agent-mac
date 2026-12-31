@@ -13,6 +13,7 @@ struct CraftPrimarySidebarView: View {
     var sendCommand: (AppCommand) -> Void
     @Environment(\.openWindow) private var openWindow
     @State private var sessionsExpanded = true
+    @State private var inbox: (book: String,count: Int)?
     @State private var labelsExpanded = true
     @State private var sourcesExpanded = true
     @State private var automationExpanded = true
@@ -99,7 +100,21 @@ struct CraftPrimarySidebarView: View {
                     SidebarRow(title: "互动网页", systemImage: "globe", isSelected: selection == .interactiveWeb) { select(.interactiveWeb) }
 
                     SidebarRow(title: "小程序", systemImage: "square.grid.2x2.fill", count: graph.miniApps.entries.count, isSelected: selection == .miniApps) { select(.miniApps) }
-                    SidebarRow(title: "财务", systemImage: "wallet.pass", count: nil, isSelected: selection == .ledger) { select(.ledger) }
+                    SidebarRow(title: "财务", systemImage: "wallet.pass", count: inbox?.count, isSelected: selection == .ledger,showsCountAsBadge: true) {
+                        if let inbox,let ledger = graph.ledger,ledger.runtime.contextStamp == ledger.dataScope {
+                            ledger.selectBook(inbox.book)
+                            ledger.open("总览")
+                        }
+                        select(.ledger)
+                    }.task(id: graph.ledger?.runtime.contextStamp) {
+                        inbox = nil
+                        while !Task.isCancelled,let ledger = graph.ledger {
+                            let result = try? await ledger.contactInbox()
+                            guard !Task.isCancelled else { return }
+                            inbox = result
+                            try? await Task.sleep(for: .seconds(60))
+                        }
+                    }
 
                     SidebarDisclosure(title: "自动化", systemImage: "wand.and.stars", isExpanded: $automationExpanded) {
                         SidebarRow(title: "定时任务", systemImage: "clock", count: graph.tasks.presentation.summary.scheduledTaskCount, isSelected: selection == .scheduledTasks) { select(.scheduledTasks) }
