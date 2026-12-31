@@ -75,8 +75,8 @@ import SwiftUI
 
     private func send(_ raw: String) {
         guard current,!busy,!raw.isEmpty else { return }
-        if ["今天齐了","今天都记完了","别再主动找我聊财务"].contains(raw) {
-            command = raw == "别再主动找我聊财务" ? "stop" : "done"
+        if let intent = LedgerContactPanel.intent(raw) {
+            command = intent
             input = ""
             return
         }
