@@ -83,6 +83,37 @@ actor AccountLedgerDialogue {
         let number = Int(date.dropFirst(5).prefix(2)) ?? 0
         return (String(date.prefix(7))+"-01",String(format: "%04d-%02d-01",year + (number == 12 ? 1 : 0),number % 12 + 1))
     }
+    private func monthlyPlans(_ first: String,_ end: String,_ category: String) throws -> [Row] {
+        try service.store.list(collection: "finance_plans",bookID: book).filter {
+            AccountLedgerBudget.isBudget(collection: "finance_plans",value: $0) && $0["archived"] != .bool(true)
+                && field($0,"fromDate") == first && field($0,"toExclusive") == end && field($0,"categoryId") == category
+        }
+    }
+    private func remaining(_ first: String,_ end: String,_ name: String,_ currency: String) throws -> Reply {
+        var category = ""
+        if !name.isEmpty && name != "总预算" {
+            let label = Self.names[name] ?? name
+            let accounts = try service.store.list(collection: "finance_accounts",bookID: book).filter {
+                field($0,"accountType") == "expense" && field($0,"name") == label && $0["archived"] != .bool(true)
+            }
+            guard accounts.count == 1,let row = accounts.first else { return Reply(text: "请用账本里的分类名称告诉我想查哪一项。") }
+            category = field(row,"id")
+        }
+        let plans = try monthlyPlans(first,end,category)
+        let target = category.isEmpty ? "总预算" : name
+        guard let plan = plans.first else { return Reply(text: "本月未设"+target+"，各分类额度不能相加。") }
+        guard plans.count == 1 else { return Reply(text: "本月有多个匹配预算，请在预算列表选择范围。") }
+        let view = try service.budgetPreview(bookID: book,id: field(plan,"id"),limit: 1)
+        let value = field(view,"remainingMinor")
+        guard !value.isEmpty else { return Reply(text: "预算暂时无法计算，请先核对账本。") }
+        var text = first+" 起本月 "+field(plan,"name")+" · 有效额度 "+ledgerMoney(field(view,"limitMinor"),currency)
+        text += " · 已记净支出 "+ledgerMoney(field(view,"usedMinor"),currency)
+        text += value.hasPrefix("-") ? " · 超出 "+ledgerMoney(String(value.dropFirst()),currency) : " · 剩余 "+ledgerMoney(value,currency)
+        text += " "+currency+"。"
+        text += view["recordedAmountsComplete"] == .bool(true) ? "仅按已记流水。" : "部分记录待核对。"
+        return Reply(text: text)
+    }
+    private static let names = ["早餐":"餐饮","午饭":"餐饮","午餐":"餐饮","晚饭":"餐饮","晚餐":"餐饮","吃饭":"餐饮","中午面":"餐饮","地铁":"交通","打车":"交通","公交":"交通"]
     func respond(_ input: String,account: String,token: String?) throws -> Reply {
         try service.store.inContext(expected: owner) {
             let raw = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "。")))
@@ -100,6 +131,9 @@ actor AccountLedgerDialogue {
             formatter.dateFormat = "yyyy-MM-dd"
             let date = formatter.string(from: Date())
             let (first,end) = month(date)
+            if let query = captures(#"(?:这月|这个月|本月)?([一-龥]*?)(?:还能花多少|还剩多少)[？?]?"#,raw) {
+                return try remaining(first,end,query[0],currency)
+            }
             if ["这个月花了多少","本月支出","查账"].contains(raw) {
                 let summary = try service.summary(bookID: book,from: first,toExclusive: end)
                 return Reply(text: first+" 起本月已记净支出 "+ledgerMoney(field(summary,"expenseMinor"),currency)+" "+currency+"，仅含已纳入流水。")
@@ -111,7 +145,7 @@ actor AccountLedgerDialogue {
             let accounts = try service.store.list(collection: "finance_accounts",bookID: book).filter { $0["archived"] != .bool(true) }
             let funding = budget == nil ? accounts.first { field($0,"id") == account && account != book+"_receivable" && ["asset","liability"].contains(field($0,"accountType")) } : nil
             guard funding != nil || budget != nil else { throw AccountLedgerError.invalid("从哪里付的？请选择付款账户后再发一次。") }
-            let names = ["早餐":"餐饮","午饭":"餐饮","午餐":"餐饮","晚饭":"餐饮","晚餐":"餐饮","吃饭":"餐饮","中午面":"餐饮","地铁":"交通","打车":"交通","公交":"交通"]
+            let names = Self.names
             let categories = accounts.filter { field($0,"accountType") == "expense" }
             let lines = try items.map { item -> Line in
                 let name = names[item.label] ?? item.label
@@ -124,6 +158,9 @@ actor AccountLedgerDialogue {
                 return Line(item: item,category: category,minor: try AccountLedgerContract.parseAmount(item.amount,currency: currency))
             }
             let matches: Set<String> = budget == nil ? try similar(date,lines) : []
+            if budget != nil,let line = lines.first,try !monthlyPlans(first,end,field(line.category,"id")).isEmpty {
+                throw AccountLedgerError.invalid("这个分类已有当月预算，请在预算详情核对后修改。")
+            }
             let draft = Draft(root: root,account: funding,date: date,lines: lines,similar: matches)
             var text = field(root,"name")+" · "
             text += funding.map { date+" · 支出 · "+field($0,"name") } ?? (first+" 至 "+end+"（不含）· 新建预算")
@@ -158,6 +195,7 @@ actor AccountLedgerDialogue {
                     ids.append(field(tx,"id"))
                 } else {
                     let (first,end) = month(d.date)
+                    guard try monthlyPlans(first,end,category).isEmpty else { throw AccountLedgerError.invalid("当月预算已变化，请重新核对。") }
                     _ = try service.createBudget(bookID: book,name: field(line.category,"name"),currency: field(d.root,"currency"),categoryID: category,from: first,toExclusive: end,limitMinor: line.minor,requestID: request)
                 }
             }
