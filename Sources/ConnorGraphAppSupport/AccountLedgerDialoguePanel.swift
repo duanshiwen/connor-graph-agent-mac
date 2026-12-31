@@ -16,7 +16,7 @@ import SwiftUI
     @State private var loaded = false
     private var current: Bool { model.runtime.contextStamp == owner && model.selectedBookID == book }
     private var funding: [[String: ConnorJSONValue]] {
-        model.accounts.filter { ["asset","liability"].contains(AccountLedgerContract.text($0,"accountType")) && $0["archived"] != .bool(true) }
+        model.accounts.filter { AccountLedgerContract.text($0,"id") != book+"_receivable" && ["asset","liability"].contains(AccountLedgerContract.text($0,"accountType")) && $0["archived"] != .bool(true) }
     }
 
     var body: some View {
@@ -85,7 +85,7 @@ import SwiftUI
                 if token != nil && result.token == nil { model.reload(); refresh += 1 }
             } catch {
                 guard current else { return }
-                reply = nil
+                if !["确认","好","对","可以","确实两笔"].contains(raw) { reply = nil }
                 failure = error.localizedDescription
             }
         }

@@ -109,14 +109,17 @@ actor AccountLedgerDialogue {
             let items = try budget.map { [LedgerSpending(label: $0[0],amount: $0[1])] } ?? LedgerSpending.parse(raw,previous: previous)
             if items.isEmpty { return Reply(text: "已取消，没有入账。") }
             let accounts = try service.store.list(collection: "finance_accounts",bookID: book).filter { $0["archived"] != .bool(true) }
-            let funding = budget == nil ? accounts.first { field($0,"id") == account && ["asset","liability"].contains(field($0,"accountType")) } : nil
+            let funding = budget == nil ? accounts.first { field($0,"id") == account && account != book+"_receivable" && ["asset","liability"].contains(field($0,"accountType")) } : nil
             guard funding != nil || budget != nil else { throw AccountLedgerError.invalid("从哪里付的？请选择付款账户后再发一次。") }
             let names = ["早餐":"餐饮","午饭":"餐饮","午餐":"餐饮","晚饭":"餐饮","晚餐":"餐饮","吃饭":"餐饮","中午面":"餐饮","地铁":"交通","打车":"交通","公交":"交通"]
             let categories = accounts.filter { field($0,"accountType") == "expense" }
             let lines = try items.map { item -> Line in
                 let name = names[item.label] ?? item.label
                 let exact = categories.filter { field($0,"name") == item.label }
-                let matches = exact.isEmpty ? categories.filter { field($0,"name") == name } : exact
+                var matches = exact.isEmpty ? categories.filter { field($0,"name") == name } : exact
+                if matches.isEmpty,budget == nil,names[item.label] != nil || item.label == "咖啡" {
+                    matches = categories.filter { field($0,"id") == book+"_expense" }
+                }
                 guard matches.count == 1,let category = matches.first else { throw AccountLedgerError.invalid("无法唯一匹配「\(name)」，请用现有支出分类名称。") }
                 return Line(item: item,category: category,minor: try AccountLedgerContract.parseAmount(item.amount,currency: currency))
             }
