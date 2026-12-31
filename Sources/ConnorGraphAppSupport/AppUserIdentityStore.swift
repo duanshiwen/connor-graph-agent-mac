@@ -1331,7 +1331,7 @@ public final class AppUserIdentityStore: ObservableObject {
         }
     }
 
-    private func requestDeviceSyncPass() {
+    func requestDeviceSyncPass() {
         guard isDeviceSyncEnabled else { return }
         guard currentUser != nil else {
             deviceSyncStatus = .waitingForLogin
