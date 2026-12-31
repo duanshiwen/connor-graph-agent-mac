@@ -29,7 +29,9 @@ struct LedgerSpending: Equatable, Sendable {
             result[i].funding = change[1]
             return result
         }
-        if input.range(of: #"两杯\s*18元?"#,options: .regularExpression) != nil { throw AccountLedgerError.invalid("合计 18，还是每杯 18？") }
+        if let values = captures(#".*(?:两|[二三四五六七八九]|[2-9])[杯份件]\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,input) {
+            throw AccountLedgerError.invalid("合计 "+values[0]+"，还是每件 "+values[0]+"？请告诉我分类和合计金额。")
+        }
         if let edit = captures(#"([一-龥]+?)\s*(改为|改成|先别记|不记了)\s*([0-9]+(?:\.[0-9]{1,2})?)?元?"#,input) {
             let indices = previous.indices.filter { previous[$0].label == edit[0] }
             guard indices.count == 1,let i = indices.first,edit[1].hasPrefix("改") == !edit[2].isEmpty
