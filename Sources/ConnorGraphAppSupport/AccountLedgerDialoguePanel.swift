@@ -92,6 +92,7 @@ import SwiftUI
                 let result = try await chat.respond(raw,account: selected,token: token)
                 guard current else { return }
                 reply = result
+                if !result.alertBudget.isEmpty { command = "target:"+result.alertBudget }
                 input = ""
                 if token != nil && result.token == nil { model.reload(); refresh += 1 }
             } catch {

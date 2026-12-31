@@ -55,6 +55,7 @@ actor AccountLedgerDialogue {
         let text: String
         var token: String? = nil
         var ids: [String] = []
+        var alertBudget = ""
     }
     private struct Line {
         let item: LedgerSpending
@@ -76,6 +77,7 @@ actor AccountLedgerDialogue {
         var impact = ""
         var linked: [Row] = []
         var plan: Row? = nil
+        var alert = false
         var remaining = ""
         var valid: Bool { created.duration(to: .now) < .seconds(900) }
     }
@@ -277,9 +279,23 @@ actor AccountLedgerDialogue {
                 let summary = try service.summary(bookID: book,from: first,toExclusive: end)
                 return Reply(text: first+" 起本月已记净支出 "+ledgerMoney(field(summary,"expenseMinor"),currency)+" "+currency+"，仅含已纳入流水。")
             }
-            let budget = captures(#"(?:这个月|本月)?([一-龥]{1,12}?)(?:预算|控制在)\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,raw)
+            let extra = captures(#"([一-龥]+)单算[，,]?(?:给它|另加|划出)\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,raw)
+            let prior = old.flatMap { extra != nil && $0.valid && $0.account == nil && $0.plan == nil && $0.date == date && $0.lines.count == 1 ? $0 : nil }
+            let suffix = "，到八成提醒我"
+            let alert = raw.hasSuffix(suffix) || prior?.alert == true
+            let source = prior?.lines.first.map { $0.item.label+"预算"+$0.item.amount } ?? (raw.hasSuffix(suffix) ? String(raw.dropLast(suffix.count)) : raw)
+            let budget = captures(#"(?:这个月|本月)?([一-龥]{1,12}?)(?:预算|控制在)\s*([0-9]+(?:\.[0-9]{1,2})?)元?"#,source)
             let previous = old.flatMap { $0.valid && $0.original == nil && $0.date == date && $0.account != nil ? $0.lines.map(\.item) : nil } ?? []
-            let items = try budget.map { [LedgerSpending(label: $0[0],amount: $0[1])] } ?? LedgerSpending.parse(raw,previous: previous)
+            var items = try budget.map { [LedgerSpending(label: $0[0],amount: $0[1])] } ?? LedgerSpending.parse(raw,previous: previous)
+            if let extra,let base = prior?.lines.first {
+                if raw.contains("划出") {
+                    let part = try AccountLedgerContract.minor(AccountLedgerContract.parseAmount(extra[1],currency: currency))
+                    let left = try AccountLedgerContract.minor(base.minor)-part
+                    guard left > 0 else { throw AccountLedgerError.invalid("划出金额需小于原额度。") }
+                    items = [LedgerSpending(label: base.item.label,amount: ledgerMoney(NSDecimalNumber(decimal: left).stringValue,currency))]
+                }
+                items.append(LedgerSpending(label: extra[0],amount: extra[1]))
+            }
             if items.isEmpty { return Reply(text: "已取消，没有入账。") }
             let accounts = try service.store.list(collection: "finance_accounts",bookID: book).filter { $0["archived"] != .bool(true) }
             let funding = budget == nil ? accounts.first { field($0,"id") == account && account != book+"_receivable" && ["asset","liability"].contains(field($0,"accountType")) } : nil
@@ -303,10 +319,14 @@ actor AccountLedgerDialogue {
                 return line
             }
             let matches: Set<String> = budget == nil ? try similar(date,lines) : []
-            if budget != nil,let line = lines.first,try !monthlyPlans(first,end,field(line.category,"id")).isEmpty {
-                throw AccountLedgerError.invalid("这个分类已有当月预算，请在预算详情核对后修改。")
+            if budget != nil {
+                guard Set(lines.map { field($0.category,"id") }).count == lines.count else { throw AccountLedgerError.invalid("请先将两项分成不同分类。") }
+                for line in lines {
+                    guard try monthlyPlans(first,end,field(line.category,"id")).isEmpty else { throw AccountLedgerError.invalid("这个分类已有当月预算，请在预算详情核对后修改。") }
+                }
             }
-            let draft = Draft(root: root,account: funding,date: date,lines: lines,similar: matches)
+            var draft = Draft(root: root,account: funding,date: date,lines: lines,similar: matches)
+            draft.alert = alert && budget != nil
             var text = field(root,"name")+" · "
             text += funding.map { date+" · 支出 · "+field($0,"name") } ?? (first+" 至 "+end+"（不含）· 新建预算")
             var total = Decimal.zero
@@ -317,6 +337,7 @@ actor AccountLedgerDialogue {
             }
             if lines.count > 1 { text += "\n共 \(lines.count) 笔 "+ledgerMoney(NSDecimalNumber(decimal: total).stringValue,currency)+" "+currency }
             if !matches.isEmpty { text += "\n当天已有同金额支出，请核对流水。确需另记请回复「确实两笔」。" }
+            if draft.alert,let first = lines.first { text += "\n先保存预算，再单独确认「"+field(first.category,"name")+"」的提醒。" }
             current = draft
             return Reply(text: text,token: draft.token)
         }
@@ -327,6 +348,7 @@ actor AccountLedgerDialogue {
         guard let d = current,d.token == token,d.valid else { throw AccountLedgerError.invalid("草案已变更或过期，请重新预览。") }
         guard d.similar.isEmpty || duplicate else { throw AccountLedgerError.invalid("请先核对同金额支出。") }
         var ids: [String] = []
+        var alertBudget = ""
         try service.store.transaction {
             guard try service.store.get(collection: "finance_books",id: book) == d.root else { throw AccountLedgerError.invalid("账本已变化。") }
             for row in d.lines.map(\.category) + d.lines.compactMap(\.payment) + [d.account].compactMap({ $0 }) {
@@ -373,12 +395,13 @@ actor AccountLedgerDialogue {
                         continue
                     }
                     guard try monthlyPlans(first,end,category).isEmpty else { throw AccountLedgerError.invalid("当月预算已变化，请重新核对。") }
-                    _ = try service.createBudget(bookID: book,name: field(line.category,"name"),currency: field(d.root,"currency"),categoryID: category,from: first,toExclusive: end,limitMinor: line.minor,requestID: request)
+                    let saved = try service.createBudget(bookID: book,name: field(line.category,"name"),currency: field(d.root,"currency"),categoryID: category,from: first,toExclusive: end,limitMinor: line.minor,requestID: request)
+                    if d.alert && i == 0 { alertBudget = field(saved,"id") }
                 }
             }
         }
         current = nil
-        let reply = Reply(text: d.original != nil ? "已更新，修订及关联流水可核对。待同步。" : ids.isEmpty ? "本月预算已保存在本机，待同步。" : "已记在本机，待同步。共 \(ids.count) 笔。",ids: ids)
+        let reply = Reply(text: d.original != nil ? "已更新，修订及关联流水可核对。待同步。" : ids.isEmpty ? "本月预算已保存在本机，待同步。" : "已记在本机，待同步。共 \(ids.count) 笔。",ids: ids,alertBudget: alertBudget)
         receipt = (d.token,reply)
         return reply
     }

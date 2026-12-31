@@ -57,6 +57,7 @@ struct LedgerContactResponse: Decodable, Sendable {
     @State private var minute = 1260
     @State private var daily = false
     @State private var selected = ""
+    @State private var target = ""
     @State private var messages: [LedgerContactResponse.Message] = []
     @State private var facts: [LedgerInbox.Budget] = []
 
@@ -137,9 +138,9 @@ struct LedgerContactResponse: Decodable, Sendable {
         }
         if s.book.isEmpty || s.book == book {
             Button("安排工作日晚上九点补记") { minute = 1260; daily = false; pending = "enable_evening" }.frame(minHeight: 40)
-            if !s.threshold { Button("预算到八成提醒我") { pending = "enable_threshold" }.frame(minHeight: 40) }
+            if !s.threshold { Button("预算到八成提醒我") { target = ""; pending = "enable_threshold" }.frame(minHeight: 40) }
             if !pending.isEmpty {
-                Text(zone+" · "+(pending == "enable_evening" ? time(minute,daily)+" 问一次。" : "全部当期预算，80% 和 100% 各提醒一次。")+"仅应用内，向同步服务保存约定和事件标识。")
+                Text(zone+" · "+(pending == "enable_evening" ? time(minute,daily)+" 问一次。" : !target.isEmpty ? "仅第一项新预算，80% 和 100% 提醒，替换当前预算提醒范围。" : "全部当期预算，80% 和 100% 各提醒一次。")+"仅应用内，向同步服务保存约定和事件标识。")
                 HStack {
                     Button("确认约定") { command = pending; pending = "" }
                     Button("取消约定") { pending = "" }
@@ -150,7 +151,7 @@ struct LedgerContactResponse: Decodable, Sendable {
 
     private func call(_ action: String) async throws -> LedgerContactResponse {
         guard current,let identity = model.contactIdentity,let account = identity.currentUser?.id else { throw CancellationError() }
-        let request = LedgerContactRequest(account: account,action: action,book: book,zone: zone,version: settings?.version ?? 0,event: selected,minuteOfDay: minute,daily: daily)
+        let request = LedgerContactRequest(account: account,action: action,book: book,zone: zone,version: settings?.version ?? 0,budget: action == "enable_threshold" ? target : "",event: selected,minuteOfDay: minute,daily: daily)
         let response = try await identity.ledgerContact(request)
         guard current else { throw CancellationError() }
         settings = response.state
@@ -162,6 +163,13 @@ struct LedgerContactResponse: Decodable, Sendable {
             do {
                 if !command.isEmpty {
                     pending = ""
+                    if command.hasPrefix("target:") {
+                        target = String(command.dropFirst(7))
+                        pending = "enable_threshold"
+                        command = ""
+                        return
+                    }
+                    if command != "enable_threshold" { target = "" }
                     if command.hasPrefix("schedule:") { schedule(command); command = ""; return }
                     if command == "preview_threshold" { pending = "enable_threshold"; command = ""; return }
                     if command == "dismiss",selected.isEmpty {
