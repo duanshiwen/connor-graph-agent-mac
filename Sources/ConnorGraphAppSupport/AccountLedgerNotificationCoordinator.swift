@@ -26,7 +26,14 @@ public actor AccountLedgerNotificationCoordinator {
     }
     public func refresh() async { needsCleanup = true; await drain() }
     public nonisolated func stop() { lifetime.stop() }
-    private func confirmed(_ proof: AccountLedgerSyncConfirmation) async { guard proof.owner == runtime.scope, proof.context == runtime.contextStamp else { return }; pendingProof = proof; await drain() }
+    private func confirmed(_ proof: AccountLedgerSyncConfirmation) async {
+        guard proof.owner == runtime.scope, proof.context == runtime.contextStamp, lifetime.get() else { return }
+        Task { [runtime,identity] in
+            try? await LedgerInbox.publish(runtime: runtime,identity: identity,owner: proof.context)
+        }
+        pendingProof = proof
+        await drain()
+    }
     private func drain() async {
         guard !running else { return }; running = true; defer { running = false }
         while lifetime.get() && (needsCleanup || pendingProof != nil) {

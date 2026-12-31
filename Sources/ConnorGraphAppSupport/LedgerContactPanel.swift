@@ -9,6 +9,10 @@ struct LedgerContactRequest: Encodable, Sendable {
     var budget = ""
     var period = ""
     var level = 0
+    var end = ""
+    var event = ""
+    var minuteOfDay = 1260
+    var daily = false
 }
 
 struct LedgerContactResponse: Decodable, Sendable {
@@ -17,7 +21,24 @@ struct LedgerContactResponse: Decodable, Sendable {
         let book: String
         let evening: Bool
         let threshold: Bool
+        let zone: String
+        let paused: Bool
+        let minuteOfDay: Int
+        let daily: Bool
+        let onlyBudget: String
+        let quietUntil: String
+        let quietDay: String
+        let tomorrow: String
     }
+    struct Message: Decodable,Sendable,Identifiable {
+        let event: String
+        let kind: String
+        let budget: String
+        let period: String
+        let level: Int
+        var id: String { event }
+    }
+    let messages: [Message]
     let state: Settings
     let granted: Bool
 }
