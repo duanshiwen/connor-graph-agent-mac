@@ -288,12 +288,16 @@ public final class AccountLedgerService: @unchecked Sendable {
     private func positive(_ value: [String: ConnorJSONValue]) throws -> Decimal {
         try entries(value).reduce(Decimal.zero) { sum, entry in let n = try AccountLedgerContract.minor(text(entry, "amountMinor")); return sum + max(n, 0) }
     }
-    @discardableResult public func record(bookID: String, kind: String, amount: String, from: String, to: String, date: String, note: String, requestID: String, originalID: String? = nil) throws -> [String: ConnorJSONValue] {
+    @discardableResult public func record(bookID: String, kind: String, amount: String, from: String, to: String, date: String, note: String, requestID: String, originalID: String? = nil, sharedCost: Bool = false) throws -> [String: ConnorJSONValue] {
         return try store.inContext {
             let currency = text(try book(bookID), "currency"); let n = try AccountLedgerContract.parseAmount(amount, currency: currency); let id = "tx_" + key(requestID)
             var value = transaction(id: id, bookID: bookID, kind: kind, date: date, note: note, entries: [(to, n), (from, "-" + n)]); value["originalTransactionId"] = originalID.map(ConnorJSONValue.string)
+            if sharedCost {
+                guard kind == "refund",originalID != nil else { throw AccountLedgerError.invalid("分摊收回须关联原消费。") }
+                value["recoveryKind"] = .string("shared_cost")
+            }
             if let prior = try store.get(collection: "finance_transactions", id: id) {
-                guard ["bookId", "kind", "businessDate", "note", "entries", "originalTransactionId"].allSatisfy({ prior[$0] == value[$0] }) else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
+                guard ["bookId", "kind", "businessDate", "note", "entries", "originalTransactionId", "recoveryKind"].allSatisfy({ prior[$0] == value[$0] }) else { throw AccountLedgerError.invalid("请求内容已改变。") }; return prior
             }
             let ft = text(try account(bookID: bookID, id: from), "accountType"); let tt = text(try account(bookID: bookID, id: to), "accountType"); let funds = ["asset", "liability"]
             let valid: Bool
