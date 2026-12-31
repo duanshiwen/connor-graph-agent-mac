@@ -2568,6 +2568,13 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             run.status = .running
             recordRun(run)
             executionContext = executionContext.approving(request.capability)
+            if call.name == "ledger_write" {
+                guard request.toolName == call.name, request.runID == run.id, request.sessionID == run.sessionID,
+                      (0..<900).contains(Date().timeIntervalSince(approvalWaitStartedAt)) else {
+                    throw AgentToolError.permissionDenied("财务确认已过期，请重新预览。")
+                }
+                executionContext.reviewedLedgerArguments = try AgentToolArguments(json: request.payloadJSON)
+            }
             pendingRequest = nil
         }
     }

@@ -55,6 +55,7 @@ public actor AgentPolicyEngine: Sendable {
         // 控制电脑会话级授权：controlSystemInput 在非只读模式下，同会话批准过一次即自动放行
         // （授权存续见 ComputerControlConsent；readOnly 下仍一律拒绝）。
         var outcome = self.outcome(for: capability)
+        if toolName == "ledger_write", outcome == .approved { outcome = .needsApproval }
         if capability == .controlSystemInput, outcome == .needsApproval, permissionMode != .readOnly,
            await ComputerControlConsent.shared.isGranted(sessionID: sessionID) {
             outcome = .approved

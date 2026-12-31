@@ -613,6 +613,7 @@ public struct AgentToolProgressEvent: Codable, Sendable, Equatable {
 }
 
 public struct AgentToolExecutionContext: Sendable {
+    var reviewedLedgerArguments: AgentToolArguments?
     /// Trusted runtime metadata captured before a model request; never tool arguments.
     public var runScopes: [String: String] = [:]
     public var runID: String
@@ -858,6 +859,10 @@ public struct AgentToolRegistry: Sendable {
         guard !normalizedCall.isReservedFinanceCall else { throw AgentToolError.permissionDenied("财务模块已移除，无法处理此请求。") }
         try await tool.preflight(call: normalizedCall, context: context)
         var executionContext = context
+        if tool.name == "ledger_write", context.approvedCapabilities.contains(tool.permission),
+           context.reviewedLedgerArguments != arguments {
+            throw AgentToolError.permissionDenied("财务草案已变化，请重新确认。")
+        }
         if !context.approvedCapabilities.contains(tool.permission) {
             let approvalPayloadJSON = await tool.approvalPayloadJSON(for: normalizedCall, context: context)
             let decision = await context.policyEngine.evaluate(

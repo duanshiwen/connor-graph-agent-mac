@@ -33,7 +33,13 @@ public struct AppAgentPendingApprovalPresentation: Sendable, Equatable, Identifi
         let resolvedSessionTitle = sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.sessionTitle = resolvedSessionTitle.isEmpty ? "会话 \(approval.sessionID)" : resolvedSessionTitle
         let mail = AppMailSendApprovalPresentation(approval)
-        if mail.isMailSendRequest {
+        if approval.toolName == "ledger_write" {
+            self.title = "确认本次财务操作"
+            self.detail = Self.compactJSON(approval.payloadJSON)
+            self.capabilityLabel = "财务写入"
+            self.capabilityDescription = "只允许本次所示操作，15 分钟后失效。"
+            self.allowsAlwaysAllow = false
+        } else if mail.isMailSendRequest {
             self.title = mail.title
             self.detail = [mail.recipientSummary, mail.subjectSummary, mail.securitySummary].joined(separator: " · ")
             self.allowsAlwaysAllow = false
