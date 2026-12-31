@@ -2,6 +2,32 @@ import XCTest
 @testable import ConnorGraphAppSupport
 
 final class LedgerDialogueTests: XCTestCase {
+    func testSharedHandoffWaitsForSyncAndConsumesLocalPreview() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder,withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try AccountLedgerStore(url: folder.appendingPathComponent("shared.sqlite"),owner: { "owner" })
+        let service = AccountLedgerService(store: store)
+        let root = try service.createBook(name: "个人",currency: "CNY",timeZone: "Asia/Shanghai",requestID: "shared")
+        let book = AccountLedgerContract.text(root,"id")
+        let chat = AccountLedgerDialogue(service: service,book: book,owner: store.contextStamp)
+        let preview = try await chat.respond("午饭28，地铁4",account: book+"_cash",token: nil)
+        XCTAssertTrue(preview.transferable)
+        let id = try XCTUnwrap(preview.token)
+        do { _ = try await chat.handoff(id); XCTFail("pending outbox") } catch {}
+        for row in try store.syncRecords() {
+            try store.acknowledge(collection: row.collection,id: row.id,revisionID: row.revisionID)
+        }
+        let draft = try await chat.handoff(id)
+        let review = try draft.review(service,owner: store.contextStamp,book: book)
+        XCTAssertTrue(review.text.contains("32.00"))
+        XCTAssertEqual(review.ids,["tx_"+id+"_0","tx_"+id+"_1"])
+        XCTAssertThrowsError(try draft.review(service,owner: "other",book: book))
+        do { _ = try await chat.handoff(id); XCTFail("duplicate handoff") } catch {}
+        _ = try? await chat.respond("确认",account: book+"_cash",token: id)
+        XCTAssertTrue(try store.list(collection: "finance_transactions",bookID: book).isEmpty)
+    }
+
     func testPrivateReceiptAndRecovery() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder,withIntermediateDirectories: true)
