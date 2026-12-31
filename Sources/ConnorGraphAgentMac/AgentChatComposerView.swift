@@ -45,6 +45,8 @@ enum ComposerPopoverLayout {
 }
 
 struct AgentChatComposerView: View {
+    @Environment(AccountLedgerFeatureModel.self) private var ledger: AccountLedgerFeatureModel?
+    @State private var financePrompt: PrivateLedgerPrompt?
     @Bindable var model: ChatFeatureModel
     var chatActions: ChatFeatureActions
     @Bindable var contactsFeatureModel: ContactsFeatureModel
@@ -120,6 +122,12 @@ struct AgentChatComposerView: View {
                     .frame(maxHeight: 220)
             }
             instructionQueuePanel
+                .sheet(item: $financePrompt) { item in
+                    if let ledger, item.session == model.sessions.selectedSessionID, ledger.runtime.contextStamp == item.owner {
+                        PrivateLedgerSheet(source: ledger,prompt: item)
+                    }
+                }
+                .onChange(of: model.sessions.selectedSessionID) { _,_ in financePrompt = nil }
 
             if let pickerModel = attachmentLibraryModel {
                 AttachmentLibraryPickerPanel(
@@ -586,6 +594,15 @@ struct AgentChatComposerView: View {
                     }
                 }
             }
+            return
+        }
+        if !steer,!composerState.isSubmitting,composerState.displayMode != .note,
+           composerState.pendingAttachments.isEmpty,personReferences.isEmpty,let ledger,let submittingSessionID,
+           PrivateLedgerPrompt.matches(prompt) {
+            financePrompt = PrivateLedgerPrompt(text: prompt,session: submittingSessionID,owner: ledger.runtime.contextStamp)
+            localChatInput = ""
+            composerPersonMentions = []
+            chatActions.composer.updateSelectedChatInputDraft("")
             return
         }
         guard canSubmitLocalChat, !isAcceptingInstruction else { return }

@@ -4,6 +4,8 @@ import SwiftUI
     let model: AccountLedgerFeatureModel
     let book: String
     let owner: String
+    var initial = ""
+    @State private var started = false
     @State private var account = ""
     @State private var session: AccountLedgerDialogue?
     @State private var reply: AccountLedgerDialogue.Reply?
@@ -21,6 +23,7 @@ import SwiftUI
 
     var body: some View {
         VStack(alignment: .leading,spacing: 10) {
+            if initial.isEmpty {
             Text("当前预算").font(.headline)
             ForEach(budgets,id: \.0) { item in
                 Button(item.1) {
@@ -28,6 +31,7 @@ import SwiftUI
                 }.frame(minHeight: 40)
             }
             if loaded && budgets.isEmpty { Text("想给哪类开销定个上限？试试「餐饮预算 1500」。") }
+            }
             GroupBox("和康纳记账 · 仅本机对话") {
                 VStack(alignment: .leading,spacing: 8) {
                     Picker("付款账户",selection: $account) {
@@ -58,7 +62,14 @@ import SwiftUI
             LedgerContactPanel(model: model,book: book,owner: owner,command: $command)
         }
         .onAppear { if funding.count == 1,let only = funding.first { account = AccountLedgerContract.text(only,"id") } }
-        .task(id: refresh) { await loadBudgets() }
+        .task(id: refresh) { if initial.isEmpty { await loadBudgets() } }
+        .task {
+            guard !started,!initial.isEmpty else { return }
+            started = true
+            input = initial
+            await Task.yield()
+            send(initial)
+        }
         .onChange(of: model.transactions) { _,_ in refresh += 1 }
     }
 

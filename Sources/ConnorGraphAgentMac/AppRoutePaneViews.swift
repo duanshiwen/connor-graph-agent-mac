@@ -119,6 +119,7 @@ struct CraftDetailPaneView: View {
                     ImChatDetailView(model: im)
                 } else {
                     ChatDetailRouteView(model: graph.chat, chatActions: graph.chatActions, imModel: graph.im)
+                        .environment(graph.ledger)
                 }
             case .promotionQueue:
                 PromotionQueueView(model: graph.graphDiagnostics)
