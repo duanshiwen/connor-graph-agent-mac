@@ -186,7 +186,12 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
     private var overview: some View {
         VStack(alignment: .leading,spacing: 12) {
             Toggle("隐藏金额",isOn: $hidden)
-            ForEach([(hasUnknownOpening ? "已知资产小计" : "账面净资产","netAssetsMinor"),("本月收入","incomeMinor"),("本月净消费","expenseMinor"),("本月结余","surplusMinor")],id: \.1) { label, key in Text(label + "  " + (hidden ? "••••" : ledgerMoney(ledgerText(model.summary,key),model.currency) + " " + model.currency)).font(.title3) }
+            ForEach([("本月已记净支出","expenseMinor"),("本月已记收入","incomeMinor")],id: \.1) { label, key in Text(label + "  " + (hidden ? "••••" : ledgerMoney(ledgerText(model.summary,key),model.currency) + " " + model.currency)).font(.title3) }
+            Button("查看待核对项") { model.open("待核对") }.frame(minHeight: ledgerOperationHeight)
+            if !hidden,let book = model.selectedBookID,model.dataScope == model.runtime.contextStamp {
+                AccountLedgerDialoguePanel(model: model,book: book,owner: model.dataScope)
+                    .id(model.dataScope+"|"+book)
+            }
             if case .number(let count)? = model.summary["pendingAccountCount"], count > 0 { Text("部分账户期初或依赖尚未齐备，暂不提供这些账户的余额。").foregroundStyle(.secondary) }
             if case .number(let unknown)? = model.summary["unknownOpeningAccounts"], unknown > 0 { Text("部分账户期初未知，资产合计仅为已知小计。").foregroundStyle(.secondary) }
             if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("部分依赖或关联流水待核对，相关流水暂不计入汇总。").foregroundStyle(.secondary) }
