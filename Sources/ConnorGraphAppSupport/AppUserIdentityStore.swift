@@ -401,6 +401,10 @@ public struct ConnorBackendAPIClient: Sendable {
         try await request("sync/snapshot?afterId=\(afterID)&limit=\(limit)", token: token)
     }
 
+    func ledgerDrafts(token: String,body: LedgerDraftCommand) async throws -> LedgerDraftPage {
+        try await request("sync/ledger-drafts",method: "POST",token: token,body: body)
+    }
+
     func ledgerContact(token: String,body: LedgerContactRequest) async throws -> LedgerContactResponse {
         try await request("sync/ledger-contacts",method: "POST",token: token,body: body)
     }
@@ -590,6 +594,10 @@ public actor ConnorBackendAuthenticatedSession {
 
     public func syncSnapshot(afterID: Int64) async throws -> ConnorSyncSnapshotPage {
         try await authenticated { try await api.syncSnapshot(token: $0, afterID: afterID) }
+    }
+
+    func ledgerDrafts(_ body: LedgerDraftCommand) async throws -> LedgerDraftPage {
+        try await authenticated { try await api.ledgerDrafts(token: $0,body: body) }
     }
 
     func ledgerContact(_ body: LedgerContactRequest) async throws -> LedgerContactResponse {
@@ -898,6 +906,15 @@ public final class AppUserIdentityStore: ObservableObject {
     public func syncSnapshot(afterID: Int64) async throws -> ConnorSyncSnapshotPage {
         try Task.checkCancellation()
         return try await authenticatedSession.syncSnapshot(afterID: afterID)
+    }
+
+    func sharedLedgerPage(_ body: LedgerDraftCommand) async throws -> LedgerDraftPage {
+        let generation = authenticationGeneration
+        guard isDeviceSyncEnabled,currentUser?.id == body.account else { throw ConnorBackendAPIError.unauthorized }
+        let response = try await authenticatedSession.ledgerDrafts(body)
+        guard generation == authenticationGeneration,isDeviceSyncEnabled,currentUser?.id == body.account else { throw ConnorBackendAPIError.unauthorized }
+        if body.action != "list",response.drafts.contains(where: { $0.status == "posted" }) { requestDeviceSyncPass() }
+        return response
     }
 
     func ledgerContact(_ body: LedgerContactRequest) async throws -> LedgerContactResponse {

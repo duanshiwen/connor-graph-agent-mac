@@ -59,6 +59,8 @@ import SwiftUI
                     }.frame(minHeight: 40)
                 }.padding(8).disabled(busy)
             }
+            SharedLedgerPanel(model: model,owner: owner,book: book,session: session,
+                token: reply?.transferable == true ? reply?.token : nil,locked: busy || !input.isEmpty) { reply = nil }
             LedgerContactPanel(model: model,book: book,owner: owner,command: $command)
         }
         .onAppear { if funding.count == 1,let only = funding.first { account = AccountLedgerContract.text(only,"id") } }
