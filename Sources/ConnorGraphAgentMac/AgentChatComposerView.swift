@@ -122,6 +122,7 @@ struct AgentChatComposerView: View {
                     .frame(maxHeight: 220)
             }
             instructionQueuePanel
+            Color.clear.frame(height: 0)
                 .sheet(item: $financePrompt) { item in
                     if let ledger, item.session == model.sessions.selectedSessionID, ledger.runtime.contextStamp == item.owner {
                         PrivateLedgerSheet(source: ledger,prompt: item)
@@ -599,10 +600,23 @@ struct AgentChatComposerView: View {
         if !steer,!composerState.isSubmitting,composerState.displayMode != .note,
            composerState.pendingAttachments.isEmpty,personReferences.isEmpty,let ledger,let submittingSessionID,
            PrivateLedgerPrompt.matches(prompt) {
-            financePrompt = PrivateLedgerPrompt(text: prompt,session: submittingSessionID,owner: ledger.runtime.contextStamp)
+            var ledgerText = prompt
+            var separate = ""
+            if let separator = prompt.range(of: #"[。；](?:对了[，,]?)?\s*(?=[^。；]*提醒我开会)"#,options: .regularExpression) {
+                ledgerText = String(prompt[..<separator.lowerBound])
+                separate = String(prompt[separator.upperBound...])
+            }
+            financePrompt = PrivateLedgerPrompt(text: ledgerText,session: submittingSessionID,owner: ledger.runtime.contextStamp)
             localChatInput = ""
             composerPersonMentions = []
             chatActions.composer.updateSelectedChatInputDraft("")
+            if !separate.isEmpty {
+                let reminder = separate
+                Task {
+                    guard model.sessions.selectedSessionID == submittingSessionID else { return }
+                    _ = await chatActions.run.submitChat(prompt: reminder,displayPrompt: reminder)
+                }
+            }
             return
         }
         guard canSubmitLocalChat, !isAcceptingInstruction else { return }
