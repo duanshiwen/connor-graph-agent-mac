@@ -58,6 +58,7 @@ actor AccountLedgerDialogue {
         var token: String? = nil
         var ids: [String] = []
         var alertBudget = ""
+        var transferable = false
     }
     private struct Line {
         let item: LedgerSpending
@@ -66,7 +67,7 @@ actor AccountLedgerDialogue {
         var payment: Row? = nil
     }
     private struct Draft {
-        let token = UUID().uuidString
+        let token = UUID().uuidString.lowercased()
         let created = ContinuousClock.now
         let root: Row
         let account: Row?
@@ -385,8 +386,29 @@ actor AccountLedgerDialogue {
             if !matches.isEmpty { text += "\n当天已有同金额支出，请核对流水。确需另记请回复「确实两笔」。" }
             if draft.alert,let first = lines.first { text += "\n先保存预算，再单独确认「"+field(first.category,"name")+"」的提醒。" }
             current = draft
-            return Reply(text: text,token: draft.token)
+            return Reply(text: text,token: draft.token,transferable: budget == nil && matches.isEmpty)
         }
+    }
+
+    func handoff(_ token: String) throws -> SharedLedgerDraft {
+        guard let d = current,d.token == token,d.valid,let funding = d.account,d.original == nil,
+              d.action.isEmpty,d.similar.isEmpty else { throw AccountLedgerError.invalid("请重新预览。") }
+        let seconds = 899-d.created.duration(to: .now).components.seconds
+        guard seconds > 0 else { throw AccountLedgerError.invalid("草案已过期。") }
+        var revisions: Row = [:]
+        var rows: [Row] = []
+        for (i,line) in d.lines.enumerated() {
+            let payment = line.payment ?? funding
+            for row in [line.category,payment] { revisions[field(row,"id")] = row["revisionId"] }
+            let entries = [(field(line.category,"id"),line.minor),(field(payment,"id"),"-"+line.minor)]
+            rows.append(service.transaction(id: "tx_"+token+"_"+String(i),bookID: book,kind: "expense",date: d.date,note: line.item.label,entries: entries))
+        }
+        let meta: Row = ["id":.string(token),"book":.string(book),"revision":.string(field(d.root,"revisionId")),
+                         "accounts":.object(revisions),"count":.number(Double(rows.count))]
+        let draft = SharedLedgerDraft(id: token,meta: meta,lines: rows,lifetime: seconds)
+        _ = try draft.review(service,owner: owner,book: book)
+        current = nil
+        return draft
     }
 
     private func confirm(_ token: String?,duplicate: Bool) throws -> Reply {
