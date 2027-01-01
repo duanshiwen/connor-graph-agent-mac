@@ -395,6 +395,7 @@ public struct SyncAIConnections: Codable, Sendable, Equatable {
 }
 
 public struct AppAccountDataSyncResult: Sendable, Equatable {
+    public var ledgerDeferred = false
     public var hasMoreHistory = false
     public var hasReceiveProgress = false
     /// A failed record must not back off unrelated pages that are still advancing.
@@ -978,6 +979,10 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
             mutations.append(try ConnorSyncChange(collection: parts[0], recordId: parts[1], baseVersion: state.records[key]?.version ?? 0,
                 payload: cipher.encrypt(jsonValue(SyncTombstone(updatedAt: deletedAt)), collection: parts[0], recordID: parts[1]), deleted: true))
         }
+        // Never publish ledger edits or tombstones without a successful baseline read.
+        if syncResult.ledgerDeferred {
+            mutations.removeAll { AccountLedgerContract.collections.contains($0.collection) }
+        }
         for index in mutations.indices where AccountLedgerContract.collections.contains(mutations[index].collection) {
             let mutation = mutations[index]
             let clear = try cipher.decrypt(mutation.payload, collection: mutation.collection, recordID: mutation.recordId)
@@ -1074,7 +1079,20 @@ var rssTombstoneKeys: [String: RSSSourceID] = [:]
                                      syncResult: inout AppAccountDataSyncResult, appliedKeys: inout [String],
                                      capturedLocalChanges: inout Bool) async throws {
         for page in keys.chunked(into: 200) {
-            let current = try await identity.currentSyncRecords(page).filter { change in
+            let ledger = page.filter { AccountLedgerContract.collections.contains($0.collection) }
+            let ordinary = page.filter { !AccountLedgerContract.collections.contains($0.collection) }
+            var rows: [ConnorSyncChange] = []
+            if !ordinary.isEmpty { rows = try await identity.currentSyncRecords(ordinary) }
+            if !ledger.isEmpty, !syncResult.ledgerDeferred {
+                do {
+                    rows += try await identity.currentSyncRecords(ledger)
+                } catch ConnorBackendAPIError.server(status: 400, message: _) {
+                    // Older deployments reject finance collections. Retry on the next pass.
+                    syncResult.ledgerDeferred = true
+                    AppPerformanceLog.chatTurnLogger.warning("account.sync.ledger-deferred status=400")
+                }
+            }
+            let current = rows.filter { change in
                 let key = recordKey(change.collection, change.recordId)
                 guard state.pending[key] == nil, !state.recordRepairs.contains(key), let known = state.records[key], known.encrypted else { return true }
                 return known.version != change.version

@@ -373,6 +373,8 @@ struct UserIdentitySettingsView: View {
             return ("正在连接同步服务…", "network", .secondary)
         case .syncing:
             return ("正在后台同步…", "arrow.triangle.2.circlepath", .accentColor)
+        case .upToDate where identityStore.ledgerSyncDeferred:
+            return ("其他数据已同步，账本暂未同步，将在下次同步时重试", "exclamationmark.triangle", .orange)
         case .upToDate(let date):
             return ("已同步 · \(date.formatted(date: .abbreviated, time: .shortened))", "checkmark.circle.fill", .green)
         case .failed(let message):

@@ -762,6 +762,7 @@ public final class AppUserIdentityStore: ObservableObject {
     @Published public private(set) var accountDeletionMessage: String?
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var isDeviceSyncEnabled: Bool
+    @Published public var ledgerSyncDeferred = false
     @Published public private(set) var deviceSyncStatus: ConnorAccountSyncStatus
     /// Live `/ws/device` connectivity for the IM feature (drives the reconnect banner).
     @Published public private(set) var isImSocketConnected = false
