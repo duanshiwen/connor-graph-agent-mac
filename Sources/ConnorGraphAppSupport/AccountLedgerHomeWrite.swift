@@ -56,6 +56,8 @@ enum LedgerHomeWrite {
                 }
                 guard let root = try service.store.get(collection:"finance_books",id:id),root["archived"] != .bool(true)
                 else { throw AccountLedgerError.invalid("账本已变化，请重新选择。") }
+                guard try service.store.dialogueReceipt(requestID:request+"_"+String(lines.count)) == nil
+                else { throw AccountLedgerError.invalid("原提交笔数已变化，请核对流水。") }
                 let saved = try lines.indices.compactMap { index in
                     try service.store.dialogueReceipt(requestID:request+"_"+String(index))
                 }

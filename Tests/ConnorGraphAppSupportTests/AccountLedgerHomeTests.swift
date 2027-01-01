@@ -4,6 +4,18 @@ import Testing
 
 @Suite("财务首页整批确认")
 struct AccountLedgerHomeTests {
+    @Test func sendNaturalExpense() {
+        #expect(ledgerHomeMessage("帮我记一笔：今天晚饭花了68元，打车 35 块。") == "晚饭68元，打车 35元")
+        let items = ledgerHomeItems(ledgerHomeMessage("帮我记一笔：今天晚饭花了68元，打车 35 块。")) ?? []
+        #expect(items.map(\.label) == ["晚饭","打车"])
+        #expect(items.map(\.amount) == ["68","35"])
+        #expect(ledgerHomeCorrection("打车改成 30",labels:items.map(\.label))?.index == 1)
+        #expect(ledgerHomeCorrection("打车改成 30",labels:["打车","打车"]) == nil)
+        #expect(ledgerHomeItems("晚饭68，打车") == nil)
+        #expect(ledgerHomeMessage("打车改成30。") == "打车改成30")
+        #expect(ledgerHomeMessage("昨天收到退款32元") == "昨天收到退款32元")
+    }
+
     @Test func previewRetryAndUndo() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:url) }
@@ -19,6 +31,10 @@ struct AccountLedgerHomeTests {
         let (book,receipt) = try post()
         let (_,again) = try post()
         #expect(again == receipt)
+        #expect(throws: Error.self) {
+            _ = try LedgerHomeWrite.apply(service:service,stamp:"session",current:"",date:"2026-06-15",
+                request:"first",tz:"Asia/Shanghai",unit:"CNY",lines:[lines[0]])
+        }
         #expect(receipt.count == 2)
         func expense() throws -> String {
             let summary = try service.summary(bookID:book,from:"2026-06-01",toExclusive:"2026-07-01")

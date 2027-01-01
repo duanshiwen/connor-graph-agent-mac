@@ -7,6 +7,33 @@ import UIKit
 import AVFoundation
 #endif
 
+func ledgerHomeMessage(_ raw: String) -> String {
+    raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        .replacingOccurrences(of:"。$",with:"",options:.regularExpression)
+        .replacingOccurrences(of:#"^(?:请\s*)?(?:帮我记一笔|帮我记账|帮我记|记一笔|记账)\s*[：:,，]?\s*"#,with:"",options:.regularExpression)
+        .replacingOccurrences(of:#"^今天\s*"#,with:"",options:.regularExpression)
+        .replacingOccurrences(of:#"([一-龥])\s*(?:花了|支付了|付了|用了)\s*([0-9])"#,with:"$1$2",options:.regularExpression)
+        .replacingOccurrences(of:#"([0-9])\s*(?:块钱|块|元)"#,with:"$1元",options:.regularExpression)
+}
+
+func ledgerHomeItems(_ message:String) -> [(label:String,amount:String)]? {
+    var items:[(label:String,amount:String)] = []
+    for part in message.components(separatedBy:CharacterSet(charactersIn:"，、,\n")) {
+        guard items.count < 12,
+              let match = part.trimmingCharacters(in:.whitespacesAndNewlines)
+                .wholeMatch(of: /([一-龥]{1,20})\s*([0-9]+(?:\.[0-9]{1,2})?)\s*元?/) else { return nil }
+        items.append((String(match.1),String(match.2)))
+    }
+    return items
+}
+
+func ledgerHomeCorrection(_ message:String,labels:[String]) -> (index:Int,amount:String)? {
+    guard let edit = message.wholeMatch(of: /([一-龥]+?)\s*改[成为]\s*([0-9]+(?:\.[0-9]{1,2})?)\s*元?/),
+          let index = labels.firstIndex(of:String(edit.1)),
+          index == labels.lastIndex(of:String(edit.1)) else { return nil }
+    return (index,String(edit.2))
+}
+
 @MainActor @Observable final class LedgerHomeSession {
     var lines: [HomeLine] = []
     var input = ""
@@ -153,6 +180,8 @@ private struct LedgerPeriod: Sendable {
     @State private var checked: Set<UUID> = []
     @State private var previous = false
     @State private var advanced = false
+    @State private var dialogueInput = ""
+    @State private var responseID = UUID()
     @State private var amountOrder = false
     @State private var detail: String?
     @State private var ready = false
@@ -283,27 +312,33 @@ private struct LedgerPeriod: Sendable {
             } else {
                 ScrollView {
                     VStack(alignment:.leading,spacing:18) {
-                        if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
                         if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
                         if loadFailed {
                             Button("重新读取账本") { model.reload() }.frame(minHeight:44)
                         }
-                        if ready || book.isEmpty { headline }
-                        if session.reviewing { preview }
-                        else {
-                            if !session.receipt.isEmpty {
-                                Button("已记 \(session.receipt.count) 笔 · 撤销") { submit(undo:true) }.disabled(session.busy)
+                        if advanced && !book.isEmpty {
+                            AccountLedgerDialoguePanel(model:model,book:book,owner:owner,initial:dialogueInput)
+                        } else {
+                            if ready || book.isEmpty { headline }
+                            if session.reviewing { preview }
+                            else {
+                                if !session.receipt.isEmpty {
+                                    Button("已记 \(session.receipt.count) 笔 · 撤销") { submit(undo:true) }.disabled(session.busy)
+                                }
+                                if !session.lines.isEmpty { Button("继续核对草稿") { session.reviewing = true; session.analyzing = false } }
+                                if ready && !book.isEmpty { insights }
+                                if !session.analyzing && !book.isEmpty { recent }
                             }
-                            if !session.lines.isEmpty { Button("继续核对草稿") { session.reviewing = true; session.analyzing = false } }
-                            if ready && !book.isEmpty { insights }
-                            if !session.analyzing && !book.isEmpty { recent }
-                            #if os(macOS)
-                            if advanced && !book.isEmpty { AccountLedgerDialoguePanel(model:model,book:book,owner:owner) }
-                            #endif
                         }
                     }.frame(maxWidth:720,alignment:.leading).padding(.vertical,20)
                 }
-                composer
+                .id(responseID)
+                if !session.message.isEmpty {
+                    Text(session.message).font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .fixedSize(horizontal:false,vertical:true).padding(.vertical,6)
+                }
+                if !advanced { composer }
             }
         }
         .padding(.horizontal,16).padding(.bottom,10)
@@ -313,7 +348,12 @@ private struct LedgerPeriod: Sendable {
                 send()
             }
         }
-        .onChange(of:session.masked) { _,hidden in if hidden { detail = nil; stopVoice() } }
+        .onChange(of:session.privateInputPending) { _,pending in
+            guard pending,valid,!session.masked,!session.busy else { return }
+            session.privateInputPending = false
+            send()
+        }
+        .onChange(of:session.masked) { _,hidden in if hidden { detail = nil; advanced = false; dialogueInput = ""; stopVoice() } }
         .onChange(of:session.lines) { _,_ in checked.removeAll() }
         .onChange(of:matches) { _,_ in checked.removeAll() }
         .onChange(of:period.sourceKinds) { _,_ in checked.removeAll() }
@@ -337,7 +377,7 @@ private struct LedgerPeriod: Sendable {
     private var toolbar: some View {
         HStack {
             if !session.masked && (session.reviewing || session.analyzing || advanced) {
-                Button("‹ 财务") { session.reviewing = false; session.analyzing = false; session.weekdays = false; advanced = false }
+                Button("‹ 财务") { session.reviewing = false; session.analyzing = false; session.weekdays = false; advanced = false; dialogueInput = "" }
             } else if let onExit {
                 Button("‹ 工作台",action:onExit).frame(minHeight:48)
             }
@@ -388,7 +428,7 @@ private struct LedgerPeriod: Sendable {
                         Button("收支分类") { model.open("收支分类") }
                     }
                     #if os(macOS)
-                    Button("更多对话与共享") { advanced.toggle() }
+                    Button("更多对话与共享") { dialogueInput = ""; advanced.toggle(); responseID = UUID() }
                     #endif
                 } label: { Image(systemName:"ellipsis").frame(minWidth:36,minHeight:44) }.accessibilityLabel("更多")
             }
@@ -466,6 +506,7 @@ private struct LedgerPeriod: Sendable {
         let changes = changesByCategory(current,prior)
         let leader = changes.max { $0.1 < $1.1 }
         if session.analyzing {
+            Text("所选时段支出 "+money(sum(current))+" · "+String(current.count)+" 笔").font(.headline)
             Button(session.weekdays ? "仅工作日 ×" : "只看工作日呢？") { session.weekdays.toggle() }
             if let leader, !prior.isEmpty, !current.isEmpty, leader.1 > 0 {
                 Text(leader.0+"多花了 "+money(leader.1)).font(.title2.bold())
@@ -573,10 +614,16 @@ private struct LedgerPeriod: Sendable {
                     Button("导入账单") { model.open("导入草稿") }
                 }
             } label: { Image(systemName:"plus").frame(minWidth:36,minHeight:44) }.accessibilityLabel("添加")
+            #if os(macOS)
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            #endif
             TextField(session.reviewing ? "继续说，或直接修改" : "说一笔开销，或问问钱花在哪了",text:$session.input)
-                .textFieldStyle(.plain).onSubmit(send)
+                .textFieldStyle(.plain).frame(maxWidth:.infinity,minHeight:44)
+                .layoutPriority(1).submitLabel(.send).onSubmit { send() }
+                .submitScope()
+                .accessibilityIdentifier("finance.message")
             if reading { ProgressView() }
-            if activeVoice != nil || session.input.isEmpty {
+            if activeVoice != nil || (source != nil && session.input.isEmpty) {
                 Button {
                     if activeVoice != nil { stopVoice() }
                     else if let source {
@@ -590,8 +637,9 @@ private struct LedgerPeriod: Sendable {
                 .accessibilityLabel(activeVoice == nil ? "语音输入" : "结束录音")
             } else {
             Button(action:send) {
-                Image(systemName:"arrow.up").foregroundStyle(Color.black).frame(width:32,height:32).background(yellow,in:Circle()).frame(width:44,height:44)
-            }.buttonStyle(.plain).accessibilityLabel("发送").disabled(session.input.isEmpty)
+                Image(systemName:"arrow.up").foregroundStyle(Color.black).frame(width:32,height:32).background(yellow,in:Circle()).frame(width:48,height:48).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("发送").accessibilityIdentifier("finance.send")
+                .disabled(session.input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }.padding(8).background(surface,in:RoundedRectangle(cornerRadius:16)).disabled(session.busy)
     }
@@ -615,8 +663,12 @@ private struct LedgerPeriod: Sendable {
         session.message = ""
     }
     private func send() {
-        guard valid,!session.busy else { return }
+        guard valid,model.dataScope == owner,!session.masked,!session.busy else { return }
         var raw = session.input.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        stopVoice()
+        defer { if session.input.isEmpty { responseID = UUID() } }
+        raw = ledgerHomeMessage(raw)
         session.message = ""
         if let request = raw.wholeMatch(of: /每月\s*([1-9]|[12][0-9]|3[01])\s*[号日]\s*提醒我\s*(.{1,40})/) {
             guard !book.isEmpty else { session.message = "请先创建账本，再设置周期计划。";return }
@@ -628,10 +680,14 @@ private struct LedgerPeriod: Sendable {
             model.detailActive = true
             return
         }
-        if raw.range(of:"工作日|上月|原因|还能花|花了多少|花在哪",options:.regularExpression) != nil {
+        if raw.range(of:"工作日|上月|原因|花了多少|花在哪|查账|支出多少",options:.regularExpression) != nil {
+            guard !book.isEmpty else { session.message = "还没有流水。先说一笔开销，例如「午饭 32」。"; return }
+            guard ready else { session.message = "账本尚未读完，请稍后重新发送。"; return }
+        }
+        if raw.range(of:"工作日|上月|原因|还能花|花了多少|花在哪|查账|支出多少",options:.regularExpression) != nil {
             session.questions = Array(([raw]+session.questions.filter { $0 != raw }).prefix(6))
         }
-        if raw.range(of:"工作日|上月|原因|花了多少|花在哪",options:.regularExpression) != nil {
+        if raw.range(of:"工作日|上月|原因|花了多少|花在哪|查账|支出多少",options:.regularExpression) != nil {
             session.weekdays = raw.contains("工作日")
             session.analyzing = true
             session.reviewing = false
@@ -651,23 +707,30 @@ private struct LedgerPeriod: Sendable {
             return
         }
         if !session.lines.isEmpty {
-            guard let edit = raw.wholeMatch(of: /([一-龥]+?)改[成为]\s*([0-9]+(?:\.[0-9]{1,2})?)元?/),
-                  session.lines.filter({ $0.label == String(edit.1) }).count == 1,
-                  let i = session.lines.firstIndex(where:{ $0.label == String(edit.1) }) else { session.message = "请说「打车改成 30」，或直接修改金额。"; return }
-            session.lines[i].amount = String(edit.2)
+            guard let edit = ledgerHomeCorrection(raw,labels:session.lines.map(\.label)) else {
+                session.message = "请说「打车改成 30」，或直接修改金额。"; return
+            }
+            session.lines[edit.index].amount = edit.amount
             session.input = ""
             session.reviewing = true
             return
         }
+        if !book.isEmpty, raw.range(of:"^(工资|奖金|收入|其他收入|转账|还款|退款|更正|分摊收回)|预算[ ]*[0-9]",options:.regularExpression) != nil {
+            guard ready else { session.message = "账本尚未读完，请稍后重新发送。"; return }
+            dialogueInput = raw
+            session.input = ""
+            advanced = true
+            return
+        }
         let wechat = raw.hasSuffix("，都是微信付的")
         if wechat { raw.removeLast("，都是微信付的".count) }
-        guard raw.range(of:"收入|退款|转账|报销|还款|昨天|明天|预算|改成|别记|不记|每|提醒|两杯|收到",options:.regularExpression) == nil else { session.message = "请核对类型、日期和合计金额，或从＋手填。"; return }
+        guard raw.range(of:"工资|奖金|昨晚|收入|退款|转账|报销|还款|昨天|明天|预算|改成|别记|不记|每|提醒|两杯|收到",options:.regularExpression) == nil else { session.message = "请核对类型、日期和合计金额，或从＋手填。"; return }
         var lines:[HomeLine] = []
-        for part in raw.components(separatedBy:CharacterSet(charactersIn:"，、,\n")) {
-            guard let item = part.trimmingCharacters(in:.whitespaces).wholeMatch(of: /([一-龥]{1,20})\s*([0-9]+(?:\.[0-9]{1,2})?)\s*元?/),lines.count < 12 else {
-                session.message = "请告诉我每笔金额，例如「晚饭 68，打车 35」。"; return
-            }
-            var line = newLine(String(item.1),String(item.2))
+        guard let items = ledgerHomeItems(raw) else {
+            session.message = "未入账。请说「晚饭 68，打车 35」，或问「本月花了多少」。"; return
+        }
+        for item in items {
+            var line = newLine(item.label,item.amount)
             if wechat && !book.isEmpty { line.account = ledgerHomeField(funding.first { ledgerHomeField($0,"name") == "微信" },"id") }
             lines.append(line)
         }
