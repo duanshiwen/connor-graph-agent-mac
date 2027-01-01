@@ -47,7 +47,7 @@ struct CraftListPaneView: View {
             case .miniApps:
                 MiniAppListRouteView(model: graph.miniApps)
             case .ledger:
-                if let model = graph.ledger { AccountLedgerListView(model: model, onBack: { _ = graph.shell.select(.agentChat) }) }
+                if let model = graph.ledger { AccountLedgerListView(model: model) }
                 else { Text(graph.errors.message ?? "财务正在准备中…") }
             case .mail:
                 MailListRouteView(model: graph.mail, forwarding: makeListItemForwarding(graph: graph))

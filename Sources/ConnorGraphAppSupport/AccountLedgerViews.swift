@@ -20,11 +20,9 @@ private let ledgerOperationHeight: CGFloat = 48
 #endif
 @MainActor public struct AccountLedgerListView: View {
     @Bindable private var model: AccountLedgerFeatureModel
-    private let onBack: () -> Void
-    public init(model: AccountLedgerFeatureModel, onBack: @escaping () -> Void) { self.model = model; self.onBack = onBack }
+    public init(model: AccountLedgerFeatureModel) { self.model = model }
     public var body: some View {
         ScrollView { VStack(alignment: .leading,spacing: 12) {
-            if model.listSection == nil { Button("‹ 工作台",action: onBack).frame(minHeight: 48) }
             if let section = model.listSection {
                 Button("‹ 财务") { model.open("总览") }.frame(minHeight: 48)
                 Text(ledgerText(model.selectedBook,"name") + " · " + section).font(.title2)
