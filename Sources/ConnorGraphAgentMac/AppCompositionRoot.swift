@@ -129,7 +129,12 @@ final class AppCompositionRoot: ObservableObject {
                 self.bindCommandRouting(to: runtime)
                 runtime.prepareInteractive(snapshot: interactiveSnapshot)
                 if case .loaded(let snapshot) = coreOutcome {
-                    do { try self.bindLedgerIdentity(paths: snapshot.paths, graph: runtime.graph) }
+                    do {
+                        try self.bindLedgerIdentity(paths: snapshot.paths, graph: runtime.graph)
+                        runtime.graph.ledger?.expenseProvider = { [weak runtime] in
+                            runtime?.chatRunCoordinator.makeAgentModelProvider(sessionLLMOverride: nil)
+                        }
+                    }
                     catch { runtime.graph.errors.message = error.localizedDescription }
                 }
                 let noteImportModel = runtime.makeNoteImportModel()

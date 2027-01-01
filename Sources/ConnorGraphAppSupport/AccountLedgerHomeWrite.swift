@@ -24,6 +24,9 @@ struct HomeLine: Identifiable, Sendable, Equatable, Codable {
     var amount = ""
     var account = ""
     var category = ""
+    var suggestedCategory: String?
+
+    static let standardCategories = ["餐饮","交通","购物","日用","居住","医疗","娱乐","教育","旅行","通讯","运动","人情","宠物","育儿","其他支出"]
 }
 
 enum LedgerHomeWrite {
@@ -56,6 +59,23 @@ enum LedgerHomeWrite {
                 }
                 guard let root = try service.store.get(collection:"finance_books",id:id),root["archived"] != .bool(true)
                 else { throw AccountLedgerError.invalid("账本已变化，请重新选择。") }
+                // Resolve names inside the posting transaction so failures roll back new categories too.
+                var lines = lines
+                for index in lines.indices {
+                    if lines[index].category.isEmpty { lines[index].category = id + "_expense" }
+                    guard let name = lines[index].suggestedCategory, name != "其他支出" else { continue }
+                    let matches = try service.store.list(collection:"finance_accounts",bookID:id).filter {
+                        ledgerHomeField($0,"accountType") == "expense" && ledgerHomeField($0,"name") == name
+                    }
+                    if matches.count == 1, let existing = matches.first, existing["archived"] != .bool(true) {
+                        lines[index].category = ledgerHomeField(existing,"id")
+                    } else if matches.isEmpty && HomeLine.standardCategories.contains(name) {
+                        let created = try service.createCategory(bookID:id,name:name,categoryType:"expense",requestID:request+"_category_"+String(index))
+                        lines[index].category = ledgerHomeField(created,"id")
+                    } else {
+                        throw AccountLedgerError.invalid("分类已变更，请重新选择。")
+                    }
+                }
                 guard try service.store.dialogueReceipt(requestID:request+"_"+String(lines.count)) == nil
                 else { throw AccountLedgerError.invalid("原提交笔数已变化，请核对流水。") }
                 let saved = try lines.indices.compactMap { index in
@@ -68,7 +88,7 @@ enum LedgerHomeWrite {
                         let line = lines[index]
                         let amount = try AccountLedgerContract.parseAmount(line.amount,currency:unit)
                         let from = current.isEmpty ? id+"_cash" : line.account
-                        let to = current.isEmpty ? id+"_expense" : line.category
+                        let to = line.category
                         let entries = ledgerHomeEntries(tx)
                         guard ledgerHomeField(tx,"note") == line.label, ledgerHomeField(tx,"businessDate") == date,
                               entries.count == 2,
@@ -90,7 +110,7 @@ enum LedgerHomeWrite {
                 }
                 var receipts:[HomeRow] = []
                 for (i,line) in lines.enumerated() {
-                    let tx = try service.record(bookID:id,kind:"expense",amount:line.amount,from:current.isEmpty ? id+"_cash" : line.account,to:current.isEmpty ? id+"_expense" : line.category,date:date,note:line.label,requestID:request+"_"+String(i))
+                    let tx = try service.record(bookID:id,kind:"expense",amount:line.amount,from:current.isEmpty ? id+"_cash" : line.account,to:line.category,date:date,note:line.label,requestID:request+"_"+String(i))
                     receipts.append(tx)
                 }
                 var local = try service.store.readHome(current,stamp:stamp)

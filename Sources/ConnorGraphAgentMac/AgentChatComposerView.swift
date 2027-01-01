@@ -610,12 +610,14 @@ struct AgentChatComposerView: View {
             }
             return
         }
-        if composerState.displayMode != .note,
-           !(PrivateLedgerPrompt.matches(prompt) && ledger != nil && submittingSessionID != nil &&
-             !steer && !composerState.isSubmitting && composerState.pendingAttachments.isEmpty &&
-             personReferences.isEmpty && prompt.range(of: "收入|转账|退款|还款|预算|提醒|工资|奖金", options: .regularExpression) != nil),
-           let intent = prompt.range(of:#"^(?:请)?(?:帮我)?(?:记一笔|记账|记个账)[，,:：\s]*"#,options:.regularExpression) {
-            let item = String(prompt[intent.upperBound...])
+        let expensePrefix = prompt.range(of:#"^(?:请)?(?:帮我)?(?:记一笔|记账|记个账)[，,:：\s]*"#,options:.regularExpression)
+        let canRoutePrivately = ledger != nil && submittingSessionID != nil && !steer &&
+            !composerState.isSubmitting && composerState.pendingAttachments.isEmpty && personReferences.isEmpty
+        let separateAction = canRoutePrivately && PrivateLedgerPrompt.matches(prompt) &&
+            prompt.range(of: "收入|转账|退款|还款|预算|提醒|工资|奖金", options: .regularExpression) != nil
+        if composerState.displayMode != .note, !separateAction,
+           expensePrefix != nil || (canRoutePrivately && PrivateLedgerPrompt.isExpenseEntry(prompt)) {
+            let item = expensePrefix.map { String(prompt[$0.upperBound...]) } ?? prompt
             guard !steer, !composerState.isSubmitting, composerState.pendingAttachments.isEmpty,
                   personReferences.isEmpty, !item.isEmpty,ledger?.preparePrivateExpense(item) == true else {
                 financeOccupied = true
