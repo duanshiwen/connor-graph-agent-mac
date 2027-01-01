@@ -442,7 +442,7 @@ struct AppShellView: View {
                 CraftDetailPaneView(
                     graph: graph,
                     identityStore: identityStore,
-                    selection: graph.shell.selection ?? .agentChat
+                    selection: graph.shell.selection ?? .agentChat, compactLedger: true
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.12))
@@ -490,7 +490,7 @@ struct AppShellView: View {
         case .miniApps:
             return graph.miniApps.selectedAppID != nil
         case .ledger:
-            return graph.ledger?.detailActive == true
+            return graph.ledger?.detailActive == true || graph.ledger?.section == "总览"
         case .contacts:
             return graph.contacts.selectedContactID != nil
         default:
@@ -517,6 +517,7 @@ struct AppShellView: View {
         case .miniApps:
             return { graph.miniApps.selectedAppID = nil }
         case .ledger:
+            if graph.ledger?.section == "总览",graph.ledger?.form.isEmpty == true { return nil }
             return { graph.ledger?.back() }
         case .contacts:
             return { graph.contacts.clearContactSelection() }

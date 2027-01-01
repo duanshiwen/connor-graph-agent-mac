@@ -24,9 +24,9 @@ private let ledgerOperationHeight: CGFloat = 48
     public init(model: AccountLedgerFeatureModel, onBack: @escaping () -> Void) { self.model = model; self.onBack = onBack }
     public var body: some View {
         ScrollView { VStack(alignment: .leading,spacing: 12) {
-            Button("← 返回工作入口",action: onBack).frame(minHeight: 48)
+            if model.listSection == nil { Button("‹ 工作台",action: onBack).frame(minHeight: 48) }
             if let section = model.listSection {
-                Button("← 返回财务入口") { model.showEntry() }.frame(minHeight: 48)
+                Button("‹ 财务") { model.open("总览") }.frame(minHeight: 48)
                 Text(ledgerText(model.selectedBook,"name") + " · " + section).font(.title2)
                 switch section {
                 case "流水": transactionList
@@ -39,25 +39,61 @@ private let ledgerOperationHeight: CGFloat = 48
                 default: conflictList
                 }
             } else {
-                Text("财务").font(.title2)
-                Picker("当前账本",selection: Binding(get: { model.selectedBookID },set: { model.selectBook($0) })) {
-                    Text("选择账本").tag(String?.none)
-                    ForEach(model.books,id: \.ledgerID) { book in Text(ledgerText(book,"name")).tag(Optional(ledgerText(book,"id"))) }
-                }.frame(minHeight: ledgerOperationHeight)
-                Button("新建账本") { model.form = "book"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-                ForEach(["总览","流水","账户","收支分类","预算","储蓄目标","周期计划","导入草稿","待核对"],id: \.self) { title in Button { model.open(title) } label: { Text(title).frame(maxWidth: .infinity,minHeight: 48,alignment: .leading) } }
-                if model.books.isEmpty { Text("给这本账起个名字，就能开始记账。也可以在普通会话里直接告诉我。").foregroundStyle(.secondary) }
+                Button {
+                    let session = model.homeSession(model.selectedBookID ?? "")
+                    session.reviewing = false
+                    session.analyzing = false
+                    session.weekdays = false
+                    model.open("总览")
+                } label: {
+                    Label("财务",systemImage:"wallet.pass").frame(maxWidth:.infinity,minHeight:48,alignment:.leading)
+                }.buttonStyle(.plain).padding(.horizontal,10)
+                    .background(Color.accentColor.opacity(0.13),in:RoundedRectangle(cornerRadius:10))
+                let local = model.homeSession(model.selectedBookID ?? "")
+                if !local.masked && !local.questions.isEmpty {
+                    Text("最近提问").font(.caption).foregroundStyle(.secondary)
+                    ForEach(local.questions,id:\.self) { question in
+                        Button(question) { local.input = question; model.open("总览") }
+                            .disabled(local.busy || local.restoreFailed || !local.lines.isEmpty || !local.input.isEmpty)
+                            .frame(minHeight:44)
+                    }
+                }
             }
             if let error = model.errorMessage { Text(error).foregroundStyle(.red) }
         }.padding(16) }
     }
+    private func filterPicker(_ title:String,types:[String],selection:Binding<String>) -> some View {
+        Picker(title,selection:selection) {
+            Text("全部").tag("")
+            ForEach(model.accounts.filter { types.contains(ledgerText($0,"accountType")) },id:\.ledgerID) { account in
+                Text(ledgerText(account,"name")).tag(ledgerText(account,"id"))
+            }
+        }.pickerStyle(.menu).frame(minHeight:ledgerOperationHeight)
+    }
+    private var filteredTransactions: [[String:ConnorJSONValue]] {
+        model.transactions.filter { row in
+            guard row["voided"] != .bool(true), ledgerText(row,"businessDate").hasPrefix(model.ledgerDateFilter),
+                  model.query.isEmpty || ledgerText(row,"note").localizedCaseInsensitiveContains(model.query) else { return false }
+            guard case .array(let entries)? = row["entries"] else { return false }
+            let ids = entries.compactMap { entry -> String? in
+                guard case .object(let item) = entry else { return nil }
+                return ledgerText(item,"accountId")
+            }
+            return (model.ledgerPaymentFilter.isEmpty || ids.contains(model.ledgerPaymentFilter))
+                && (model.ledgerCategoryFilter.isEmpty || ids.contains(model.ledgerCategoryFilter))
+        }.sorted { ledgerText($0,"businessDate") > ledgerText($1,"businessDate") }
+    }
     private var transactionList: some View {
         VStack(alignment: .leading,spacing: 8) {
             Button("记一笔") { model.form = "record"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            TextField("搜索备注或日期",text: $model.query).frame(minHeight: ledgerOperationHeight).font(.system(size: 14)).textFieldStyle(.roundedBorder)
-            let rows = model.transactions.filter { $0["voided"] != .bool(true) && (model.query.isEmpty || (ledgerText($0,"note") + ledgerText($0,"businessDate")).localizedCaseInsensitiveContains(model.query)) }.sorted { ledgerText($0,"businessDate") > ledgerText($1,"businessDate") }
-            ForEach(Array(rows.prefix(200)),id: \.ledgerID) { tx in Button { model.showTransaction(ledgerText(tx,"id")) } label: { Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note") + " · " + ledgerText(tx,"kind")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
-            if rows.isEmpty { Text("还没有符合条件的流水。").foregroundStyle(.secondary) }
+            TextField("搜索备注",text:$model.query).textFieldStyle(.roundedBorder).frame(minHeight:ledgerOperationHeight)
+            TextField("日期或月份 · YYYY-MM-DD",text:$model.ledgerDateFilter).textFieldStyle(.roundedBorder).frame(minHeight:ledgerOperationHeight)
+            filterPicker("账户",types:["asset","liability"],selection:$model.ledgerPaymentFilter)
+            filterPicker("分类",types:["expense","income"],selection:$model.ledgerCategoryFilter)
+            let rows = filteredTransactions
+            ForEach(Array(rows.prefix(model.ledgerVisibleCount)),id: \.ledgerID) { tx in Button { model.showTransaction(ledgerText(tx,"id")) } label: { Text(ledgerText(tx,"businessDate") + " · " + ledgerText(tx,"note") + " · " + ledgerText(tx,"kind")).frame(maxWidth: .infinity,minHeight: ledgerOperationHeight,alignment: .leading) } }
+            if rows.count > model.ledgerVisibleCount { Button("显示更多") { model.ledgerVisibleCount += 100 } }
+            if rows.isEmpty { Text(model.transactions.isEmpty ? "记下第一笔后，就能在这里查看。" : "没有符合条件的记录。").foregroundStyle(.secondary) }
         }
     }
     private var accountList: some View {
@@ -111,14 +147,35 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
 }
 @MainActor public struct AccountLedgerDetailView: View {
     @Bindable private var model: AccountLedgerFeatureModel
-    @State private var hidden = false
+    private let voice: (any LedgerVoiceSource)?
+    private let yellow: Color
+    private let surface: Color
+    private let onAccent: Color
+    private let onExit: (() -> Void)?
     @State private var externalSources = false
     @State private var pendingVoid: [String: ConnorJSONValue]?
     @State private var pendingVoidScope = ""
     @State private var pendingVoidBook: String?
     @State private var pendingResolution: LedgerResolutionChoice?
-    public init(model: AccountLedgerFeatureModel) { self.model = model }
+    public init(model: AccountLedgerFeatureModel, voice: (any LedgerVoiceSource)? = nil, yellow: Color = .yellow, surface: Color = .clear, onAccent: Color = .white, onExit: (() -> Void)? = nil) {
+        self.model = model
+        self.voice = voice
+        self.yellow = yellow
+        self.surface = surface
+        self.onAccent = onAccent
+        self.onExit = onExit
+    }
     public var body: some View {
+        if model.section == "总览" && model.form.isEmpty {
+            let book = model.selectedBookID ?? ""
+            let stamp = model.runtime.contextStamp
+            if model.dataScope == stamp {
+                AccountLedgerHome(model:model,session:model.homeSession(book),book:book,owner:stamp,source:voice,yellow:yellow,surface:surface,onAccent:onAccent,onExit:onExit)
+                    .id(stamp+"|"+book)
+            } else { ProgressView().task { model.reload() } }
+        } else { detailBody }
+    }
+    private var detailBody: some View {
         ScrollView { VStack(alignment: .leading,spacing: 16) {
             if model.listSection != nil && !model.detailActive && model.form.isEmpty { Text("选择列表中的一项查看详情。") }
             else if model.form == "book" || model.selectedBookID == nil { AccountLedgerFormView(model: model,kind: "book").id("book|" + model.runtime.contextStamp) }
@@ -153,7 +210,7 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
                 case "储蓄目标": if let id = model.selectedGoalID { AccountLedgerGoalDetailView(model: model,id: id).id("goal-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) }
                 case "预算": if let id = model.selectedBudgetID { AccountLedgerBudgetDetailView(model: model,id: id).id("budget-detail|" + model.runtime.contextStamp + "|" + (model.selectedBookID ?? "") + "|" + id) } else { Text("选择预算查看详情。") }
                 case "待核对": conflictContent
-                default: if model.summary.isEmpty { Text("当前暂时无法汇总，请等待依赖同步或核对账务记录。") } else { overview }
+                default: EmptyView()
                 }
             }
         }.padding(24).frame(maxWidth: 960,alignment: .leading).frame(maxWidth: .infinity,alignment: .topLeading) }
@@ -181,24 +238,6 @@ private extension Dictionary where Key == String, Value == ConnorJSONValue {
             }
             Button("取消",role: .cancel) { pendingResolution = nil }
         } message: { Text("选择绑定当前云端版本；版本变化后需要重新核对。本机修订历史仍会保留。") }
-    }
-    private var hasUnknownOpening: Bool { if case .number(let n)? = model.summary["unknownOpeningAccounts"] { return n > 0 }; return false }
-    private var overview: some View {
-        VStack(alignment: .leading,spacing: 12) {
-            Toggle("隐藏金额",isOn: $hidden)
-            ForEach([("本月已记净支出","expenseMinor"),("本月已记收入","incomeMinor")],id: \.1) { label, key in Text(label + "  " + (hidden ? "••••" : ledgerMoney(ledgerText(model.summary,key),model.currency) + " " + model.currency)).font(.title3) }
-            Button("查看待核对项") { model.open("待核对") }.frame(minHeight: ledgerOperationHeight)
-            if !hidden,let book = model.selectedBookID,model.dataScope == model.runtime.contextStamp {
-                AccountLedgerDialoguePanel(model: model,book: book,owner: model.dataScope)
-                    .id(model.dataScope+"|"+book)
-            }
-            if case .number(let count)? = model.summary["pendingAccountCount"], count > 0 { Text("部分账户期初或依赖尚未齐备，暂不提供这些账户的余额。").foregroundStyle(.secondary) }
-            if case .number(let unknown)? = model.summary["unknownOpeningAccounts"], unknown > 0 { Text("部分账户期初未知，资产合计仅为已知小计。").foregroundStyle(.secondary) }
-            if case .number(let count)? = model.summary["pendingTransactionCount"], count > 0 { Text("部分依赖或关联流水待核对，相关流水暂不计入汇总。").foregroundStyle(.secondary) }
-            Button("记一笔") { model.form = "record"; model.detailActive = true }.frame(minHeight: ledgerOperationHeight)
-            Button("查看流水") { model.open("流水") }.frame(minHeight: ledgerOperationHeight)
-            Text("仅含已录入记录；这里显示账面余额。").foregroundStyle(.secondary)
-        }
     }
     @ViewBuilder private var transactionContent: some View {
         if externalSources, let id = model.selectedTransactionID {

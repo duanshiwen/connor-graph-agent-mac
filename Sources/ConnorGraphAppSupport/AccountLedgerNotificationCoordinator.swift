@@ -46,7 +46,7 @@ public actor AccountLedgerNotificationCoordinator {
                         guard await Self.notificationAllowed(), await identity.isDeviceSyncEnabled, lifetime.get(), attempt.fresh, runtime.scope == attempt.accountScope, runtime.contextStamp == attempt.context else { throw AccountLedgerError.invalid("系统通知权限或账号已变化。") }
                         try runtime.service.validateReminderNotificationAttempt(attempt)
                         let link = AccountLedgerNotificationLink(accountScope: attempt.accountScope,bookID: attempt.bookID,scheduleID: attempt.scheduleID,dueDate: attempt.dueDate,noticeID: attempt.noticeID); guard let url = link.url else { throw AccountLedgerError.invalid("通知入口无效。") }
-                        let content = UNMutableNotificationContent(); content.title = attempt.title; content.body = attempt.body; content.sound = .default; content.userInfo = ["ledgerURL": url.absoluteString]; content.threadIdentifier = Self.prefix + attempt.accountScope
+                        let content = UNMutableNotificationContent(); content.title = "康纳同学"; content.body = "有一条待核对事项，请打开应用查看。"; content.sound = .default; content.userInfo = ["ledgerURL": url.absoluteString]; content.threadIdentifier = Self.prefix + attempt.accountScope
                         let id = Self.prefix + SHA256.hash(data: Data((attempt.accountScope + "|" + attempt.noticeID).utf8)).map { String(format: "%02x",$0) }.joined().prefix(48)
                         let request = UNNotificationRequest(identifier: id,content: content,trigger: nil)
                         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void,any Error>) in
@@ -62,7 +62,7 @@ public actor AccountLedgerNotificationCoordinator {
                         guard await Self.notificationAllowed(), await identity.isDeviceSyncEnabled, lifetime.get(), attempt.fresh, runtime.scope == attempt.accountScope, runtime.contextStamp == attempt.context else { throw AccountLedgerError.invalid("系统通知权限或账号已变化。") }
                         try runtime.service.validateBudgetNotificationAttempt(attempt)
                         let link = AccountLedgerNotificationLink(accountScope: attempt.accountScope,bookID: attempt.bookID,scheduleID: "",dueDate: attempt.fromDate,noticeID: attempt.noticeID,budgetID: attempt.budgetID); guard let url = link.url else { throw AccountLedgerError.invalid("通知入口无效。") }
-                        let content = UNMutableNotificationContent(); content.title = attempt.title; content.body = attempt.body; content.sound = .default; content.userInfo = ["ledgerURL": url.absoluteString]; content.threadIdentifier = Self.prefix + attempt.accountScope
+                        let content = UNMutableNotificationContent(); content.title = "康纳同学"; content.body = "有一条待核对事项，请打开应用查看。"; content.sound = .default; content.userInfo = ["ledgerURL": url.absoluteString]; content.threadIdentifier = Self.prefix + attempt.accountScope
                         let id = Self.prefix + SHA256.hash(data: Data((attempt.accountScope + "|" + attempt.noticeID).utf8)).map { String(format: "%02x",$0) }.joined().prefix(48)
                         let request = UNNotificationRequest(identifier: id,content: content,trigger: nil)
                         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void,any Error>) in

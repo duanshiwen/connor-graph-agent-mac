@@ -88,6 +88,7 @@ struct CraftDetailPaneView: View {
     let graph: AppFeatureGraph
     @ObservedObject var identityStore: AppUserIdentityStore
     var selection: SidebarItem
+    var compactLedger = false
 
     var body: some View {
         detailRouteView(selection)
@@ -150,7 +151,7 @@ struct CraftDetailPaneView: View {
                     _ = graph.shell.select(.agentChat)
                 }
             case .ledger:
-                if let model = graph.ledger { AccountLedgerDetailView(model: model) }
+                if let model = graph.ledger { AccountLedgerDetailView(model:model,voice:SessionSpeechTranscriptionController(),yellow:ConnorCraftPalette.brandYellow,surface:ConnorCraftPalette.surface,onAccent:ConnorCraftPalette.onAccent,onExit:compactLedger ? { _ = graph.shell.select(.agentChat) } : nil).tint(ConnorCraftPalette.accent).background(ConnorCraftPalette.background) }
                 else { Text(graph.errors.message ?? "财务正在准备中…") }
             case .knowledgeMarketplace:
                 CloudKnowledgeMarketplaceDetailPane(

@@ -47,6 +47,8 @@ enum ComposerPopoverLayout {
 struct AgentChatComposerView: View {
     @Environment(AccountLedgerFeatureModel.self) private var ledger: AccountLedgerFeatureModel?
     @State private var financePrompt: PrivateLedgerPrompt?
+    @State private var showPrivateExpense = false
+    @State private var financeOccupied = false
     @Bindable var model: ChatFeatureModel
     var chatActions: ChatFeatureActions
     @Bindable var contactsFeatureModel: ContactsFeatureModel
@@ -128,7 +130,18 @@ struct AgentChatComposerView: View {
                         PrivateLedgerSheet(source: ledger,prompt: item)
                     }
                 }
-                .onChange(of: model.sessions.selectedSessionID) { _,_ in financePrompt = nil }
+                .onChange(of: model.sessions.selectedSessionID) { _,_ in financePrompt = nil; showPrivateExpense = false }
+                .sheet(isPresented: $showPrivateExpense) {
+                    if let ledger {
+                        AccountLedgerDetailView(model: ledger, onExit: { showPrivateExpense = false })
+                            .frame(minWidth: 440, minHeight: 560)
+                    }
+                }
+                .alert("财务草稿暂不可用", isPresented: $financeOccupied) {
+                    Button("知道了", role: .cancel) {}
+                } message: {
+                    Text("内容未发送。请完成已有草稿、显示金额，并单独输入记账内容。")
+                }
 
             if let pickerModel = attachmentLibraryModel {
                 AttachmentLibraryPickerPanel(
@@ -595,6 +608,24 @@ struct AgentChatComposerView: View {
                     }
                 }
             }
+            return
+        }
+        if composerState.displayMode != .note,
+           !(PrivateLedgerPrompt.matches(prompt) && ledger != nil && submittingSessionID != nil &&
+             !steer && !composerState.isSubmitting && composerState.pendingAttachments.isEmpty &&
+             personReferences.isEmpty && prompt.range(of: "收入|转账|退款|还款|预算|提醒|工资|奖金", options: .regularExpression) != nil),
+           let intent = prompt.range(of:#"^(?:请)?(?:帮我)?(?:记一笔|记账|记个账)[，,:：\s]*"#,options:.regularExpression) {
+            let item = String(prompt[intent.upperBound...])
+            guard !steer, !composerState.isSubmitting, composerState.pendingAttachments.isEmpty,
+                  personReferences.isEmpty, !item.isEmpty,ledger?.preparePrivateExpense(item) == true else {
+                financeOccupied = true
+                return
+            }
+            localChatInput = ""
+            composerPersonMentions = []
+            closePersonMentionPicker()
+            chatActions.composer.updateSelectedChatInputDraft("")
+            showPrivateExpense = true
             return
         }
         if !steer,!composerState.isSubmitting,composerState.displayMode != .note,

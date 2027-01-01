@@ -44,6 +44,7 @@ public final class AccountLedgerStore: @unchecked Sendable {
         }
         let schema = """
         PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+        CREATE TABLE IF NOT EXISTS ledger_home_local(owner TEXT NOT NULL,book TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(owner,book));
         CREATE TABLE IF NOT EXISTS records(owner TEXT NOT NULL,collection TEXT NOT NULL,id TEXT NOT NULL,book_id TEXT NOT NULL,revision_id TEXT NOT NULL,payload TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,collection,id));
         CREATE INDEX IF NOT EXISTS by_book ON records(owner,collection,book_id);
         CREATE TABLE IF NOT EXISTS revisions(owner TEXT NOT NULL,revision_id TEXT NOT NULL,collection TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(owner,revision_id));
@@ -63,6 +64,18 @@ public final class AccountLedgerStore: @unchecked Sendable {
             guard sqlite3_bind_text(result, Int32(index + 1), argument, -1, transient) == SQLITE_OK else { sqlite3_finalize(result); throw AccountLedgerError.invalid("账本数据库参数无效。") }
         }
         return result
+    }
+    func readHome(_ book:String,stamp:String) throws -> HomeLocalState {
+        try inContext(expected:stamp) {
+            guard let payload = try rows("SELECT payload FROM ledger_home_local WHERE owner=? AND book=?",[owner(),book]).first?["payload"] else { return HomeLocalState() }
+            return try JSONDecoder().decode(HomeLocalState.self,from:Data(payload.utf8))
+        }
+    }
+    func saveHome(_ state:HomeLocalState,book:String,stamp:String) throws {
+        try inContext(expected:stamp) {
+            let raw = String(decoding:try JSONEncoder().encode(state),as:UTF8.self)
+            try execute("INSERT OR REPLACE INTO ledger_home_local(owner,book,payload) VALUES(?,?,?)",[owner(),book,raw])
+        }
     }
     private func execute(_ sql: String, _ arguments: [String] = []) throws {
         let query = try statement(sql, arguments); defer { sqlite3_finalize(query) }

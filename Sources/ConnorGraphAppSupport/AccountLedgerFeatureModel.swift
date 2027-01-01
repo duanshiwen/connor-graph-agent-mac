@@ -65,6 +65,30 @@ private struct AccountLedgerSnapshot: Sendable {
     public var form = ""
     public var query = ""
     public var detailActive = false
+    var ledgerDateFilter = ""
+    var ledgerPaymentFilter = ""
+    var ledgerCategoryFilter = ""
+    var ledgerVisibleCount = 100
+    @ObservationIgnored var scheduleSuggestion:(name:String,day:String)?
+    @ObservationIgnored private var homeSessions: [String:LedgerHomeSession] = [:]
+    public func preparePrivateExpense(_ prompt:String) -> Bool {
+        guard dataScope == runtime.contextStamp, selectedBook?["archived"] != .bool(true) else { return false }
+        let local = homeSession(selectedBookID ?? "")
+        guard !local.restoreFailed,!local.masked,!local.busy,local.lines.isEmpty,local.input.isEmpty else { return false }
+        open("总览")
+        local.input = prompt
+        local.privateInputPending = true
+        return true
+    }
+    func homeSession(_ book: String) -> LedgerHomeSession {
+        let key = runtime.contextStamp + "|" + book
+        if let session = homeSessions[key] { return session }
+        let session = LedgerHomeSession()
+        do { session.restore(try runtime.service.store.readHome(book,stamp:runtime.contextStamp)) }
+        catch { session.restoreFailed = true; session.masked = true }
+        homeSessions[key] = session
+        return session
+    }
     public var errorMessage: String?
     public var saving = false
     @ObservationIgnored private let observation = AccountLedgerObservation()
@@ -87,7 +111,12 @@ private struct AccountLedgerSnapshot: Sendable {
     public func openNotification(_ target: AccountLedgerNotificationLink) async -> Bool {
         guard runtime.scope == target.accountScope else { return false }; let scope = runtime.contextStamp; let service = runtime.service; generation &+= 1; let expected = generation
         do {
-            let valid = try await Task.detached(priority: .userInitiated) { try service.store.inContext(expected: scope) { try service.store.transaction {
+            let valid = try await Task.detached(priority: .userInitiated) {
+                let retained = try target.budgetID.isEmpty ? service.retainedReminderNotificationIDs() : service.retainedBudgetNotificationIDs()
+                guard retained.contains(target.noticeID) else { return false }
+                return try service.store.inContext(expected: scope) { try service.store.transaction {
+                guard let book = try service.store.get(collection:"finance_books",id:target.bookID),
+                      book["archived"] != .bool(true) else { return false }
                 if !target.budgetID.isEmpty { guard service.store.scope == target.accountScope,let n = try service.store.get(collection: "finance_plans",id: target.noticeID) else { return false }; return AccountLedgerContract.text(n,"kind") == "budget_alert_notice" && AccountLedgerContract.text(n,"bookId") == target.bookID && AccountLedgerContract.text(n,"budgetId") == target.budgetID && AccountLedgerContract.text(n,"fromDate") == target.dueDate }
                 guard service.store.scope == target.accountScope, let n = try service.store.get(collection: "finance_plans",id: target.noticeID), let p = try service.store.get(collection: "finance_plans",id: target.scheduleID) else { return false }; return AccountLedgerContract.text(n,"kind") == "schedule_notice" && AccountLedgerContract.text(n,"bookId") == target.bookID && AccountLedgerContract.text(n,"scheduleId") == target.scheduleID && AccountLedgerContract.text(n,"dueDate") == target.dueDate && AccountLedgerContract.text(p,"kind") == "schedule" && AccountLedgerContract.text(p,"bookId") == target.bookID
             } } }.value
@@ -98,7 +127,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public func showGoal(_ id: String) { scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; selectedBudgetContribution = nil; selectedBudgetID = nil; selectedGoalID = id; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; section = "储蓄目标"; listSection = "储蓄目标"; form = ""; detailActive = true; reload() }
     public func showBudget(_ id: String) { selectedBudgetID = id; selectedBudgetContribution = nil; section = "预算"; listSection = "预算"; form = ""; detailActive = true; reload() }
     public func showIdentityPlan(_ id: String) { selectedIdentityPlanID = id; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; section = "导入草稿"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
-    public func open(_ section: String) { scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; selectedGoalID = nil; selectedBudgetID = nil; selectedBudgetContribution = nil; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
+    public func open(_ section: String) { ledgerDateFilter = ""; ledgerPaymentFilter = ""; ledgerCategoryFilter = ""; ledgerVisibleCount = 100; scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; selectedGoalID = nil; selectedBudgetID = nil; selectedBudgetContribution = nil; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; self.section = section; listSection = section == "总览" ? nil : section; form = ""; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; detailActive = section == "总览"; query = ""; reload() }
     public func showEntry() { scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; selectedGoalID = nil; selectedBudgetID = nil; selectedBudgetContribution = nil; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; listSection = nil; section = "总览"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = false; reload() }
     public func showBatch(_ id: String) { selectedIdentityPlanID = nil; selectedBatchID = id; selectedReviewID = nil; selectedDraftID = nil; section = "导入草稿"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
     public func showReview(_ id: String) { selectedIdentityPlanID = nil; selectedBatchID = nil; selectedDraftID = nil; selectedReviewID = id; section = "导入草稿"; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; form = ""; detailActive = true; reload() }
@@ -122,7 +151,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public var currency: String { selectedBook.map { AccountLedgerContract.text($0, "currency") } ?? "CNY" }
     public func reload() {
         generation += 1; let expectedGeneration = generation; let scope = runtime.contextStamp; let service = runtime.service
-        if loadedScope != scope { loadedScope = scope; selectedGoalID = nil; goalListOffset = 0; allocationListOffset = 0; includeEndedGoals = false; goalDrafts.removeAll(); allocationDrafts.removeAll(); carryDrafts.removeAll(); alertDrafts.removeAll(); selectedAllocationAccountID = nil; books = []; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; reviews = []; batches = []; identityPlans = []; summary = [:]; selectedBookID = nil; scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; scheduleListOffset = 0; includeEndedSchedules = false; selectedBudgetID = nil; selectedBudgetContribution = nil; budgetListOffset = 0; includeArchivedBudgets = false; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
+        if loadedScope != scope { homeSessions.removeAll(); ledgerDateFilter = ""; ledgerPaymentFilter = ""; ledgerCategoryFilter = ""; loadedScope = scope; selectedGoalID = nil; goalListOffset = 0; allocationListOffset = 0; includeEndedGoals = false; goalDrafts.removeAll(); allocationDrafts.removeAll(); carryDrafts.removeAll(); alertDrafts.removeAll(); selectedAllocationAccountID = nil; books = []; accounts = []; transactions = []; conflicts = []; reports = []; drafts = []; reviews = []; batches = []; identityPlans = []; summary = [:]; selectedBookID = nil; scheduleReminderSettings = false; selectedOccurrenceDate = nil; selectedScheduleID = nil; scheduleListOffset = 0; includeEndedSchedules = false; selectedBudgetID = nil; selectedBudgetContribution = nil; budgetListOffset = 0; includeArchivedBudgets = false; selectedIdentityPlanID = nil; selectedBatchID = nil; selectedReviewID = nil; selectedDraftID = nil; selectedTransactionID = nil; selectedAccountID = nil; selectedConflictKey = nil; listSection = nil; self.section = "总览"; form = ""; query = ""; errorMessage = nil; detailActive = false }
         let selectedID = selectedBookID; let section = self.section
         Task { [weak self] in
             do {

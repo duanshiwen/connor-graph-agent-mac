@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import ConnorGraphAppSupport
 import Speech
 
 private final class SpeechAudioSampleBufferForwarder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
@@ -15,7 +16,11 @@ private final class SpeechAudioSampleBufferForwarder: NSObject, AVCaptureAudioDa
 }
 
 @MainActor
-final class SessionSpeechTranscriptionController: SessionSpeechTranscribing {
+final class SessionSpeechTranscriptionController: SessionSpeechTranscribing, LedgerVoiceSource {
+    func beginLedgerVoice(_ update:@escaping @MainActor @Sendable (String)->Void, failure:@escaping @MainActor @Sendable (String)->Void) {
+        start(sessionID:"ledger-local-"+UUID().uuidString,onPartial:update,onError:failure)
+    }
+    func stopLedgerVoice() { stop(reason:.appLifecycle) }
     private(set) var runningSessionID: String?
 
     private let localeIdentifier: String?
@@ -169,6 +174,14 @@ final class SessionSpeechTranscriptionController: SessionSpeechTranscribing {
         }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
+        if sessionID.hasPrefix("ledger-local-") {
+            guard recognizer.supportsOnDeviceRecognition else {
+                cleanupAfterFailure()
+                onError("本机暂不支持离线语音识别，请打字或手填。")
+                return
+            }
+            request.requiresOnDeviceRecognition = true
+        }
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
 
