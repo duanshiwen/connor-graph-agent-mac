@@ -396,7 +396,7 @@ public struct AgentModelResponse: Sendable, Equatable {
     private mutating func rejectReservedBatch() {
         guard toolCalls.contains(where: { $0.isReservedFinanceCall }) else { return }
         toolCalls = []
-        text = "财务模块已移除，无法处理此请求。"
+        text = "旧版财务接口或无效批量请求无法执行，请使用当前账本工具。"
         rawResponseJSON = nil
         providerMetadata = nil
         warnings = []
