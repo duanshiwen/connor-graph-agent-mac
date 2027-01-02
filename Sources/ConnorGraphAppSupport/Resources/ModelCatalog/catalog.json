@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "2027-01-02.1",
+  "revision": "2027-01-02.2",
   "refresh_after_seconds": 21600,
   "providers": [
     {
@@ -24,7 +24,7 @@
         "gemini-4-hydrogen",
         "gemini-4-neon",
         "gemini-4-carbon",
-        "gemini-4-argon",
+        "gemini-helium",
         "gemini-3.8-flash"
       ],
       "source_url": "https://aistudio.google.com/docs/models"
@@ -60,6 +60,7 @@
       "default_model": "qwen3.8-flash",
       "models": [
         "qwen4-max",
+        "qwen3.7-plus",
         "qwen3.8-flash",
         "qwen3.8-max",
         "qwen3-coder-plus"
@@ -180,7 +181,7 @@
       "default_model": "mistral-large-latest",
       "models": [
         "mistral-large-latest",
-        "mistral-large-4"
+        "mistral-large-4-0"
       ],
       "source_url": "https://docs.mistral.ai/models/mistral-large"
     }
