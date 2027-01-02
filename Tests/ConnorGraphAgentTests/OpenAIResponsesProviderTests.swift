@@ -633,3 +633,38 @@ private final class SequencedImageHTTPClient: AgentHTTPClient, @unchecked Sendab
     }
     #expect(client.requestCount == 1)
 }
+
+@Test func providerFailureWithHTTP200ReportsModelAndReason() async throws {
+    let url = URL(string:"https://example.invalid/v1")!
+    let request = AgentModelRequest(messages:[AgentModelMessage(role:.user,content:"你好")])
+    let config = OpenAIResponsesConfig(baseURL:url,apiKey:"test",model:"glm-5.3-flash")
+    let body = #"{"status":"incomplete","incomplete_details":{"reason":"network_error"},"usage":{"total_tokens":0},"output":[]}"#
+    let client = ResponsesCapturingHTTPClient(responseBody:Data(body.utf8))
+    do {
+        _ = try await OpenAIResponsesProvider(config:config,httpClient:client).complete(request)
+        Issue.record("Expected provider failure")
+    } catch let error as ModelServiceFailure {
+        #expect(error.localizedDescription.contains("glm-5.3-flash"))
+        #expect(String(describing:error).contains("网络错误"))
+    }
+    for frame in [
+        #"{"type":"response.incomplete","response":\#(body)}"#,
+        #"{"type":"response.completed","response":\#(body)}"#,
+        #"{"type":"response.failed","response":{"error":{"code":"server_error","message":"secret"}}}"#,
+        #"{"type":"error","code":"server_error","message":"secret"}"#
+    ] {
+        let provider = OpenAIResponsesProvider(config:config,httpClient:client,
+            sseClient:ResponsesCapturingSSEClient(frames:["data: " + frame + "\n"]))
+        do {
+            for try await _ in provider.streamComplete(request) {}
+            Issue.record("Expected streaming failure")
+        } catch let error as ModelServiceFailure {
+            #expect(!error.description.contains("secret"))
+            #expect(error.description.contains("切换模型"))
+        }
+    }
+    let chat = #"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"network_error"}]}"#
+    let provider = OpenAICompatibleProvider(config:OpenAICompatibleConfig(baseURL:url,apiKey:"test",model:"glm-5.3-flash"),
+        httpClient:ResponsesCapturingHTTPClient(responseBody:Data(chat.utf8)))
+    await #expect(throws: ModelServiceFailure.self) { try await provider.complete(request) }
+}

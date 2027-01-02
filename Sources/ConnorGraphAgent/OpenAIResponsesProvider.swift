@@ -92,7 +92,7 @@ public struct OpenAIResponsesProvider<Client: AgentHTTPClient>: AgentModelProvid
                     message: OpenAICompatibleProvider<Client>.errorMessage(from: response.body)
                 )
             }
-            return try OpenAIResponsesParser.parseResponse(response.body)
+            return try OpenAIResponsesParser.parseResponse(response.body, model:modelID)
         } catch OpenAICompatibleProviderError.unsupportedVisionInput {
             guard request.containsImageInput else { throw OpenAICompatibleProviderError.unsupportedVisionInput(model: capabilityProfile.modelID, reason: "vision not supported") }
             let stripped = request.stripImageContent()
@@ -104,7 +104,7 @@ public struct OpenAIResponsesProvider<Client: AgentHTTPClient>: AgentModelProvid
                     message: OpenAICompatibleProvider<Client>.errorMessage(from: response.body)
                 )
             }
-            var result = try OpenAIResponsesParser.parseResponse(response.body)
+            var result = try OpenAIResponsesParser.parseResponse(response.body, model:modelID)
             result.warnings.append(Self.visionDegradationWarning)
             return result
         }
@@ -165,7 +165,7 @@ public struct OpenAIResponsesProvider<Client: AgentHTTPClient>: AgentModelProvid
                     do {
                         let httpRequest = try makeRequest(request, stream: true)
                         let frames = try await sseClient.stream(httpRequest)
-                        var accumulator = OpenAIResponsesStreamAccumulator()
+                        var accumulator = OpenAIResponsesStreamAccumulator(model:modelID)
                         for try await frame in frames {
                             for payload in OpenAIResponsesSSEParser.payloads(from: frame) {
                                 guard payload != "[DONE]" else { continue }
@@ -183,7 +183,7 @@ public struct OpenAIResponsesProvider<Client: AgentHTTPClient>: AgentModelProvid
                         let stripped = request.stripImageContent()
                         let httpRequest = try makeRequest(stripped, stream: true)
                         let frames = try await sseClient.stream(httpRequest)
-                        var accumulator = OpenAIResponsesStreamAccumulator()
+                        var accumulator = OpenAIResponsesStreamAccumulator(model:modelID)
                         for try await frame in frames {
                             for payload in OpenAIResponsesSSEParser.payloads(from: frame) {
                                 guard payload != "[DONE]" else { continue }
@@ -520,12 +520,12 @@ private enum OpenAIImageGenerationParser {
 }
 
 private enum OpenAIResponsesParser {
-    static func parseResponse(_ data: Data) throws -> AgentModelResponse {
+    static func parseResponse(_ data: Data, model: String) throws -> AgentModelResponse {
         let object = try jsonObject(from: data)
-        return try parseResponseObject(object, rawJSON: String(data: data, encoding: .utf8))
+        return try parseResponseObject(object, model:model, rawJSON: String(data: data, encoding: .utf8))
     }
 
-    static func parseResponseObject(_ object: [String: Any], rawJSON: String?) throws -> AgentModelResponse {
+    static func parseResponseObject(_ object: [String: Any], model: String, rawJSON: String?) throws -> AgentModelResponse {
         let output = object["output"] as? [[String: Any]] ?? []
         let outputText = text(from: output)
         let toolCalls = functionCalls(from: output)
@@ -533,13 +533,21 @@ private enum OpenAIResponsesParser {
         let rawOutputItemsJSON = try? jsonString(output)
         let responseID = object["id"] as? String
         let status = object["status"] as? String
+        let failure = object["error"] as? [String:Any]
+        let reason = (object["incomplete_details"] as? [String:Any])?["reason"] as? String
+        if status == "failed" || status == "cancelled" || failure != nil {
+            throw ModelServiceFailure(model:model, reason:failure?["code"] as? String ?? reason)
+        }
+        if status == "incomplete", let reason, !["max_output_tokens","max_tokens","length"].contains(reason) {
+            throw ModelServiceFailure(model:model, reason:reason)
+        }
         let finishReason: AgentModelFinishReason
-        if !toolCalls.isEmpty {
-            finishReason = .toolCalls
-        } else if status == "incomplete" {
+        if status == "incomplete" {
             // status == "incomplete" 表示响应被 max_output_tokens 等输出上限截断，
             // 必须保留为 .length，避免运行时把半截文本当成完整最终答复。
             finishReason = .length
+        } else if !toolCalls.isEmpty {
+            finishReason = .toolCalls
         } else {
             finishReason = .stop
         }
@@ -627,6 +635,7 @@ private enum OpenAIResponsesSSEParser {
 }
 
 private struct OpenAIResponsesStreamAccumulator {
+    let model: String
     var completedResponse: AgentModelResponse?
     private var functionCallsByOutputIndex: [Int: (callID: String?, name: String?, arguments: String)] = [:]
 
@@ -664,13 +673,18 @@ private struct OpenAIResponsesStreamAccumulator {
                 )
             }
             return [.rawProviderEvent(payload)]
-        case "response.completed":
-            if let responseObject = object["response"] as? [String: Any] {
-                completedResponse = try OpenAIResponsesParser.parseResponseObject(responseObject, rawJSON: try? OpenAIResponsesParser.jsonString(responseObject))
+        case "response.completed", "response.incomplete":
+            guard var response = object["response"] as? [String:Any] else {
+                throw ModelServiceFailure(model:model, reason:nil)
             }
+            if type == "response.incomplete" { response["status"] = "incomplete" }
+            completedResponse = try OpenAIResponsesParser.parseResponseObject(response, model:model,
+                rawJSON:try? OpenAIResponsesParser.jsonString(response))
             return [.rawProviderEvent(payload)]
-        case "error", "response.failed":
-            return [.rawProviderEvent(payload)]
+        case "error", "response.failed", "response.cancelled":
+            let response = object["response"] as? [String:Any] ?? object
+            let failure = response["error"] as? [String:Any] ?? response
+            throw ModelServiceFailure(model:model, reason:failure["code"] as? String)
         default:
             return [.rawProviderEvent(payload)]
         }

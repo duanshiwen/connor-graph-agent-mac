@@ -1511,6 +1511,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             throw error
         } catch {
             // HTTP 请求拒绝与连接中断须分别呈现，不能根据流式调用路径判断故障原因。
+            if let failure = error as? ModelServiceFailure { throw failure }
             throw AgentModelStreamInterruptedError(underlying: error)
         }
         if let completedResponse { return completedResponse }
@@ -1526,6 +1527,7 @@ public struct AgentLoopController<Provider: AgentModelProvider>: Sendable {
             throw error
         } catch {
             // 流未给出完成信封，非流式兜底失败时保留实际错误原因。
+            if let failure = error as? ModelServiceFailure { throw failure }
             throw AgentModelStreamInterruptedError(underlying: error)
         }
     }

@@ -548,7 +548,7 @@ public struct NativeSessionManager: Sendable {
         }
             // Connor owns session state. A backend failure must not roll back the user's input.
             _ = try await appendTerminationMessage(
-                Self.terminationHandoffMessage(reason: String(describing: error)),
+                (error as? ModelServiceFailure)?.description ?? Self.terminationHandoffMessage(reason: String(describing: error)),
                 runID: run.id
             )
             try persistSession()

@@ -115,6 +115,37 @@ public struct OpenAICompatibleConfig: Sendable, Equatable {
     }
 }
 
+/// Only expose known provider reasons. Raw error payloads may contain credentials.
+public struct ModelServiceFailure: LocalizedError, CustomStringConvertible, Sendable {
+    let model: String
+    let reason: String?
+
+    public var errorDescription: String? { description }
+    public var description: String {
+        let prefix = "模型服务（\(model)）"
+        switch reason {
+        case "network_error":
+            return prefix + "返回网络错误（network_error），未能完成回复。请稍后重试或切换模型。"
+        case "content_filter", "content_filtered":
+            return prefix + "因内容限制停止回复。请调整提问后重试。"
+        case "rate_limit_exceeded", "rate_limit":
+            return prefix + "当前请求过于频繁，请稍后重试或切换模型。"
+        case "server_error", "internal_error", "overloaded":
+            return prefix + "暂时不可用，请稍后重试或切换模型。"
+        default:
+            return prefix + "未能完成回复，请稍后重试或切换模型。"
+        }
+    }
+
+    static func checkFinish(_ reason: String?, model: String) throws {
+        switch reason {
+        case "network_error", "server_error", "internal_error", "overloaded", "error", "rate_limit_exceeded", "rate_limit":
+            throw ModelServiceFailure(model:model, reason:reason)
+        default: break
+        }
+    }
+}
+
 public enum OpenAICompatibleProviderError: Error, Equatable, Sendable {
     case missingAPIKey
     case invalidBaseURL(String)
@@ -292,6 +323,7 @@ public struct OpenAICompatibleProvider<Client: AgentHTTPClient>: LLMProvider, St
                             for payload in OpenAISSEParser.payloads(from: frame) {
                                 guard payload != "[DONE]" else { receivedDone = true; continue }
                                 let chunk = try Self.decodeStreamChunk(payload)
+                                for choice in chunk.choices { try ModelServiceFailure.checkFinish(choice.finishReason, model:modelID) }
                                 for event in accumulator.append(chunk: chunk, rawJSON: payload) {
                                     continuation.yield(event)
                                 }
@@ -311,6 +343,7 @@ public struct OpenAICompatibleProvider<Client: AgentHTTPClient>: LLMProvider, St
                             for payload in OpenAISSEParser.payloads(from: frame) {
                                 guard payload != "[DONE]" else { receivedDone = true; continue }
                                 let chunk = try Self.decodeStreamChunk(payload)
+                                for choice in chunk.choices { try ModelServiceFailure.checkFinish(choice.finishReason, model:modelID) }
                                 for event in accumulator.append(chunk: chunk, rawJSON: payload) {
                                     continuation.yield(event)
                                 }
@@ -585,6 +618,7 @@ public struct OpenAICompatibleProvider<Client: AgentHTTPClient>: LLMProvider, St
 
     private func parseResponse(_ data: Data) throws -> String {
         let decoded = try JSONDecoder().decode(OpenAIChatCompletionResponse.self, from: data)
+        try ModelServiceFailure.checkFinish(decoded.choices.first?.finishReason, model:modelID)
         guard let content = decoded.choices.first?.message.content, !content.isEmpty else {
             throw OpenAICompatibleProviderError.missingAssistantMessage
         }
@@ -593,6 +627,7 @@ public struct OpenAICompatibleProvider<Client: AgentHTTPClient>: LLMProvider, St
 
     private func parseToolCallingResponse(_ data: Data) throws -> AgentModelResponse {
         let decoded = try JSONDecoder().decode(OpenAIChatCompletionResponse.self, from: data)
+        try ModelServiceFailure.checkFinish(decoded.choices.first?.finishReason, model:modelID)
         let choice = decoded.choices.first
         let message = choice?.message
         let structuredToolCalls = message?.toolCalls?.map { call in
