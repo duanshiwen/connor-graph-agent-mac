@@ -45,6 +45,9 @@ enum LedgerHomeWrite {
                     let matches = funding.filter { ledgerHomeField($0,"name") == name }
                     var entries = ledgerHomeEntries(row)
                     guard matches.count == 1, let account = matches.first,
+                          ledgerHomeField(account,"bookId") == book, account["archived"] != .bool(true),
+                          ["asset","liability"].contains(ledgerHomeField(account,"accountType")),
+                          ledgerHomeField(account,"openingDate") <= ledgerHomeField(original,"businessDate"),
                           try service.store.get(collection:"finance_accounts",id:ledgerHomeField(account,"id")) == account,
                           entries.count == 2, let debit = entries.firstIndex(where:{ ledgerHomeField($0,"amountMinor").hasPrefix("-") })
                     else { throw AccountLedgerError.invalid("付款账户已变化或不唯一，未修改。") }

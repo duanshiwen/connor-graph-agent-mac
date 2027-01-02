@@ -636,8 +636,10 @@ private struct LedgerPeriod: Sendable {
 
     private func newLine(_ item: LedgerExpenseSuggestion) -> HomeLine {
         let label = item.label
-        let category = categories.first { ledgerHomeField($0,"name") == label }
-        return HomeLine(businessDate:item.businessDate,label:label,amount:item.amount,account:funding.count == 1 ? ledgerHomeField(funding.first,"id") : "",category:category.map { ledgerHomeField($0,"id") } ?? book+"_expense")
+        let cash = funding.first { ledgerHomeField($0,"id") == book + "_cash" }
+        let fallback = cash ?? (funding.count == 1 && (item.payment ?? "").isEmpty ? funding.first : nil)
+        return HomeLine(businessDate:item.businessDate,label:label,amount:item.amount,
+                        account:ledgerHomeField(fallback,"id"),category:book+"_expense")
     }
     private func handle(_ command: LedgerHomeCommand, input: String, recent: [HomeRow], accounts: [HomeRow]) {
         switch command.action {
@@ -701,8 +703,7 @@ private struct LedgerPeriod: Sendable {
         let recent = Array(model.transactions.filter {
             ledgerHomeField($0,"bookId") == book && ledgerHomeField($0,"kind") == "expense" && $0["voided"] != .bool(true)
         }.sorted {
-            ledgerHomeField($0,"businessDate") + ledgerHomeField($0,"recordedAt") >
-            ledgerHomeField($1,"businessDate") + ledgerHomeField($1,"recordedAt")
+            ledgerHomeField($0,"recordedAt") > ledgerHomeField($1,"recordedAt")
         }.prefix(10))
         let names = categories.map { ledgerHomeField($0,"name") }.filter { !$0.isEmpty }
         session.busy = true

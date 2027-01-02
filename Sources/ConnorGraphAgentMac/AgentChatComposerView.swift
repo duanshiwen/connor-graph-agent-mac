@@ -610,14 +610,9 @@ struct AgentChatComposerView: View {
             }
             return
         }
-        let expensePrefix = prompt.range(of:#"^(?:请)?(?:帮我)?(?:记一笔|记账|记个账)[，,:：\s]*"#,options:.regularExpression)
-        let canRoutePrivately = ledger != nil && submittingSessionID != nil && !steer &&
-            !composerState.isSubmitting && composerState.pendingAttachments.isEmpty && personReferences.isEmpty
-        let separateAction = canRoutePrivately && PrivateLedgerPrompt.matches(prompt) &&
-            prompt.range(of: "收入|转账|退款|还款|预算|提醒|工资|奖金", options: .regularExpression) != nil
-        if composerState.displayMode != .note, !separateAction,
-           expensePrefix != nil || (canRoutePrivately && PrivateLedgerPrompt.isExpenseEntry(prompt)) {
-            let item = expensePrefix.map { String(prompt[$0.upperBound...]) } ?? prompt
+        // Only explicit private mode bypasses the normal agent conversation.
+        if composerState.displayMode != .note, prompt.hasPrefix("/财务 ") {
+            let item = String(prompt.dropFirst("/财务 ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !steer, !composerState.isSubmitting, composerState.pendingAttachments.isEmpty,
                   personReferences.isEmpty, !item.isEmpty,ledger?.preparePrivateExpense(item) == true else {
                 financeOccupied = true
@@ -628,28 +623,6 @@ struct AgentChatComposerView: View {
             closePersonMentionPicker()
             chatActions.composer.updateSelectedChatInputDraft("")
             showPrivateExpense = true
-            return
-        }
-        if !steer,!composerState.isSubmitting,composerState.displayMode != .note,
-           composerState.pendingAttachments.isEmpty,personReferences.isEmpty,let ledger,let submittingSessionID,
-           PrivateLedgerPrompt.matches(prompt) {
-            var ledgerText = prompt
-            var separate = ""
-            if let separator = prompt.range(of: #"[。；](?:对了[，,]?)?\s*(?=[^。；]*提醒我开会)"#,options: .regularExpression) {
-                ledgerText = String(prompt[..<separator.lowerBound])
-                separate = String(prompt[separator.upperBound...])
-            }
-            financePrompt = PrivateLedgerPrompt(text: ledgerText,session: submittingSessionID,owner: ledger.runtime.contextStamp)
-            localChatInput = ""
-            composerPersonMentions = []
-            chatActions.composer.updateSelectedChatInputDraft("")
-            if !separate.isEmpty {
-                let reminder = separate
-                Task {
-                    guard model.sessions.selectedSessionID == submittingSessionID else { return }
-                    _ = await chatActions.run.submitChat(prompt: reminder,displayPrompt: reminder)
-                }
-            }
             return
         }
         guard canSubmitLocalChat, !isAcceptingInstruction else { return }
