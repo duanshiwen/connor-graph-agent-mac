@@ -137,10 +137,10 @@ struct AgentChatComposerView: View {
                             .frame(minWidth: 440, minHeight: 560)
                     }
                 }
-                .alert("财务草稿暂不可用", isPresented: $financeOccupied) {
+                .alert("暂时无法记账", isPresented: $financeOccupied) {
                     Button("知道了", role: .cancel) {}
                 } message: {
-                    Text("内容未发送。请完成已有草稿、显示金额，并单独输入记账内容。")
+                    Text("内容未发送。请检查财务页是否有未发送的文字、是否隐藏了金额，或稍后重试。")
                 }
 
             if let pickerModel = attachmentLibraryModel {

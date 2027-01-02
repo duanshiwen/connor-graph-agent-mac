@@ -39,7 +39,6 @@ private let ledgerOperationHeight: CGFloat = 48
             } else {
                 Button {
                     let session = model.homeSession(model.selectedBookID ?? "")
-                    session.reviewing = false
                     session.analyzing = false
                     session.weekdays = false
                     model.open("总览")
@@ -52,7 +51,7 @@ private let ledgerOperationHeight: CGFloat = 48
                     Text("最近提问").font(.caption).foregroundStyle(.secondary)
                     ForEach(local.questions,id:\.self) { question in
                         Button(question) { local.input = question; model.open("总览") }
-                            .disabled(local.busy || local.restoreFailed || !local.lines.isEmpty || !local.input.isEmpty)
+                            .disabled(local.busy || local.restoreFailed || !local.input.isEmpty)
                             .frame(minHeight:44)
                     }
                 }

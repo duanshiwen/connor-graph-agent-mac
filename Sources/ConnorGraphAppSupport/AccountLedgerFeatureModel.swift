@@ -76,7 +76,7 @@ private struct AccountLedgerSnapshot: Sendable {
     public func preparePrivateExpense(_ prompt:String) -> Bool {
         guard dataScope == runtime.contextStamp, selectedBook?["archived"] != .bool(true) else { return false }
         let local = homeSession(selectedBookID ?? "")
-        guard !local.restoreFailed,!local.masked,!local.busy,local.lines.isEmpty,local.input.isEmpty else { return false }
+        guard !local.restoreFailed,!local.masked,!local.busy,local.input.isEmpty else { return false }
         open("总览")
         local.input = prompt
         local.privateInputPending = true

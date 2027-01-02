@@ -9,17 +9,14 @@ func ledgerHomeEntries(_ row: HomeRow) -> [HomeRow] {
     return list.compactMap { if case .object(let entry) = $0 { return entry }; return nil }
 }
 
+// Legacy lines, request IDs and unsent input are intentionally ignored on decode.
 struct HomeLocalState: Codable, Equatable {
-    var lines:[HomeLine] = []
-    var input = ""
-    var request = UUID().uuidString
-    var date = ""
     var receipt:[HomeRow] = []
     var questions:[String] = []
     var masked = false
 }
-struct HomeLine: Identifiable, Sendable, Equatable, Codable {
-    var id = UUID()
+struct HomeLine: Sendable, Equatable {
+    let businessDate: String
     var label = ""
     var amount = ""
     var account = ""
@@ -30,9 +27,47 @@ struct HomeLine: Identifiable, Sendable, Equatable, Codable {
 }
 
 enum LedgerHomeWrite {
+    static func update(service: AccountLedgerService, stamp: String, book: String,
+                       command: LedgerHomeCommand, recent: [HomeRow], funding: [HomeRow]) throws -> (HomeRow,[HomeRow]) {
+        guard command.action == .update, let index = command.index, recent.indices.contains(index),
+              let note = command.note, !note.isEmpty else { throw AccountLedgerError.invalid("模型未指定有效的修改目标。") }
+        let original = recent[index]
+        let id = ledgerHomeField(original,"id")
+        return try service.store.inContext(expected:stamp) {
+            try service.store.transaction {
+                guard ledgerHomeField(original,"bookId") == book, ledgerHomeField(original,"kind") == "expense",
+                      original["voided"] != .bool(true),
+                      try service.store.get(collection:"finance_transactions",id:id) == original
+                else { throw AccountLedgerError.invalid("流水已变化，请重试。") }
+                var row = original
+                row["note"] = .string(note)
+                if let name = command.account {
+                    let matches = funding.filter { ledgerHomeField($0,"name") == name }
+                    var entries = ledgerHomeEntries(row)
+                    guard matches.count == 1, let account = matches.first,
+                          try service.store.get(collection:"finance_accounts",id:ledgerHomeField(account,"id")) == account,
+                          entries.count == 2, let debit = entries.firstIndex(where:{ ledgerHomeField($0,"amountMinor").hasPrefix("-") })
+                    else { throw AccountLedgerError.invalid("付款账户已变化或不唯一，未修改。") }
+                    entries[debit]["accountId"] = account["id"]
+                    row["entries"] = .array(entries.map { .object($0) })
+                }
+                let request = UUID().uuidString
+                row["parentRevisionId"] = original["revisionId"]
+                row["revisionId"] = .string("rev_" + request.replacingOccurrences(of:"-",with:"").lowercased().prefix(24))
+                try service.store.save(collection:"finance_transactions",value:row,requestID:request)
+                var local = try service.store.readHome(book,stamp:stamp)
+                if local.receipt.contains(where:{ ledgerHomeField($0,"id") == id }) {
+                    local.receipt = []
+                    try service.store.saveHome(local,book:book,stamp:stamp)
+                }
+                return (row,local.receipt)
+            }
+        }
+    }
+
     static func apply(service:AccountLedgerService, stamp:String, current:String, date:String,
                       request:String, tz:String, unit:String, lines:[HomeLine], prior:[HomeRow] = [],
-                      known:[HomeRow] = [], allowed:Bool = false, undo:Bool = false) throws -> (String,[HomeRow]) {
+                      undo:Bool = false) throws -> (String,[HomeRow]) {
         guard undo ? !prior.isEmpty : (1...12).contains(lines.count) else {
             throw AccountLedgerError.invalid("请核对笔数。")
         }
@@ -51,6 +86,9 @@ enum LedgerHomeWrite {
                     local.receipt = []
                     try service.store.saveHome(local,book:current,stamp:stamp)
                     return (current,[])
+                }
+                guard lines.allSatisfy({ AccountLedgerReconciliation.validDate($0.businessDate) && $0.businessDate <= date }) else {
+                    throw AccountLedgerError.invalid("模型返回了无效或未来的消费日期，未入账。")
                 }
                 var id = current
                 if id.isEmpty {
@@ -90,7 +128,7 @@ enum LedgerHomeWrite {
                         let from = current.isEmpty ? id+"_cash" : line.account
                         let to = line.category
                         let entries = ledgerHomeEntries(tx)
-                        guard ledgerHomeField(tx,"note") == line.label, ledgerHomeField(tx,"businessDate") == date,
+                        guard ledgerHomeField(tx,"note") == line.label, ledgerHomeField(tx,"businessDate") == line.businessDate,
                               entries.count == 2,
                               entries.contains(where:{ ledgerHomeField($0,"accountId") == from && ledgerHomeField($0,"amountMinor") == "-"+amount }),
                               entries.contains(where:{ ledgerHomeField($0,"accountId") == to && ledgerHomeField($0,"amountMinor") == amount }),
@@ -99,25 +137,13 @@ enum LedgerHomeWrite {
                     }
                     return (id,saved)
                 }
-                let amounts = try Set(lines.map { try AccountLedgerContract.parseAmount($0.amount,currency:unit) })
-                let similar = try service.store.list(collection:"finance_transactions",bookID:id).filter { row in
-                    row["voided"] != .bool(true) && ledgerHomeField(row,"businessDate") == date && ledgerHomeField(row,"kind") == "expense" &&
-                    ledgerHomeEntries(row).contains { amounts.contains(ledgerHomeField($0,"amountMinor")) }
-                }
-                let expected = allowed ? known : []
-                guard similar.count == expected.count, similar.allSatisfy({ expected.contains($0) }) else {
-                    throw AccountLedgerError.invalid("同日同金额流水已变化，请重新核对。")
-                }
                 var receipts:[HomeRow] = []
                 for (i,line) in lines.enumerated() {
-                    let tx = try service.record(bookID:id,kind:"expense",amount:line.amount,from:current.isEmpty ? id+"_cash" : line.account,to:line.category,date:date,note:line.label,requestID:request+"_"+String(i))
+                    let tx = try service.record(bookID:id,kind:"expense",amount:line.amount,from:current.isEmpty ? id+"_cash" : line.account,to:line.category,date:line.businessDate,note:line.label,requestID:request+"_"+String(i))
                     receipts.append(tx)
                 }
                 var local = try service.store.readHome(current,stamp:stamp)
-                local.lines = []
-                local.input = ""
                 local.receipt = receipts
-                local.request = UUID().uuidString
                 if current.isEmpty { try service.store.saveHome(HomeLocalState(),book:"",stamp:stamp) }
                 try service.store.saveHome(local,book:id,stamp:stamp)
                 return (id,receipts)
