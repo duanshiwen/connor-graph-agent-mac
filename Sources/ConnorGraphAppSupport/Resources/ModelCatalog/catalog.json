@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
-  "revision": "2026-11-23.1",
+  "revision": "2027-01-02.1",
   "refresh_after_seconds": 21600,
   "providers": [
     {
       "id": "openai",
       "default_model": "gpt-6-luna",
       "models": [
+        "gpt-6.3-astra",
         "gpt-6.2-sol",
         "gpt-6.2-astra",
         "gpt-6.1-terra",
@@ -106,27 +107,41 @@
       "id": "zhipu",
       "default_model": "glm-5.3",
       "models": [
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx",
         "glm-5.2"
       ],
-      "source_url": "https://docs.bigmodel.cn/"
+      "source_url": "https://docs.bigmodel.cn/cn/update/new-releases",
+      "model_requirements": {
+        "glm-5.4": [
+          "openai_reasoning_replay_v1"
+        ]
+      }
     },
     {
       "id": "zai",
       "default_model": "glm-5.3",
       "models": [
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx"
       ],
-      "source_url": "https://docs.z.ai/guides/overview"
+      "source_url": "https://docs.z.ai/guides/overview",
+      "model_requirements": {
+        "glm-5.4": [
+          "openai_reasoning_replay_v1"
+        ]
+      }
     },
     {
       "id": "minimax",
       "default_model": "MiniMax-M3.1-Flash",
       "models": [
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed",
         "MiniMax-M3.1-Flash",
         "MiniMax-M3"
       ],
@@ -136,10 +151,11 @@
       "id": "stepfun",
       "default_model": "step-3.7-flash",
       "models": [
+        "step-5",
         "step-3.7-flash",
         "step-5-preview"
       ],
-      "source_url": "https://platform.stepfun.com/"
+      "source_url": "https://platform.stepfun.com/docs/zh/guides/models/step-5"
     },
     {
       "id": "stepfun-preview",
@@ -154,6 +170,7 @@
       "id": "xai",
       "default_model": "grok-4.7",
       "models": [
+        "grok-5-beta",
         "grok-4.7"
       ],
       "source_url": "https://docs.x.ai/developers/models"
