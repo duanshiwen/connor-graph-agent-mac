@@ -52,3 +52,9 @@ private let catalogURL = URL(string: "https://connor-agent.connor.run/api/v1/mod
     #expect(store.provider("openai")?.models == ["current"])
     #expect(store.provider("openai")?.default_model == "current")
 }
+
+@Test func modelCatalogOrderingProtectsBundledReleases() {
+    #expect(AppRemoteModelCatalog.isOlder("2026-11-23.1", than: "2027-01-02.2"))
+    #expect(!AppRemoteModelCatalog.isOlder("2027-01-02.10", than: "2027-01-02.2"))
+    #expect(!AppRemoteModelCatalog.isOlder("custom", than: "2027-01-02.2"))
+}

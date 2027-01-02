@@ -53,13 +53,24 @@ public final class AppRemoteModelCatalog {
 
     public init(preferences: UserDefaults = .standard) {
         self.preferences = preferences
-        if let data = preferences.data(forKey: cacheKey), let cached = try? RemoteModelCatalogDocument.parse(data) {
-            document = cached
-        } else if let url = Bundle.module.url(forResource: "catalog", withExtension: "json", subdirectory: "ModelCatalog"),
-                  let data = try? Data(contentsOf: url) {
+        if let url = Bundle.module.url(forResource: "catalog", withExtension: "json", subdirectory: "ModelCatalog"),
+           let data = try? Data(contentsOf: url) {
             document = try? RemoteModelCatalogDocument.parse(data)
+        }
+        if let data = preferences.data(forKey: cacheKey),
+           let cached = try? RemoteModelCatalogDocument.parse(data),
+           !Self.isOlder(cached.revision, than: document?.revision) {
+            document = cached
+        } else {
             preferences.removeObject(forKey: cacheKey + "-etag")
         }
+    }
+
+    nonisolated static func isOlder(_ candidate: String, than current: String?) -> Bool {
+        guard let current,
+              candidate.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$"#, options: .regularExpression) != nil,
+              current.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$"#, options: .regularExpression) != nil else { return false }
+        return candidate.compare(current, options: .numeric) == .orderedAscending
     }
 
     public func provider(_ id: String) -> RemoteModelCatalogProvider? {
@@ -108,6 +119,10 @@ public final class AppRemoteModelCatalog {
             }
             guard http.statusCode == 200 else { return }
             let candidate = try RemoteModelCatalogDocument.parse(data)
+            if Self.isOlder(candidate.revision, than: document?.revision) {
+                nextAttempt = Date().addingTimeInterval(TimeInterval(document?.refresh_after_seconds ?? 21600))
+                return
+            }
             preferences.set(data, forKey: cacheKey)
             preferences.set(http.value(forHTTPHeaderField: "ETag"), forKey: cacheKey + "-etag")
             document = candidate
