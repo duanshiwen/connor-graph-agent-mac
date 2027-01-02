@@ -124,6 +124,14 @@ public struct ModelServiceFailure: LocalizedError, CustomStringConvertible, Send
     public var description: String {
         let prefix = "模型服务（\(model)）"
         switch reason {
+        case "insufficient_quota", "insufficient_balance", "billing_hard_limit_reached":
+            return prefix + "额度不足，请检查用量或余额。"
+        case "invalid_api_key", "authentication_error":
+            return prefix + "鉴权失败，请检查连接密钥。"
+        case "model_not_found", "permission_denied":
+            return prefix + "无法访问该模型，请检查模型编号和权限。"
+        case "context_length_exceeded":
+            return prefix + "上下文过长，请缩短输入。"
         case "network_error":
             return prefix + "返回网络错误（network_error），未能完成回复。请稍后重试或切换模型。"
         case "content_filter", "content_filtered":
